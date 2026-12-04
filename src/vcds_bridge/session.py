@@ -299,13 +299,11 @@ class Session:
             risk = "write"
         if action == "command":
             # The command id is the control id: judge the control it addresses.
-            target = next((b for b in s.controls if b.id == command_id), None)
-            if target is not None:
-                risk = control_risk(s, target)
-            elif s.risk in ("read", "navigate", "config") and s.screen_id != "message":
-                risk = "navigate"  # menu items on read screens
-            else:
-                risk = "write"
+            # Win32 keeps only the low 16 bits of the id; unknown ids fail closed.
+            if command_id is None or not 0 <= command_id <= 0xFFFF:
+                raise BridgeError("bad_request", "command id must be 0..65535")
+            targets = [b for b in s.controls if (b.id & 0xFFFF) == command_id]
+            risk = max((control_risk(s, b) for b in targets), key=order.index, default="write")
         if action == "close" and s.risk == "write":
             risk = "navigate"  # closing a function window without committing is safe
         if risk in ("write",) and not approved:

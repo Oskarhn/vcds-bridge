@@ -33,8 +33,23 @@ def address() -> str:
     # (/run/user/<uid>) and name it after the state dir it belongs to.
     import hashlib
     tag = hashlib.sha256(str(state_dir()).encode()).hexdigest()[:10]
-    base = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
-    return str(base / f"vcds-bridge-{tag}{_suffix()}.sock")
+    return str(_private_runtime_dir() / f"vcds-bridge-{tag}{_suffix()}.sock")
+
+
+def _private_runtime_dir() -> Path:
+    """XDG_RUNTIME_DIR, else a 0700 per-user folder in /tmp that we verify we own."""
+    if os.environ.get("XDG_RUNTIME_DIR"):
+        return Path(os.environ["XDG_RUNTIME_DIR"])
+    d = Path(f"/tmp/vcds-bridge-{os.getuid()}")
+    try:
+        d.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(d)
+    import stat as _stat
+    if not _stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise BridgeError("bad_request", f"{d} is not a private directory owned by you")
+    return d
 
 
 def authkey() -> bytes:

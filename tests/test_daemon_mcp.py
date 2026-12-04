@@ -100,3 +100,11 @@ def test_socket_path_stays_short_for_deep_state_dirs(monkeypatch, tmp_path):
     deep = tmp_path / ("x" * 80) / "state"
     monkeypatch.setenv("XDG_STATE_HOME", str(deep))
     assert len(daemon.address()) < 100
+
+
+def test_socket_fallback_is_private(monkeypatch, tmp_path):
+    from vcds_bridge import daemon
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    addr = daemon.address()
+    d = Path(addr).parent
+    assert d.stat().st_uid == os.getuid() and (d.stat().st_mode & 0o077) == 0

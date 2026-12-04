@@ -151,3 +151,16 @@ def test_artifact_paths_are_confined(make_bridge, tmp_path):
     (evil / "x.txt").write_text("secret")
     assert b.handle("artifact", {"path": str(evil / "x.txt")})["error"] == "bad_request"
     assert b.handle("artifact", {"path": str(tmp_path / "runs" / ".." / "runs-evil" / "x.txt")})["error"] == "bad_request"
+
+
+def test_command_id_truncation_and_unknown_ids_fail_closed(make_bridge):
+    b = make_bridge()
+    b.handle("module", {"action": "open", "address": "53"})
+    b.handle("act", {"action": "click", "selector": {"text": "Coding - 07"}})
+    v = b.handle("inspect", {"screen": "coding"})
+    ctrls = v["screens"][0]["controls"]
+    doit = next(c for c in ctrls if c["text"] == "Do It!")
+    edit = next(c for c in ctrls if c["kind"] == "edit")
+    assert b.handle("act", {"action": "command", "ref": edit["ref"], "id": 0x10000 + doit["id"]})["error"] == "bad_request"
+    assert b.handle("act", {"action": "command", "ref": edit["ref"], "id": 0xFFFE})["error"] == "approval_required"
+    assert b.vcds.commits == []

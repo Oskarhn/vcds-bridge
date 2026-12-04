@@ -478,6 +478,20 @@ def amv_snapshot(sess: Session) -> dict:
 
 # -------------------------------------------------------------- clear codes
 
+CLEAR_DIALOG_BUTTONS = {"yes", "no", "ok", "cancel"}
+CLEAR_DIALOG_TEXT = re.compile(r"clear|erase|delet|fault codes? (were|have been)", re.I)
+
+
+def _is_clear_dialog(s: Screen, fault_codes_hwnd: int) -> bool:
+    """Only the clear-codes prompt/result: a plain message box over the Fault Codes window."""
+    visible = [c for c in s.controls if c.visible]
+    buttons = {c.label.lower() for c in visible if c.kind == "push"}
+    return (s.modal_over == fault_codes_hwnd and s.screen_id in ("message", "unknown")
+            and all(c.kind in ("static", "push") for c in visible)
+            and buttons and buttons <= CLEAR_DIALOG_BUTTONS
+            and bool(CLEAR_DIALOG_TEXT.search(s.message_text or " ".join(c.text for c in visible if c.kind == "static"))))
+
+
 def clear_codes(sess: Session, address: str, user_confirmed: bool) -> dict:
     a = addr(address)
     if not user_confirmed:
@@ -485,15 +499,18 @@ def clear_codes(sess: Session, address: str, user_confirmed: bool) -> dict:
                           f"Clearing fault codes in module {a} erases stored codes and freeze frames.")
     open_module(sess, a)
     _, _, before = _read_faults_on_controller(sess, a)
+    fc_hwnd = sess.find("fault_codes").hwnd
     sess.press("Clear Codes - 05", screen="fault_codes", approved=True, settle=1.0, fresh=True)
     for _ in range(4):  # "Are you sure?" -> Yes, then result -> OK
         act = sess.active()
-        # Yes/No confirmations classify as unknown (fail closed); here the user already said yes.
-        if act and (act.screen_id == "message" or (act.screen_id == "unknown" and act.modal_over)):
+        if act and _is_clear_dialog(act, fc_hwnd):
             b = _first_button(act, ["Yes", "OK"])
             if b:
                 sess.act("click", b.ref, approved=True, settle=1.5, fresh=True)
                 continue
+        elif act and act.modal_over:
+            raise BridgeError("modal_blocked", "unexpected dialog while clearing codes; nothing was confirmed",
+                              dialog=act.summary())
         break
     # Return to controller (keeping the ECU session open) and re-read faults fresh.
     fc = sess.find("fault_codes")

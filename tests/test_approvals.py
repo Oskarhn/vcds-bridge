@@ -127,3 +127,25 @@ def test_close_on_unclassified_window_needs_approval_unless_it_has_cancel():
         guard(None, screen("Go!"), win, "close")
     assert e.value.code == "approval_required"
     assert guard(None, screen("Go!", "Cancel"), win, "close") == "navigate"
+
+
+def test_clear_flow_only_confirms_the_clear_codes_prompt():
+    from vcds_bridge.flows import _is_clear_dialog
+    from vcds_bridge.screens import Control, Screen
+
+    def dlg(text, labels, owner=5, extra_kind=None):
+        ctrls = [Control(hwnd=20, window=9, cls="Static", text=text, id=0, visible=True, enabled=True,
+                         rect=[0, 0, 1, 1], kind="static")]
+        ctrls += [Control(hwnd=21 + i, window=9, cls="Button", text=t, id=i + 1, visible=True, enabled=True,
+                          rect=[0, 0, 1, 1], kind="push") for i, t in enumerate(labels)]
+        if extra_kind:
+            ctrls.append(Control(hwnd=40, window=9, cls="Edit", text="", id=9, visible=True, enabled=True,
+                                 rect=[0, 0, 1, 1], kind=extra_kind))
+        return Screen(hwnd=9, title="VCDS", screen_id="unknown", risk="unknown", owner=owner, enabled=True,
+                      modal_over=owner, controls=ctrls, message_text="")
+
+    assert _is_clear_dialog(dlg("Are you sure you want to clear all fault codes?", ["Yes", "No"]), 5)
+    assert not _is_clear_dialog(dlg("Start basic setting?", ["Yes", "No"]), 5)
+    assert not _is_clear_dialog(dlg("Clear codes?", ["Yes", "No"], owner=6), 5)
+    assert not _is_clear_dialog(dlg("Clear codes?", ["Yes", "Continue"]), 5)
+    assert not _is_clear_dialog(dlg("Clear codes?", ["Yes", "No"], extra_kind="edit"), 5)

@@ -18,6 +18,7 @@ from .errors import BridgeError
 SCREEN_RULES: list[tuple[str, str, str]] = [
     (r"Main Screen", "main", "read"),
     (r"Program Options", "options", "config"),
+    (r"Port Test$", "port_test_result", "read"),  # result window when an interface answers
     (r"Select Control Module", "select_module", "navigate"),
     (r"Auto-?Scan", "autoscan", "read"),
     (r"Fault Codes?", "fault_codes", "read"),

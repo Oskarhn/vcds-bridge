@@ -19,6 +19,22 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 PACE = float(os.environ.get("VCDS_BRIDGE_PACE", "1"))
 
 
+def _default_runtime_dir() -> None:
+    """MCP clients start servers with a minimal env; Wine and the daemon socket need XDG_RUNTIME_DIR."""
+    if os.name == "nt" or os.environ.get("XDG_RUNTIME_DIR"):
+        return
+    d = f"/run/user/{os.getuid()}"
+    try:
+        st = os.stat(d)
+    except OSError:
+        return
+    if st.st_uid == os.getuid() and not st.st_mode & 0o077:
+        os.environ["XDG_RUNTIME_DIR"] = d
+
+
+_default_runtime_dir()
+
+
 def pause(seconds: float) -> None:
     """Sleep scaled by VCDS_BRIDGE_PACE (tests on the simulator use 0)."""
     import time
@@ -44,7 +60,6 @@ class Config:
     winearch: str | None = None
     vcds_exe: str | None = None
     helper_exe: str = str(PACKAGE_DIR / "bin" / "vcdshelper.exe")
-    display_mode: str = "private"  # private (own Xvfb) | visible (user's display)
     xvfb: str | None = None
     runs_dir: str = field(default_factory=lambda: str(state_dir() / "runs"))
     backend: str = "wine"  # wine | native | sim
@@ -112,7 +127,7 @@ def load_config() -> Config:
     env_map = {
         "VCDS_BRIDGE_WINE": "wine", "VCDS_BRIDGE_WINEPREFIX": "wineprefix",
         "VCDS_BRIDGE_WINESERVER": "wineserver", "VCDS_BRIDGE_VCDS_EXE": "vcds_exe",
-        "VCDS_BRIDGE_DISPLAY_MODE": "display_mode", "VCDS_BRIDGE_XVFB": "xvfb",
+        "VCDS_BRIDGE_XVFB": "xvfb",
         "VCDS_BRIDGE_RUNS_DIR": "runs_dir", "VCDS_BRIDGE_BACKEND": "backend",
         "VCDS_BRIDGE_HELPER": "helper_exe",
     }

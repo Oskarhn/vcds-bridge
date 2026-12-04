@@ -1,0 +1,5 @@
+$ uv run -q python /tmp/claude-1000/s/854111810413/scratchpad/mcp_live.py
+initialize: vcds-bridge 0.1.0 | tools/list: 12
+tools/call vcds_session: {"ok": true}
+tools/call vcds_port_test: {"ok": true, "interface_found": true, "interface_type": "HEX-V2", "fw_version": "0.258", "vbat_v": 0.01, "obd_power": false, "interpretation": "adapter found, car not powered/connected", "adapter": "found"}
+tools/call vcds_status: {"ok": true, "adapter": {"port_status": "OK", "interface_found": true, "interface_type": "HEX-V2", "cb_version": "0.4713.4", "fw_version": "0.258", "status": "Questionable", "can": "Testing", "k1": "NO POWER", "k2": "NO POWER", "vbat_v": 0.01, "vign_v": 0.01, "adapter": "found", "obd_power": false, "ignition_on": false, "checked_at": 1796396796.177926}, "vehicle": {"state": "no_vehicle", "reason": "adapter reports no OBD power (VBat)"}}

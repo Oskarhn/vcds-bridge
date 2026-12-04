@@ -1,0 +1,17 @@
+$ vcds-bridge start | python3 -c "import json,sys; d=json.load(sys.stdin); print(\"start ok:\", d[\"ok\"], \"| vcds pid:\", d.get(\"vcds_pid\"), \"| display:\", d.get(\"display\"))"; vcds-bridge port-test | python3 -c "import json,sys; d=json.load(sys.stdin); [print(f\"{k}: {d.get(k)}\") for k in (\"ok\",\"interface_found\",\"adapter_type\",\"vbat_v\",\"vign_v\",\"obd_power\",\"ignition_on\",\"k1\",\"can\",\"selected_port\",\"interpretation\",\"screenshot\",\"error\",\"message\")]"; vcds-bridge inspect --no-static | python3 -c "import json,sys; d=json.load(sys.stdin); print(\"now on:\", d[\"active_screen\"][\"title\"])"
+start ok: True | vcds pid: 376 | display: :90
+ok: True
+interface_found: True
+adapter_type: None
+vbat_v: 0.01
+vign_v: 0.01
+obd_power: False
+ignition_on: False
+k1: NO POWER
+can: Testing
+selected_port: USB
+interpretation: adapter found, car not powered/connected
+screenshot: /home/user/.local/state/vcds-bridge/runs/20261204-160310/5d6321f083bb/port-test.png
+error: None
+message: None
+now on: VCDS:  Main Screen

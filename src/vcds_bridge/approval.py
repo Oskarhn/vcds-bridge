@@ -15,7 +15,6 @@ import json
 import os
 import shutil
 import subprocess
-import time
 import uuid
 from dataclasses import asdict, dataclass, field
 
@@ -42,7 +41,6 @@ class ChangePlan:
     preconditions: list[str]
     vehicle: dict
     plan_id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
-    created: float = field(default_factory=time.time)
     state: str = "prepared"  # prepared | approved | denied | executed | invalidated | failed
     shown_digest: str = ""  # frozen at prepare: what the user was shown
 

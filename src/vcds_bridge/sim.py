@@ -15,7 +15,6 @@ from pathlib import Path
 
 from .errors import BridgeError
 
-BS_PUSH, BS_CHECK, BS_RADIO, BS_GROUP = 0, 3, 9, 7
 
 
 class W:
@@ -191,7 +190,7 @@ class FakeVcds:
 
     def controller_screen(self, a):
         mod = self.sc["modules"][a]
-        w = Win(f"VCDS:  Open Controller", [])
+        w = Win("VCDS:  Open Controller", [])
 
         def sub(factory):
             return lambda: self.replace(w, factory(a))
@@ -279,7 +278,7 @@ class FakeVcds:
             self.message("Adaptation saved.", w.hwnd)
         w.controls = [combo, W("Static", "Stored value: " + str(list(self.adapt[a].values())[:1])),
                       W("Button", "New value", kind="groupbox", rect=(0, 100, 300, 200)),
-                      W("Edit", "", rect=(10, 120, 200, 140)) if False else newv, B("Test"), B("Do It!", doit),
+                      newv, B("Test"), B("Do It!", doit),
                       B("Done, Go Back", self.back(w, a))]
         newv.rect = [10, 120, 200, 140]
         return w

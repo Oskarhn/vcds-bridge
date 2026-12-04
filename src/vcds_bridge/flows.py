@@ -126,9 +126,18 @@ def port_test(sess: Session) -> dict:
     usb = next((c for c in opts.controls if c.kind == "radio" and c.label.upper() == "USB"), None)
     selected_port = next((c.label for c in opts.controls if c.kind == "radio" and c.checked == 1), None)
     sess.press("Test", screen="options")
-    msg = sess.wait_for(lambda s: next((x for x in s.screens if x.screen_id == "message"), None), 45,
+    # No interface: a message box. Interface found: a "Port Test" window whose
+    # text fills in while VCDS probes CAN/K, so read it until it stops changing.
+    msg = sess.wait_for(lambda s: next((x for x in s.screens
+                                        if x.screen_id in ("message", "port_test_result")), None), 45,
                         what="port test result")
-    text = _message_text(msg)
+    text, same, deadline = _message_text(msg), 0, time.time() + 20
+    while msg.screen_id == "port_test_result" and same < 3 and time.time() < deadline:
+        pause(0.5)
+        sess.snapshot()
+        msg = sess.find("port_test_result") or msg
+        now = _message_text(msg)
+        same, text = (same + 1 if now == text else 0), now
     shot = sess.capture(msg.hwnd, name="port-test")
     result = parse_port_test(text)
     _dismiss(sess, msg)
@@ -307,7 +316,6 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900) ->
     go_main(sess)
     if parsed["vin"]:
         sess.vehicle = {**sess.vehicle, "state": "connected", "vin": parsed["vin"], "chassis": parsed["chassis"]}
-    sess.last_autoscan = parsed
     reach = [m for m in parsed["status_list"] if m["status"] and "cannot be reached" in m["status"].lower()]
     return {"ok": True, "source": source, "export_file": str(export) if export else None, "raw_file": str(run_copy),
             "control_text_lines": len(control_text.splitlines()), "export_lines": len((text or "").splitlines()),

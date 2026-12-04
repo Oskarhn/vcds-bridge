@@ -18,6 +18,9 @@ from .screens import Control, Screen, assign_context, classify_window, control_f
 IGNORED_CLASSES = {"ime", "wine ime"}
 
 
+RISK_ORDER = ["read", "navigate", "staging", "clear_codes", "write"]
+
+
 class Display:
     """A private Xvfb server, or the user's own display in visible mode."""
 
@@ -68,7 +71,6 @@ class Session:
         self.pid: int | None = None
         self.generation = 0
         self.screens: list[Screen] = []
-        self.signatures: dict[int, tuple] = {}
         self.run_dir = Path(cfg.runs_dir) / time.strftime("%Y%m%d-%H%M%S") / self.id
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.started_by_us = False
@@ -76,7 +78,6 @@ class Session:
         self.adapter: dict | None = None
         self.vehicle: dict = {"state": "unknown"}
         self.current_module: dict = {}
-        self.last_autoscan: dict | None = None
 
     # ------------------------------------------------------------- lifecycle
     def _helper_argv(self) -> list[str]:
@@ -215,7 +216,6 @@ class Session:
                                   enabled=w["enabled"], modal_over=modal_over, controls=controls, message_text=msg))
         self.generation += 1
         self.screens = screens
-        self.signatures = {c.hwnd: c.signature() for s in screens for c in s.controls}
         return self
 
     def active(self) -> Screen | None:
@@ -256,7 +256,7 @@ class Session:
         try:
             hwnd = int(ref.lstrip("c"))
         except ValueError:
-            raise BridgeError("bad_request", f"bad ref {ref!r}")
+            raise BridgeError("bad_request", f"bad ref {ref!r}") from None
         for s in self.screens:
             for c in s.controls:
                 if c.hwnd == hwnd:
@@ -285,33 +285,25 @@ class Session:
         return s, c
 
     def guard(self, s: Screen, c: Control, action: str, approved: bool = False, command_id: int | None = None) -> str:
-        order = ["read", "navigate", "staging", "clear_codes", "write"]
-        button_risks = [control_risk(s, b) for b in s.controls if b.kind == "push" and b.visible]
-        worst_button = max(button_risks, key=order.index, default="navigate")
+        worst = lambda risks: max(risks, key=RISK_ORDER.index, default="write")  # noqa: E731
         risk = control_risk(s, c)
         if action == "key":
-            # A dialog's message loop turns Enter/Space into its default button,
-            # so a key is as risky as the riskiest button on that screen.
-            risk = max(risk, worst_button, key=order.index)
-            if s.risk in ("write", "unknown"):
-                risk = "write"
-        if action == "mouse" and (s.risk in ("write", "unknown") or c.kind == "window"):
+            # Enter/Space reach the dialog's default button, so a key counts as its riskiest button.
+            risk = "write" if s.risk in ("write", "unknown") else worst(
+                [risk, *(control_risk(s, b) for b in s.controls if b.kind == "push" and b.visible)])
+        elif action == "mouse" and (s.risk in ("write", "unknown") or c.kind == "window"):
             risk = "write"
-        if action == "command":
-            # The command id is the control id: judge the control it addresses.
-            # Win32 keeps only the low 16 bits of the id; unknown ids fail closed.
+        elif action == "command":
+            # WM_COMMAND carries a 16-bit control id; judge every control with that id, unknown fails closed.
             if command_id is None or not 0 <= command_id <= 0xFFFF:
                 raise BridgeError("bad_request", "command id must be 0..65535")
-            targets = [b for b in s.controls if (b.id & 0xFFFF) == command_id]
-            risk = max((control_risk(s, b) for b in targets), key=order.index, default="write")
-        if action == "close" and s.risk == "write":
+            risk = worst([control_risk(s, b) for b in s.controls if (b.id & 0xFFFF) == command_id])
+        elif action == "close" and s.risk == "write":
             risk = "navigate"  # closing a function window without committing is safe
-        if risk in ("write",) and not approved:
-            raise BridgeError("approval_required", f"'{c.label or c.cls}' on '{s.title}' can change the car",
-                              ref=c.ref, screen=s.screen_id, risk=risk)
-        if risk == "clear_codes" and not approved:
-            raise BridgeError("approval_required", "Clearing fault codes goes through vcds_clear_codes",
-                              ref=c.ref, screen=s.screen_id, risk=risk)
+        if risk in ("write", "clear_codes") and not approved:
+            msg = ("Clearing fault codes goes through vcds_clear_codes" if risk == "clear_codes"
+                   else f"'{c.label or c.cls}' on '{s.title}' can change the car")
+            raise BridgeError("approval_required", msg, ref=c.ref, screen=s.screen_id, risk=risk)
         return risk
 
     def act(self, action: str, ref: str, snapshot_id: int | None = None, approved: bool = False,

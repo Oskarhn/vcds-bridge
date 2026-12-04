@@ -243,10 +243,3 @@ def parse_measure_csv(text: str) -> dict:
             "preamble": preamble}
 
 # ------------------------------------------------------------- live values
-
-def parse_value_text(text: str) -> dict:
-    """Split '12.4 V' style display text into value and unit, without guessing."""
-    m = re.match(r"^\s*(-?[\d.,]+)\s*(.*)$", text or "")
-    if not m:
-        return {"raw": text, "value": None, "unit": None}
-    return {"raw": text, "value": _num(m.group(1)), "unit": m.group(2).strip() or None}

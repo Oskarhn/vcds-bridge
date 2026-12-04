@@ -1,14 +1,16 @@
 """Local daemon that owns the VCDS session; CLI and MCP processes are clients.
 
-Linux/macOS: AF_UNIX socket in the state dir. Windows: a named pipe.
+Linux/macOS: AF_UNIX socket in $XDG_RUNTIME_DIR (or a private /tmp folder). Windows: a named pipe.
 Both are authenticated with a random key stored 0600 in the state dir.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import secrets
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -29,9 +31,7 @@ def _suffix() -> str:
 def address() -> str:
     if platform.system() == "Windows":
         return rf"\\.\pipe\vcds-bridge-{os.environ.get('USERNAME', 'user')}{_suffix()}"
-    # sun_path is limited to 107 bytes, so keep the socket on a short path
-    # (/run/user/<uid>) and name it after the state dir it belongs to.
-    import hashlib
+    # sun_path holds 107 bytes: use a short runtime path, named after the state dir.
     tag = hashlib.sha256(str(state_dir()).encode()).hexdigest()[:10]
     return str(_private_runtime_dir() / f"vcds-bridge-{tag}{_suffix()}.sock")
 
@@ -41,13 +41,9 @@ def _private_runtime_dir() -> Path:
     if os.environ.get("XDG_RUNTIME_DIR"):
         return Path(os.environ["XDG_RUNTIME_DIR"])
     d = Path(f"/tmp/vcds-bridge-{os.getuid()}")
-    try:
-        d.mkdir(mode=0o700)
-    except FileExistsError:
-        pass
-    st = os.lstat(d)
-    import stat as _stat
-    if not _stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+    d.mkdir(mode=0o700, exist_ok=True)
+    st = os.lstat(d)  # lstat: a planted symlink must not pass
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
         raise BridgeError("bad_request", f"{d} is not a private directory owned by you")
     return d
 
@@ -115,7 +111,7 @@ class DaemonClient:
             return Client(address(), authkey=authkey())
         except (FileNotFoundError, ConnectionRefusedError, OSError):
             if not autostart:
-                raise BridgeError("no_session", "daemon is not running")
+                raise BridgeError("no_session", "daemon is not running") from None
         log = open(state_dir() / f"daemon{_suffix()}.log", "ab")
         kw = {"start_new_session": True} if platform.system() != "Windows" else \
             {"creationflags": 0x00000008 | 0x00000200}  # DETACHED_PROCESS | NEW_PROCESS_GROUP

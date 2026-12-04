@@ -108,3 +108,12 @@ def test_socket_fallback_is_private(monkeypatch, tmp_path):
     addr = daemon.address()
     d = Path(addr).parent
     assert d.stat().st_uid == os.getuid() and (d.stat().st_mode & 0o077) == 0
+
+
+def test_minimal_client_env_gets_the_same_socket_as_a_full_env():
+    # MCP clients pass a stripped env; both ends must still agree on the address.
+    code = "from vcds_bridge import daemon; print(daemon.address())"
+    full = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout
+    env = {k: v for k, v in os.environ.items() if k in ("HOME", "PATH", "USER", "XDG_STATE_HOME")}
+    bare = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout
+    assert full and full == bare

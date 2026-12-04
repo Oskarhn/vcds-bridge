@@ -55,3 +55,16 @@ def test_measure_csv_pairs_values_with_their_time():
 
 def test_measure_csv_without_header_is_incomplete():
     assert parse_measure_csv("just,some\nrandom,text\n")["error"] == "incomplete_data"
+
+
+def test_port_test_adapter_on_usb_without_car():
+    from vcds_bridge.parsers import parse_port_test
+    r = parse_port_test((FIX / "port_test_adapter_no_car.txt").read_text())
+    assert r["interface_found"] is True and r["obd_power"] is False
+    assert r["vbat_v"] == 0.0 and r["ignition_on"] is False
+    assert r["k1"] == "NO POWER" and r["can"] == "Testing"
+
+
+def test_port_test_window_is_a_read_screen():
+    from vcds_bridge.screens import classify_window
+    assert classify_window("VCDS Release 26.9.0:  Port Test", ["", "OK", "Port Status: OK"]) == ("port_test_result", "read")

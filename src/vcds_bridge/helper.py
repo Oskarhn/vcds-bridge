@@ -6,19 +6,11 @@ import queue
 import subprocess
 import sys
 import threading
-from typing import Protocol
 
 from .errors import BridgeError
 
 # Operations whose effect is a posted message or a write: never auto-retried.
 NON_IDEMPOTENT = {"click", "command", "set_text", "select", "key", "mouse", "close"}
-
-
-class HelperLike(Protocol):
-    def call(self, op: str, timeout: float = 10.0, **args) -> dict: ...
-    def close(self) -> None: ...
-    @property
-    def alive(self) -> bool: ...
 
 
 class HelperProcess:
@@ -64,7 +56,7 @@ class HelperProcess:
                 self._proc.stdin.write(msg + "\n")
                 self._proc.stdin.flush()
             except OSError as e:
-                raise BridgeError("helper_failed", str(e))
+                raise BridgeError("helper_failed", str(e)) from e
             try:
                 line = self._lines.get(timeout=timeout)
             except queue.Empty:
@@ -72,13 +64,13 @@ class HelperProcess:
                 # next call starts clean. The effect of this op is unknown.
                 self.kill()
                 code = "unknown_outcome" if op in NON_IDEMPOTENT else "timeout"
-                raise BridgeError(code, f"helper op '{op}' timed out after {timeout}s")
+                raise BridgeError(code, f"helper op '{op}' timed out after {timeout}s") from None
             if line is None:
                 raise BridgeError("helper_failed", "helper exited")
             try:
                 return json.loads(line)
             except json.JSONDecodeError:
-                raise BridgeError("helper_failed", f"bad helper output: {line[:200]}")
+                raise BridgeError("helper_failed", f"bad helper output: {line[:200]}") from None
 
     def restart(self) -> None:
         self.kill()

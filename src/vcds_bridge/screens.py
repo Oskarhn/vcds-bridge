@@ -50,8 +50,8 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
 
 CLOSE_CONTROLLER_RE = re.compile(r"close controller,? go back", re.I)
 PORT_TEST_TEXT_RE = re.compile(r"port status|interface", re.I)
-MESSAGE_BUTTONS = {"ok", "yes", "no", "cancel", "retry", "abort", "ignore", "continue", "try again", "help", "close"}
-MESSAGE_DISMISS = {"ok", "yes", "no", "cancel", "retry", "close"}
+# Titled dialogs count as plain messages only with these buttons; Yes/Retry/Continue stay unknown (fail closed).
+MESSAGE_BUTTONS = {"ok", "no", "cancel", "close"}
 
 # Buttons that only move back or dismiss, allowed on every screen.
 NAV_BUTTONS = re.compile(
@@ -114,8 +114,7 @@ def classify_window(title: str, control_texts: list[str], *,
     if control_kinds is not None:
         # Standard Win32 MessageBox (titled or untitled): only Statics and standard dialog buttons.
         if (control_kinds and all(k in ("static", "push") for k in control_kinds)
-                and low_texts and all(x in MESSAGE_BUTTONS for x in low_texts)
-                and any(x in MESSAGE_DISMISS for x in low_texts)):
+                and low_texts and all(x in MESSAGE_BUTTONS for x in low_texts)):
             return "message", "navigate"
     elif not t and any(x in ("ok", "yes", "no") for x in low_texts):
         return "message", "navigate"

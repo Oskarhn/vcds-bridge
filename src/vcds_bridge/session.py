@@ -380,7 +380,9 @@ class Session:
                 raise BridgeError("bad_request", "command id must be 0..65535")
             risk = _worst_risk(control_risk(s, b) for b in s.controls if (b.id & 0xFFFF) == command_id)
         elif action == "close":
-            risk = "navigate"  # closing a window via WM_CLOSE never commits a change
+            # WM_CLOSE acts as Cancel on dialogs; on an unclassified window without Cancel we can't tell.
+            has_cancel = any(b.kind == "push" and b.label.lower() == "cancel" for b in s.controls)
+            risk = "navigate" if s.risk != "unknown" or has_cancel else "write"
         if risk in ("write", "clear_codes") and not approved:
             msg = ("Clearing fault codes goes through vcds_clear_codes" if risk == "clear_codes"
                    else f"'{c.label or c.cls}' on '{s.title}' can change the car")

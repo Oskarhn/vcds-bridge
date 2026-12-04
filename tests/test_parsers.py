@@ -93,3 +93,10 @@ def test_shared_meas_blocks_window_is_write_in_basic_settings_mode():
     assert classify_window(title, ["Go!", "Switch to Basic Settings"]) == ("measuring_blocks", "read")
     assert classify_window(title, ["Go!"]) == ("basic_settings", "write")  # mode unknown: fail closed
     assert classify_window("VCDS Release 26.9.0: 53-Parking Brake,  Recode Module", ["Do It!"])[1] == "write"
+
+
+def test_titled_yes_no_dialog_stays_unknown():
+    from vcds_bridge.screens import classify_window
+    kinds = ["static", "push", "push"]
+    assert classify_window("VCDS", ["Yes", "No"], control_kinds=kinds) == ("unknown", "unknown")
+    assert classify_window("VCDS", ["OK", "Cancel"], control_kinds=kinds) == ("message", "navigate")

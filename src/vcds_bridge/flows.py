@@ -488,7 +488,8 @@ def clear_codes(sess: Session, address: str, user_confirmed: bool) -> dict:
     sess.press("Clear Codes - 05", screen="fault_codes", approved=True, settle=1.0, fresh=True)
     for _ in range(4):  # "Are you sure?" -> Yes, then result -> OK
         act = sess.active()
-        if act and act.screen_id == "message":
+        # Yes/No confirmations classify as unknown (fail closed); here the user already said yes.
+        if act and (act.screen_id == "message" or (act.screen_id == "unknown" and act.modal_over)):
             b = _first_button(act, ["Yes", "OK"])
             if b:
                 sess.act("click", b.ref, approved=True, settle=1.5, fresh=True)
@@ -542,20 +543,26 @@ def build_plan(sess: Session, kind: str, module: str | None, params: dict, expec
                       vehicle=vehicle_identity(sess))
 
 
+def _check_raw_click(sess: Session, plan: ChangePlan) -> None:
+    _, c = sess.revalidate(plan.params["ref"], None)
+    if norm(plan.params.get("text", c.label)).lower() != c.label.lower():
+        plan.state = "invalidated"
+        raise BridgeError("approval_invalidated", "the button under that ref changed",
+                          planned=plan.params.get("text"), now=c.label)
+
+
 def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan) -> dict:
     current = build_plan(sess, plan.kind, plan.module, plan.params, plan.expected_effect, plan.preconditions)
     current.plan_id = plan.plan_id
     if plan.kind == "raw_click":
-        s, c = sess.revalidate(plan.params["ref"], None)
-        if norm(plan.params.get("text", c.label)).lower() != c.label.lower():
-            plan.state = "invalidated"
-            raise BridgeError("approval_invalidated", "the button under that ref changed",
-                              planned=plan.params.get("text"), now=c.label)
+        _check_raw_click(sess, plan)
     book.request(plan, current)
+    if plan.kind == "raw_click":
+        _check_raw_click(sess, plan)  # the screen may have moved while the approval dialog was open
     before = {}
     try:
         if plan.kind == "raw_click":
-            r = sess.act("click", plan.params["ref"], approved=True, settle=1.0, fresh=True)
+            r = sess.act("click", plan.params["ref"], approved=True, settle=1.0)
             result = {"click": r}
         else:
             result = _run_change(sess, plan, before)

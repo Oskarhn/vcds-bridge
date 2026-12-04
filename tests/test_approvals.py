@@ -106,3 +106,24 @@ def test_prepare_rejects_unimplemented_kind_and_missing_params(make_bridge):
     assert b.handle("change", {"action": "prepare", "kind": "service_reset", "module": "17"})["error"] == "unsupported"
     assert b.handle("change", {"action": "prepare", "kind": "coding", "module": "53", "params": {}})["error"] == "bad_request"
     assert b.book.approver.asked == []
+
+
+def test_close_on_unclassified_window_needs_approval_unless_it_has_cancel():
+    import pytest
+    from vcds_bridge.errors import BridgeError
+    from vcds_bridge.screens import Control, Screen
+    from vcds_bridge.session import Session
+
+    def screen(*labels):
+        ctrls = [Control(hwnd=10 + i, window=1, cls="Button", text=t, id=i, visible=True, enabled=True,
+                         rect=[0, 0, 1, 1], kind="push") for i, t in enumerate(labels)]
+        return Screen(hwnd=1, title="Odd", screen_id="unknown", risk="unknown", owner=0, enabled=True,
+                      modal_over=None, controls=ctrls, message_text="")
+
+    win = Control(hwnd=1, window=1, cls="window", text="Odd", id=0, visible=True, enabled=True,
+                  rect=[0, 0, 0, 0], kind="window")
+    guard = Session.guard
+    with pytest.raises(BridgeError) as e:
+        guard(None, screen("Go!"), win, "close")
+    assert e.value.code == "approval_required"
+    assert guard(None, screen("Go!", "Cancel"), win, "close") == "navigate"

@@ -5,3 +5,4 @@ __pycache__/
 runs/
 *.egg-info/
 dist/
+docs/process/agent-e2e/*/transcript.jsonl

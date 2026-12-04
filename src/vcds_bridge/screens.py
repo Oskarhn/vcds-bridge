@@ -15,34 +15,43 @@ from .errors import BridgeError
 # (pattern on title or button text, screen id, risk level of the screen)
 # risk: read = reads only; navigate = moves between screens; config = local
 # VCDS settings; write = can change the car's state.
-SCREEN_RULES: list[tuple[str, str, str]] = [
-    (r"Main Screen", "main", "read"),
-    (r"Program Options", "options", "config"),
-    (r"Port Test$", "port_test_result", "read"),  # result window when an interface answers
-    (r"Select Control Module", "select_module", "navigate"),
-    (r"Auto-?Scan", "autoscan", "read"),
-    (r"Fault Codes?", "fault_codes", "read"),
-    (r"Adv(anced|\.)\s*Meas", "amv", "read"),
-    (r"Measuring Blocks", "measuring_blocks", "read"),
-    (r"\bLog\b", "log", "read"),
-    (r"Advanced Identification|Adv\.?\s*ID", "advanced_id", "read"),
-    (r"Readiness", "readiness", "read"),
-    (r"Supported Codes|Supp\.? Codes", "supported_codes", "read"),
-    (r"Single Reading", "single_reading", "read"),
-    (r"Installation List", "installation_list", "read"),
-    (r"Controller Channels Map|Control Module Map", "channels_map", "read"),
-    (r"About", "about", "read"),
-    (r"Basic Settings", "basic_settings", "write"),
-    (r"Long Coding Helper", "long_coding", "write"),
-    (r"Coding", "coding", "write"),
-    (r"Adaptation", "adaptation", "write"),
-    (r"Output Tests?", "output_tests", "write"),
-    (r"Security Access|Login", "security_access", "write"),
-    (r"Service Reminder|SRI", "service_reset", "write"),
-    (r"Applications", "applications", "write"),
-    (r"OBD-?II", "obd2", "write"),
-    (r"Open Controller|Controller Info", "controller", "navigate"),
+SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
+    (re.compile(pat, re.I), sid, risk) for pat, sid, risk in [
+        (r"Main Screen", "main", "read"),
+        (r"Program Options", "options", "config"),
+        (r"Port Test$", "port_test_result", "read"),  # result window when an interface answers
+        (r"Enter Vehicle Data", "save_dialog", "read"),  # Auto-Scan Save dialog (local file only)
+        (r"Select Control Module", "select_module", "navigate"),
+        (r"Auto-?Scan", "autoscan", "read"),
+        (r"Fault Codes?", "fault_codes", "read"),
+        (r"Adv(anced|\.)\s*Meas", "amv", "read"),
+        # "Measuring Blocks / Basic Settings" is one window: match write first (mode check in classify_window).
+        (r"Basic Settings", "basic_settings", "write"),
+        (r"Measuring Blocks", "measuring_blocks", "read"),
+        (r"\bLog\b", "log", "read"),
+        (r"Advanced Identification|Adv\.?\s*ID", "advanced_id", "read"),
+        (r"Readiness", "readiness", "read"),
+        (r"Supported Codes|Supp\.? Codes", "supported_codes", "read"),
+        (r"Single Reading", "single_reading", "read"),
+        (r"Installation List", "installation_list", "read"),
+        (r"Controller Channels Map|Control Module Map", "channels_map", "read"),
+        (r"About", "about", "read"),
+        (r"Long Coding Helper", "long_coding", "write"),
+        (r"Coding|Recode Module", "coding", "write"),
+        (r"Adaptation", "adaptation", "write"),
+        (r"Output Tests?", "output_tests", "write"),
+        (r"Security Access|Login", "security_access", "write"),
+        (r"Service Reminder|SRI", "service_reset", "write"),
+        (r"Applications", "applications", "write"),
+        (r"OBD-?II", "obd2", "write"),
+        (r"Open Controller|Controller Info", "controller", "navigate"),
+    ]
 ]
+
+CLOSE_CONTROLLER_RE = re.compile(r"close controller,? go back", re.I)
+PORT_TEST_TEXT_RE = re.compile(r"port status|interface", re.I)
+MESSAGE_BUTTONS = {"ok", "yes", "no", "cancel", "retry", "abort", "ignore", "continue", "try again", "help", "close"}
+MESSAGE_DISMISS = {"ok", "yes", "no", "cancel", "retry", "close"}
 
 # Buttons that only move back or dismiss, allowed on every screen.
 NAV_BUTTONS = re.compile(
@@ -75,15 +84,40 @@ def norm(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("&&", "\0").replace("&", "").replace("\0", "&")).strip()
 
 
-def classify_window(title: str, control_texts: list[str]) -> tuple[str, str]:
+def parse_ref(ref: str) -> int:
+    """Parse a control or window ref ('c12345') into its integer hwnd."""
+    if not isinstance(ref, str) or not ref:
+        raise BridgeError("bad_request", f"bad ref {ref!r}")
+    s = ref[1:] if ref.startswith("c") else ref
+    try:
+        hwnd = int(s)
+    except ValueError:
+        raise BridgeError("bad_request", f"bad ref {ref!r}") from None
+    if hwnd <= 0:
+        raise BridgeError("bad_request", f"bad ref {ref!r}")
+    return hwnd
+
+
+def classify_window(title: str, control_texts: list[str], *,
+                    control_kinds: list[str] | None = None) -> tuple[str, str]:
     t = norm(title)
     texts = [norm(x) for x in control_texts]
-    if any(re.match(r"close controller,? go back", x, re.I) for x in texts):
+    if any(CLOSE_CONTROLLER_RE.match(x) for x in texts):
         return "controller", "navigate"
     for pat, sid, risk in SCREEN_RULES:
-        if re.search(pat, t, re.I):
+        if pat.search(t):
+            # Only the toggle button proves the shared window is in read-only Measuring Blocks mode.
+            if sid == "basic_settings" and "switch to basic settings" in (x.lower() for x in texts):
+                return "measuring_blocks", "read"
             return sid, risk
-    if not t and any(x.lower() in ("ok", "yes", "no") for x in texts):
+    low_texts = [x.lower() for x in texts if x]
+    if control_kinds is not None:
+        # Standard Win32 MessageBox (titled or untitled): only Statics and standard dialog buttons.
+        if (control_kinds and all(k in ("static", "push") for k in control_kinds)
+                and low_texts and all(x in MESSAGE_BUTTONS for x in low_texts)
+                and any(x in MESSAGE_DISMISS for x in low_texts)):
+            return "message", "navigate"
+    elif not t and any(x in ("ok", "yes", "no") for x in low_texts):
         return "message", "navigate"
     return "unknown", "unknown"
 
@@ -195,7 +229,7 @@ def control_risk(screen: Screen, c: Control) -> str:
         return "clear_codes"
     if screen.screen_id == "message":
         if label.lower() in ("ok", "yes") and CONFIRM_WORDS.search(screen.message_text) and \
-                not re.search(r"port status|interface", screen.message_text, re.I):
+                not PORT_TEST_TEXT_RE.search(screen.message_text):
             return "write"
         return "navigate"
     if NAV_BUTTONS.match(label) or READ_TOOLS.match(label):

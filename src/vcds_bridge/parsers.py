@@ -5,32 +5,44 @@ guessing, and never invents values.
 """
 from __future__ import annotations
 
+from collections import Counter
 import csv
 import io
 import re
 
 # ------------------------------------------------------------------ port test
 
+_PT_VBAT = re.compile(r"VBat:\s*([\d.]+)\s*V", re.I)
+_PT_VIGN = re.compile(r"Vign:\s*([\d.]+)\s*V", re.I)
+_PT_K1 = re.compile(r"K1:\s*([^,\n]+)", re.I)
+_PT_K2 = re.compile(r"K2:\s*([^,\n]+)", re.I)
+_PT_CAN = re.compile(r"CAN:\s*([^,\n]+)", re.I)
+_PT_FOUND = re.compile(r"Interface:\s*Found", re.I)
+_PT_PORT = re.compile(r"Port Status:\s*([^\n]+)", re.I)
+_PT_TYPE = re.compile(r"Type:\s*([^\n]+)", re.I)
+_PT_CB = re.compile(r"CB:\s*([^\n]+)", re.I)
+_PT_FW = re.compile(r"FW:\s*([^\n]+)", re.I)
+_PT_STATUS = re.compile(r"Status:\s*(?!OK)([A-Za-z][^\n]*)", re.I)
+
+
 def parse_port_test(text: str) -> dict:
-    def grab(pat):
-        m = re.search(pat, text, re.I)
+    def grab(pat: re.Pattern[str]):
+        m = pat.search(text)
         return m.group(1).strip() if m else None
 
-    vbat = grab(r"VBat:\s*([\d.]+)\s*V")
-    vign = grab(r"Vign:\s*([\d.]+)\s*V")
-    k1 = grab(r"K1:\s*([^,\n]+)")
-    can = grab(r"CAN:\s*([^,\n]+)")
-    found = bool(re.search(r"Interface:\s*Found", text, re.I))
+    vbat = grab(_PT_VBAT)
+    vign = grab(_PT_VIGN)
+    found = bool(_PT_FOUND.search(text))
     vb = float(vbat) if vbat else None
     vi = float(vign) if vign else None
     return {
-        "port_status": grab(r"Port Status:\s*([^\n]+)"),
+        "port_status": grab(_PT_PORT),
         "interface_found": found,
-        "interface_type": grab(r"Type:\s*([^\n]+)"),
-        "cb_version": grab(r"CB:\s*([^\n]+)"),
-        "fw_version": grab(r"FW:\s*([^\n]+)"),
-        "status": grab(r"Status:\s*(?!OK)([A-Za-z][^\n]*)") ,
-        "can": can, "k1": k1, "k2": grab(r"K2:\s*([^,\n]+)"),
+        "interface_type": grab(_PT_TYPE),
+        "cb_version": grab(_PT_CB),
+        "fw_version": grab(_PT_FW),
+        "status": grab(_PT_STATUS),
+        "can": grab(_PT_CAN), "k1": grab(_PT_K1), "k2": grab(_PT_K2),
         "vbat_v": vb, "vign_v": vi,
         # Adapter found is not the same as the car answering: VBat comes from
         # OBD pin 16, Vign from the ignition line.
@@ -100,81 +112,90 @@ def parse_faults(text: str) -> dict:
 
 # ---------------------------------------------------------------- auto-scan
 
-ADDR_HEAD = re.compile(r"^Address\s+([0-9A-F]{2}):\s*(.+?)(?:\s{2,}Labels?:\s*(.*))?$", re.I)
+ADDR_HEAD = re.compile(r"^Address\s+([0-9A-F]{2}):\s*(.+?)(?:\s{2,}Labels?:\.?\s*(.*))?$", re.I)
 STATUS_LINE = re.compile(r"^([0-9A-F]{2})-(.+?)\s+--\s+Status:\s*(.+?)\s*([0-9A-F]{4})?\s*$", re.I)
 END_LINE = re.compile(r"^End-+\s*\(?(Elapsed Time:\s*[^,)]+)?(?:,\s*VBatt start/end:\s*([\d.]+)V/([\d.]+)V)?", re.I)
+_VIN_RE = re.compile(r"VIN:\s*([A-HJ-NPR-Z0-9]{17})")
+_MILEAGE_RE = re.compile(r"Mileage:\s*([^\s]+)")
+_VCDS_VER_RE = re.compile(r"VCDS Version:\s*(.+)")
+_DATA_VER_RE = re.compile(r"Data version:\s*(.+)")
+_CHASSIS_RE = re.compile(r"^\s*Chassis Type:\s*(.+)$")
+_SCAN_RE = re.compile(r"^\s*Scan:\s*([0-9A-F ]+)$")
+_SCAN_CONT_RE = re.compile(r"^\s{4,}([0-9A-F]{2}(?:\s+[0-9A-F]{2})*)\s*$")
+_IDENT_RE = re.compile(
+    r"^(Part No|Component|Coding|Shop #|Serial|ASAM Dataset|ROD|VCID|VINID|Long Coding|"
+    r"Subsystem|Hardware|Software|Revision|Bootloader|Cannot be reached|"
+    r"Readiness|Shop|Equipment|Device|Ret\.)", re.I)
+_UNREACHABLE_RE = re.compile(r"cannot be reached|no response from controller", re.I)
+_MULTI_SPACE_RE = re.compile(r"\s{2,}")
 
 
 def parse_autoscan(text: str) -> dict:
     lines = text.splitlines()
     out: dict = {"vin": None, "mileage": None, "chassis": None, "scan_list": [], "modules": {}, "status_list": [],
                  "complete": False, "end": None, "header": {}}
-    for ln in lines[:40]:
-        m = re.search(r"VIN:\s*([A-HJ-NPR-Z0-9]{17})", ln)
-        if m and not out["vin"]:
-            out["vin"] = m.group(1)
-        m = re.search(r"Mileage:\s*([^\s]+)", ln)
-        if m and not out["mileage"]:
-            out["mileage"] = m.group(1)
-        m = re.search(r"VCDS Version:\s*(.+)", ln)
-        if m:
-            out["header"]["vcds_version"] = m.group(1).strip()
-        m = re.search(r"Data version:\s*(.+)", ln)
-        if m:
-            out["header"]["data_version"] = m.group(1).strip()
-    for ln in lines:
-        m = re.match(r"^\s*Chassis Type:\s*(.+)$", ln)
-        if m and not out["chassis"]:
+    sections: list[tuple[str, str, str | None, list[str]]] = []
+    cur = None
+    in_scan = False
+    for idx, ln in enumerate(lines):
+        if idx < 40:
+            if not out["vin"] and (m := _VIN_RE.search(ln)):
+                out["vin"] = m.group(1)
+            if not out["mileage"] and (m := _MILEAGE_RE.search(ln)):
+                out["mileage"] = m.group(1)
+            if m := _VCDS_VER_RE.search(ln):
+                out["header"]["vcds_version"] = m.group(1).strip()
+            if m := _DATA_VER_RE.search(ln):
+                out["header"]["data_version"] = m.group(1).strip()
+        s = ln.strip()
+        if in_scan:
+            if m := _SCAN_CONT_RE.match(ln):
+                out["scan_list"].extend(m.group(1).split())
+                continue
+            in_scan = False
+        if not out["chassis"] and (m := _CHASSIS_RE.match(ln)):
             out["chassis"] = m.group(1).strip()
-        m = re.match(r"^\s*Scan:\s*([0-9A-F ]+)$", ln)
-        if m and not out["scan_list"]:
+        elif not out["scan_list"] and (m := _SCAN_RE.match(ln)):
             out["scan_list"] = m.group(1).split()
-        m = STATUS_LINE.match(ln.strip())
-        if m:
+            in_scan = True
+        elif m := STATUS_LINE.match(s):
             out["status_list"].append({"address": m.group(1).upper(), "name": m.group(2).strip(),
                                        "status": m.group(3).strip(), "status_code": m.group(4)})
-        e = END_LINE.match(ln.strip())
-        if e:
+        if e := END_LINE.match(s):
             out["complete"] = True
             out["end"] = {"elapsed": (e.group(1) or "").replace("Elapsed Time:", "").strip() or None,
                           "vbatt_start": float(e.group(2)) if e.group(2) else None,
                           "vbatt_end": float(e.group(3)) if e.group(3) else None}
-    # address sections
-    sections: list[tuple[str, str, str | None, list[str]]] = []
-    cur = None
-    for ln in lines:
-        m = ADDR_HEAD.match(ln.strip())
-        if m:
+            cur = None
+            continue
+        if m := ADDR_HEAD.match(s):
             cur = (m.group(1).upper(), m.group(2).strip(), (m.group(3) or "").strip() or None, [])
             sections.append(cur)
             continue
         if cur is not None:
-            if ln.startswith("----") or END_LINE.match(ln.strip()):
+            if ln.startswith("----"):
                 cur = None
-                continue
-            cur[3].append(ln)
+            else:
+                cur[3].append(ln)
     for addr, name, labels, body in sections:
         info: dict = {"address": addr, "name": name, "labels": labels}
         ident_lines = []
         rest = []
         for ln in body:
             s = ln.strip()
-            if not rest and re.match(r"^(Part No|Component|Coding|Shop #|Serial|ASAM Dataset|ROD|VCID|Long Coding|"
-                                     r"Subsystem|Hardware|Software|Revision|Bootloader|Cannot be reached|"
-                                     r"Readiness|Shop|Equipment|Device|Ret\.)", s, re.I):
+            if not rest and _IDENT_RE.match(s):
                 ident_lines.append(s)
                 continue
             rest.append(ln)
         ident = {}
         for s in ident_lines:
-            for part in re.split(r"\s{2,}", s):
+            for part in _MULTI_SPACE_RE.split(s):
                 if ":" in part:
                     k, v = part.split(":", 1)
                     ident[k.strip()] = v.strip()
         info["identification"] = ident
-        block = "\n".join(rest)
-        info["faults"] = parse_faults(block)
-        info["reachable"] = not re.search(r"cannot be reached|no response from controller", "\n".join(body), re.I)
+        info["faults"] = parse_faults("\n".join(rest))
+        info["reachable"] = not _UNREACHABLE_RE.search("\n".join(body))
         out["modules"][addr] = info
     if not out["status_list"]:
         out["status_list"] = [{"address": a, "name": i["name"], "status": None, "status_code": None}
@@ -238,8 +259,9 @@ def parse_measure_csv(text: str) -> dict:
             rec["values"][ch["name"]] = {"raw": raw, "value": _num(raw), "t": _num(t) if t else None}
         samples.append(rec)
     names = [c["name"] for c in channels]
+    counts = Counter(names)
     return {"ok": True, "channels": channels, "channel_names": names, "duplicate_channel_names":
-            sorted({n for n in names if names.count(n) > 1}), "sample_count": len(samples), "samples": samples,
+            sorted(n for n, cnt in counts.items() if cnt > 1), "sample_count": len(samples), "samples": samples,
             "preamble": preamble}
 
 # ------------------------------------------------------------- live values

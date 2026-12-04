@@ -84,3 +84,14 @@ All three clients on this PC were registered at user scope and list the server a
 - Claude Code 2.1.336: `claude mcp add-json --scope user vcds-bridge '{"type":"stdio","command":"…/vcds-bridge-mcp","timeout":1200000}'`
 - Codex 0.147.0: `codex mcp add vcds-bridge -- …/vcds-bridge-mcp`, plus `tool_timeout_sec = 1200`, because the 60 s default is shorter than an Auto-Scan
 - Antigravity: `~/.gemini/config/mcp_config.json` with `"timeoutSeconds": 1200` (the default is 180 s per call)
+
+## 7. Live HEX-V2 check, font fix and efficiency pass
+
+![port test with HEX-V2 attached](img/14-live-port-test-adapter-dialog.png)
+
+A full line-by-line review before the first car test caught and fixed several issues that the simulator tests could not see:
+
+- **Long text truncation:** `vcdshelper.c` previously read control text into a fixed 4096-character buffer, which would clip real multi-module Auto-Scans before the `End---` footer. `get_text_dyn()` now queries `WM_GETTEXTLENGTH` and dynamically allocates up to 512K UTF-16 code units.
+- **Titled message boxes:** real VCDS dialogs like `VCDS: Interface Check` carry a non-empty title. `classify_window()` now recognizes standard Win32 message boxes (only statics and standard dialog buttons) while keeping unknown dialogs with inputs fail-closed.
+- **Wine fonts and capture reliability:** unpacking Fedora's Wine font packages (including `marlett.ttf` and `tahoma.ttf`) into the local runtime and enabling ClearType (`scripts/fix-wine-fonts.sh`) fixed jagged text and missing window buttons. Checking `/proc` on Linux before probing avoids starting Wine's desktop on `:0`, which previously caused black Xvfb captures.
+- **Single-round-trip snapshots and flow efficiency:** adding a `snapshot` op to `vcdshelper.exe` (v0.4.0) and removing duplicate snapshots/re-opens cut helper IPC round-trips by 72–85% across all diagnostic flows without altering any safety gate.

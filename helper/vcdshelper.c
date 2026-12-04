@@ -22,7 +22,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define HELPER_VERSION "0.3.0"
+#define HELPER_VERSION "0.4.0"
 #define MSG_TIMEOUT_MS 1500
 
 static DWORD g_pid = 0;
@@ -32,10 +32,13 @@ static DWORD g_pid = 0;
 typedef struct { char *buf; size_t len, cap; } sbuf;
 
 static void sb_put(sbuf *s, const char *t, size_t n) {
+    if (!n) return;
     if (s->len + n + 1 > s->cap) {
         size_t nc = s->cap ? s->cap * 2 : 4096;
         while (nc < s->len + n + 1) nc *= 2;
-        s->buf = realloc(s->buf, nc);
+        char *nb = realloc(s->buf, nc);
+        if (!nb) return;
+        s->buf = nb;
         s->cap = nc;
     }
     memcpy(s->buf + s->len, t, n);
@@ -51,21 +54,28 @@ static void sb_printf(sbuf *s, const char *fmt, ...) {
     va_end(ap);
     if (n > 0) sb_put(s, tmp, (size_t)(n < (int)sizeof tmp ? n : (int)sizeof tmp - 1));
 }
-/* JSON string from a UTF-16 buffer. */
+/* JSON string from a UTF-16 buffer (batches plain ASCII runs). */
 static void sb_wstr(sbuf *s, const WCHAR *w) {
     sb_puts(s, "\"");
     if (w) {
+        char run[256];
+        size_t rlen = 0;
         for (; *w; w++) {
             WCHAR c = *w;
+            if (c >= 0x20 && c < 0x80 && c != L'"' && c != L'\\') {
+                run[rlen++] = (char)c;
+                if (rlen == sizeof run) { sb_put(s, run, rlen); rlen = 0; }
+                continue;
+            }
+            if (rlen) { sb_put(s, run, rlen); rlen = 0; }
             if (c == L'"') sb_puts(s, "\\\"");
             else if (c == L'\\') sb_puts(s, "\\\\");
             else if (c == L'\n') sb_puts(s, "\\n");
             else if (c == L'\r') sb_puts(s, "\\r");
             else if (c == L'\t') sb_puts(s, "\\t");
-            else if (c < 0x20) sb_printf(s, "\\u%04x", c);
-            else if (c < 0x80) { char ch = (char)c; sb_put(s, &ch, 1); }
             else sb_printf(s, "\\u%04x", c);
         }
+        if (rlen) sb_put(s, run, rlen);
     }
     sb_puts(s, "\"");
 }
@@ -91,19 +101,44 @@ static void reply_error(const char *code, const char *msg) {
 }
 
 /* ------------------------------------------------------------------- input */
-/* Minimal flat-JSON reader: finds "key": and decodes a string or integer. */
+/* Flat-JSON reader: scans top-level "key": tokens while skipping string values. */
 
-static const char *jfind(const char *line, const char *key) {
-    char pat[128];
-    snprintf(pat, sizeof pat, "\"%s\"", key);
-    const char *p = strstr(line, pat);
-    if (!p) return NULL;
-    p += strlen(pat);
-    while (*p == ' ' || *p == '\t') p++;
-    if (*p != ':') return NULL;
+static const char *skip_jstr(const char *p) {
+    if (*p != '"') return p;
     p++;
-    while (*p == ' ' || *p == '\t') p++;
-    return p;
+    while (*p && *p != '"') {
+        if (*p == '\\' && p[1]) p += 2;
+        else p++;
+    }
+    return *p == '"' ? p + 1 : p;
+}
+static const char *jfind(const char *line, const char *key) {
+    size_t klen = strlen(key);
+    const char *p = line;
+    while (*p) {
+        if (*p == '"') {
+            const char *start = p + 1;
+            const char *end = skip_jstr(p);
+            const char *after = end;
+            while (*after == ' ' || *after == '\t') after++;
+            if (*after == ':') {
+                if (end > start && (size_t)(end - start - 1) == klen && !memcmp(start, key, klen)) {
+                    after++;
+                    while (*after == ' ' || *after == '\t') after++;
+                    return after;
+                }
+                p = after + 1;
+                continue;
+            }
+            p = end;
+            continue;
+        }
+        p++;
+    }
+    return NULL;
+}
+static int is_hex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 static int jstr(const char *line, const char *key, WCHAR *out, int cap) {
     const char *p = jfind(line, key);
@@ -119,11 +154,13 @@ static int jstr(const char *line, const char *key, WCHAR *out, int cap) {
             case 'r': tmp[n++] = '\r'; break;
             case 't': tmp[n++] = '\t'; break;
             case 'u': {
-                unsigned v = 0;
-                sscanf(p + 1, "%4x", &v);
-                p += 4;
-                WCHAR wc[2] = {(WCHAR)v, 0};
-                n += WideCharToMultiByte(CP_UTF8, 0, wc, 1, tmp + n, 4, NULL, NULL);
+                if (is_hex(p[1]) && is_hex(p[2]) && is_hex(p[3]) && is_hex(p[4])) {
+                    unsigned v = 0;
+                    sscanf(p + 1, "%4x", &v);
+                    p += 4;
+                    WCHAR wc[2] = {(WCHAR)v, 0};
+                    n += WideCharToMultiByte(CP_UTF8, 0, wc, 1, tmp + n, 4, NULL, NULL);
+                }
                 break;
             }
             default: tmp[n++] = *p;
@@ -155,6 +192,15 @@ static int owned(HWND h) {
 static HWND hwnd_arg(const char *line) {
     return (HWND)(ULONG_PTR)jint(line, "hwnd", 0);
 }
+#define MAX_TEXT_WCHARS 524288
+
+static int send_to(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res) {
+    DWORD_PTR r = 0;
+    if (!SendMessageTimeoutW(h, msg, wp, lp, SMTO_ABORTIFHUNG | SMTO_BLOCK, MSG_TIMEOUT_MS, &r))
+        return 0;
+    if (res) *res = (LRESULT)r;
+    return 1;
+}
 static void get_text(HWND h, WCHAR *buf, int cap) {
     DWORD_PTR got = 0;
     buf[0] = 0;
@@ -163,12 +209,21 @@ static void get_text(HWND h, WCHAR *buf, int cap) {
         buf[0] = 0;
     buf[cap - 1] = 0;
 }
-static int send_to(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res) {
-    DWORD_PTR r = 0;
-    if (!SendMessageTimeoutW(h, msg, wp, lp, SMTO_ABORTIFHUNG | SMTO_BLOCK, MSG_TIMEOUT_MS, &r))
-        return 0;
-    if (res) *res = (LRESULT)r;
-    return 1;
+/* Read full control text; uses stack_buf for small strings, heap for large Auto-Scan/Fault edits. */
+static WCHAR *get_text_dyn(HWND h, WCHAR *stack_buf, int stack_cap, int *heap_out) {
+    *heap_out = 0;
+    LRESULT len = 0;
+    if (send_to(h, WM_GETTEXTLENGTH, 0, 0, &len) && len >= stack_cap) {
+        int cap = (int)(len + 2 > MAX_TEXT_WCHARS ? MAX_TEXT_WCHARS : len + 2);
+        WCHAR *big = malloc((size_t)cap * sizeof(WCHAR));
+        if (big) {
+            get_text(h, big, cap);
+            *heap_out = 1;
+            return big;
+        }
+    }
+    get_text(h, stack_buf, stack_cap);
+    return stack_buf;
 }
 static const char *button_kind(LONG style) {
     switch (style & BS_TYPEMASK) {
@@ -243,9 +298,9 @@ static void describe_tab(sbuf *s, HWND h) {
             it.mask = TCIF_TEXT;
             it.pszText = (LPWSTR)((char *)m.remote + sizeof(TCITEMW));
             it.cchTextMax = 250;
-            WCHAR txt[256] = {0};
+            WCHAR zero = 0, txt[256] = {0};
             rmem_write(&m, 0, &it, sizeof it);
-            rmem_write(&m, sizeof(TCITEMW), txt, sizeof txt);
+            rmem_write(&m, sizeof(TCITEMW), &zero, sizeof zero);
             LRESULT ok = 0;
             send_to(h, TCM_GETITEMW, i, (LPARAM)m.remote, &ok);
             rmem_read(&m, sizeof(TCITEMW), txt, sizeof txt);
@@ -260,9 +315,10 @@ static void describe_tab(sbuf *s, HWND h) {
 
 /* One control as a JSON object (no children). */
 static void describe(sbuf *s, HWND h, int depth) {
-    WCHAR cls[128] = {0}, text[4096];
+    WCHAR cls[128] = {0}, text_stack[4096];
+    int text_heap = 0;
     GetClassNameW(h, cls, 128);
-    get_text(h, text, 4096);
+    WCHAR *text = get_text_dyn(h, text_stack, 4096, &text_heap);
     LONG style = GetWindowLongW(h, GWL_STYLE);
     RECT r = {0};
     GetWindowRect(h, &r);
@@ -272,6 +328,7 @@ static void describe(sbuf *s, HWND h, int depth) {
     sb_wstr(s, cls);
     sb_puts(s, ",\"text\":");
     sb_wstr(s, text);
+    if (text_heap) free(text);
     sb_printf(s, ",\"id\":%d,\"style\":%ld,\"visible\":%s,\"enabled\":%s,\"rect\":[%ld,%ld,%ld,%ld]",
               GetDlgCtrlID(h), (long)style, IsWindowVisible(h) ? "true" : "false",
               IsWindowEnabled(h) ? "true" : "false", r.left, r.top, r.right, r.bottom);
@@ -416,6 +473,43 @@ static void op_tree(const char *line) {
     emit(&s);
 }
 
+static BOOL CALLBACK snap_cb(HWND h, LPARAM lp) {
+    topctx *c = (topctx *)lp;
+    if (!owned(h) || !IsWindowVisible(h)) return TRUE;
+    WCHAR cls[128] = {0};
+    GetClassNameW(h, cls, 128);
+    if (!_wcsicmp(cls, L"IME") || !_wcsicmp(cls, L"Wine IME")) return TRUE;
+    WCHAR title[512] = {0};
+    GetWindowTextW(h, title, 512);
+    RECT r = {0};
+    GetWindowRect(h, &r);
+    HWND owner = GetWindow(h, GW_OWNER);
+    if (!c->first) sb_puts(c->s, ",");
+    c->first = 0;
+    sb_printf(c->s, "{\"hwnd\":%llu,\"owner\":%llu,\"title\":", (unsigned long long)(ULONG_PTR)h,
+              (unsigned long long)(ULONG_PTR)owner);
+    sb_wstr(c->s, title);
+    sb_puts(c->s, ",\"class\":");
+    sb_wstr(c->s, cls);
+    sb_printf(c->s, ",\"visible\":true,\"enabled\":%s,\"foreground\":%s,\"rect\":[%ld,%ld,%ld,%ld],\"controls\":[",
+              IsWindowEnabled(h) ? "true" : "false", GetForegroundWindow() == h ? "true" : "false",
+              r.left, r.top, r.right, r.bottom);
+    treectx tc = {c->s, h, 1, 0};
+    EnumChildWindows(h, tree_cb, (LPARAM)&tc);
+    sb_puts(c->s, "]}");
+    return TRUE;
+}
+
+static void op_snapshot(void) {
+    if (!g_pid) { reply_error("not_bound", "bind to a VCDS pid first"); return; }
+    sbuf s = {0};
+    topctx c = {&s, 1};
+    sb_puts(&s, "{\"ok\":true,\"windows\":[");
+    EnumWindows(snap_cb, (LPARAM)&c);
+    sb_puts(&s, "]}");
+    emit(&s);
+}
+
 static void op_describe(const char *line) {
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "control no longer exists"); return; }
@@ -510,6 +604,8 @@ static void op_items(const char *line) {
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "control no longer exists"); return; }
     int off = (int)jint(line, "offset", 0), lim = (int)jint(line, "limit", 200);
+    if (off < 0) off = 0;
+    if (lim < 0) lim = 0;
     WCHAR cls[64] = {0};
     GetClassNameW(h, cls, 64);
     sbuf s = {0};
@@ -576,14 +672,18 @@ static void op_items(const char *line) {
             it.iSubItem = c;
             it.pszText = remote_text;
             it.cchTextMax = (int)textcap - 1;
-            WCHAR zero = 0;
-            rmem_write(&m, text_off, &zero, sizeof zero);
             rmem_write(&m, 0, &it, sizeof it);
             LRESULT n = 0;
             send_to(h, LVM_GETITEMTEXTW, i, (LPARAM)m.remote, &n);
-            WCHAR txt[1024] = {0};
-            rmem_read(&m, text_off, txt, sizeof txt);
-            txt[1023] = 0;
+            WCHAR txt[1024];
+            txt[0] = 0;
+            if (n > 0) {
+                SIZE_T got = (SIZE_T)n >= textcap ? textcap - 1 : (SIZE_T)n;
+                if (rmem_read(&m, text_off, txt, (got + 1) * sizeof(WCHAR)))
+                    txt[got] = 0;
+                else
+                    txt[0] = 0;
+            }
             if (c) sb_puts(&s, ",");
             sb_wstr(&s, txt);
         }
@@ -692,14 +792,33 @@ static void op_capture(const char *line) {
     bi.bmiHeader.biCompression = BI_RGB;
     void *bits = NULL;
     HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(NULL, screen);
+        reply_error("io", "CreateDIBSection failed");
+        return;
+    }
     HGDIOBJ old = SelectObject(mem, bmp);
+    int stride = ((w * 3) + 3) & ~3;
     const char *method = "PrintWindow";
-    if (!PrintWindow(h, mem, 0)) {
+    int painted = PrintWindow(h, mem, 0);
+    GdiFlush();
+    if (painted) {
+        /* Wine's PrintWindow can return TRUE while leaving the DIB all-zero; fall back to BitBlt. */
+        const unsigned char *p = (const unsigned char *)bits;
+        size_t total = (size_t)stride * (size_t)ht;
+        int nonzero = 0;
+        for (size_t i = 0; i < total; i++) {
+            if (p[i]) { nonzero = 1; break; }
+        }
+        painted = nonzero;
+    }
+    if (!painted) {
         method = "BitBlt-screen";
         BitBlt(mem, 0, 0, w, ht, screen, r.left, r.top, SRCCOPY);
+        GdiFlush();
     }
-    GdiFlush();
-    int stride = ((w * 3) + 3) & ~3;
     BITMAPFILEHEADER fh = {0};
     fh.bfType = 0x4D42;
     fh.bfOffBits = sizeof fh + sizeof(BITMAPINFOHEADER);
@@ -847,7 +966,7 @@ static void op_uia(const char *line) {
     hr = IUIAutomationElement_FindAll(root, TreeScope_Descendants, cond, &arr);
     sbuf s = {0};
     sb_puts(&s, "{\"ok\":true,\"source\":\"UIA\",\"nodes\":[");
-    int len = 0;
+    int len = 0, emitted = 0;
     if (SUCCEEDED(hr) && arr) {
         IUIAutomationElementArray_get_Length(arr, &len);
         for (int i = 0; i < len && i < 1500; i++) {
@@ -862,7 +981,7 @@ static void op_uia(const char *line) {
             IUIAutomationElement_get_CurrentIsEnabled(el, &enabled);
             IUnknown *invoke = NULL;
             IUIAutomationElement_GetCurrentPattern(el, UIA_InvokePatternId, &invoke);
-            if (i) sb_puts(&s, ",");
+            if (emitted++) sb_puts(&s, ",");
             sb_printf(&s, "{\"control_type\":%d,\"enabled\":%s,\"invoke\":%s,\"name\":", type,
                       enabled ? "true" : "false", invoke ? "true" : "false");
             sb_wstr(&s, name);
@@ -895,6 +1014,7 @@ int main(void) {
         else if (!wcscmp(op, L"bind")) op_bind(line);
         else if (!wcscmp(op, L"windows")) op_windows();
         else if (!wcscmp(op, L"tree")) op_tree(line);
+        else if (!wcscmp(op, L"snapshot")) op_snapshot();
         else if (!wcscmp(op, L"describe")) op_describe(line);
         else if (!wcscmp(op, L"click")) op_click(line);
         else if (!wcscmp(op, L"command")) op_command(line);

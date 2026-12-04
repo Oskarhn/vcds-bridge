@@ -99,3 +99,10 @@ def test_scripted_approver_refused_for_real_backend():
     with pytest.raises(BridgeError):
         ApprovalBook(ScriptedApprover([True]), backend="wine")
     ApprovalBook(GuiApprover(), backend="wine")
+
+
+def test_prepare_rejects_unimplemented_kind_and_missing_params(make_bridge):
+    b = make_bridge(answers=[True])
+    assert b.handle("change", {"action": "prepare", "kind": "service_reset", "module": "17"})["error"] == "unsupported"
+    assert b.handle("change", {"action": "prepare", "kind": "coding", "module": "53", "params": {}})["error"] == "bad_request"
+    assert b.book.approver.asked == []

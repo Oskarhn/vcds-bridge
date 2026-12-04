@@ -1,4 +1,5 @@
 """Bridge logic against the simulated VCDS. These prove the bridge, not a car."""
+import time
 import copy
 
 from vcds_bridge.sim import DEFAULT_SCENARIO
@@ -162,5 +163,54 @@ def test_command_id_truncation_and_unknown_ids_fail_closed(make_bridge):
     doit = next(c for c in ctrls if c["text"] == "Do It!")
     edit = next(c for c in ctrls if c["kind"] == "edit")
     assert b.handle("act", {"action": "command", "ref": edit["ref"], "id": 0x10000 + doit["id"]})["error"] == "bad_request"
+    assert b.handle("act", {"action": "command", "ref": edit["ref"]})["error"] == "bad_request"
     assert b.handle("act", {"action": "command", "ref": edit["ref"], "id": 0xFFFE})["error"] == "approval_required"
     assert b.vcds.commits == []
+
+
+def test_sim_screenshot_writes_real_png_without_z_drive_leak(make_bridge, monkeypatch, tmp_path):
+    from pathlib import Path
+    work = tmp_path / "cwd"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    b = make_bridge()
+    r = b.handle("screenshot", {})
+    assert r["ok"]
+    png = Path(r["path"])
+    assert png.is_file() and png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert list(work.iterdir()) == []
+
+
+def test_invalid_inputs_return_structured_errors(make_bridge, tmp_path):
+    b = make_bridge()
+    assert b.handle("module", {"action": "open", "address": "ZZ"})["error"] == "bad_request"
+    assert b.handle("module", {"action": "open"})["error"] == "bad_request"
+    assert b.handle("screenshot", {"ref": "not-a-ref"})["error"] == "bad_request"
+    assert b.handle("artifact", {"path": str(tmp_path / "runs" / "missing.txt")})["error"] == "not_found"
+
+
+def test_snapshot_falls_back_to_windows_and_tree(make_bridge):
+    b = make_bridge()
+    orig = b.session.helper.call
+
+    def no_snapshot(op, timeout=10.0, **args):
+        if op == "snapshot":
+            return {"ok": False, "error": "bad_request", "message": "unknown op"}
+        return orig(op, timeout=timeout, **args)
+
+    b.session.helper.call = no_snapshot
+    v = b.handle("inspect", {})
+    assert v["ok"] and v["active_screen"]["screen"] == "main"
+    assert b.session._supports_snapshot is False
+
+
+def test_settle_returns_early_once_the_screen_has_changed(make_bridge, monkeypatch):
+    from vcds_bridge import config
+    monkeypatch.setattr(config, "PACE", 1.0)
+    monkeypatch.setattr("vcds_bridge.session.pause", lambda s: None)
+    b = make_bridge()
+    b.handle("start", {})
+    t = time.time()
+    r = b.session.press("Options", screen="main", settle=5)
+    assert r["now_active"]["screen"] == "options"
+    assert time.time() - t < 2  # 5 s is a ceiling, not a fixed wait

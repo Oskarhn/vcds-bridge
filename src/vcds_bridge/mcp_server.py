@@ -88,12 +88,13 @@ def vcds_inspect(screen: str | None = None, include_static: bool = True) -> dict
 def vcds_act(action: Literal["click", "set_text", "select", "key", "mouse", "close", "command"],
              ref: str | None = None, snapshot_id: int | None = None, text: str | None = None,
              index: int | None = None, vk: int | None = None, x: int | None = None, y: int | None = None,
+             double: bool = False, id: int | None = None,
              selector: dict[str, str] | None = None) -> dict[str, Any]:
     """Press any button, type into a field, select a tab/list item, send a key or a window-scoped click.
     Target by ref from vcds_inspect (with its snapshot_id) or by selector {text, kind, screen, context}.
     Controls with risk 'write' or 'clear_codes' are refused here (approval_required)."""
     return call("act", action=action, ref=ref, snapshot_id=snapshot_id, text=text, index=index, vk=vk, x=x, y=y,
-                selector=selector)
+                double=double or None, id=id, selector=selector)
 
 
 @mcp.tool()
@@ -102,6 +103,8 @@ def vcds_read(ref: str | None = None, path: str | None = None, offset: int = 0, 
     returned rows, complete and next_offset."""
     if path:
         return call("artifact", path=path, offset=offset, limit=limit)
+    if not ref:
+        return BridgeError("bad_request", "provide either ref (from vcds_inspect) or path").to_dict()
     return call("read", ref=ref, offset=offset, limit=limit)
 
 

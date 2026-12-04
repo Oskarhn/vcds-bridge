@@ -51,13 +51,34 @@ def _private_runtime_dir() -> Path:
 def authkey() -> bytes:
     p = state_dir() / f"daemon{_suffix()}.key"
     if not p.exists():
-        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(secrets.token_bytes(32))
+        try:
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(secrets.token_bytes(32))
+        except FileExistsError:
+            pass
     return p.read_bytes()
 
 
+def _acquire_daemon_lock():
+    """Prevent two auto-started daemons from unlinking each other's socket."""
+    if platform.system() == "Windows":
+        return None
+    import fcntl
+    f = open(state_dir() / f"daemon{_suffix()}.lock", "a+")
+    try:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return False
+    return f
+
+
 def serve() -> None:
+    lock = _acquire_daemon_lock()
+    if lock is False:
+        print("vcds-bridge daemon already running", file=sys.stderr, flush=True)
+        return
     addr = address()
     if platform.system() != "Windows" and Path(addr).exists():
         Path(addr).unlink()
@@ -88,7 +109,8 @@ def serve() -> None:
 
     def on_term(*_):
         try:
-            bridge.handle("stop", {}, "daemon")
+            if bridge.session:
+                bridge.session.stop()
         finally:
             os._exit(0)
     signal.signal(signal.SIGTERM, on_term)
@@ -112,17 +134,19 @@ class DaemonClient:
         except (FileNotFoundError, ConnectionRefusedError, OSError):
             if not autostart:
                 raise BridgeError("no_session", "daemon is not running") from None
-        log = open(state_dir() / f"daemon{_suffix()}.log", "ab")
         kw = {"start_new_session": True} if platform.system() != "Windows" else \
             {"creationflags": 0x00000008 | 0x00000200}  # DETACHED_PROCESS | NEW_PROCESS_GROUP
-        subprocess.Popen([sys.executable, "-m", "vcds_bridge.daemon"], stdout=log, stderr=log,
-                         stdin=subprocess.DEVNULL, **kw)
+        with open(state_dir() / f"daemon{_suffix()}.log", "ab") as log:
+            subprocess.Popen([sys.executable, "-m", "vcds_bridge.daemon"], stdout=log, stderr=log,
+                             stdin=subprocess.DEVNULL, **kw)
         deadline = time.time() + 20
+        step = 0.05
         while time.time() < deadline:
             try:
                 return Client(address(), authkey=authkey())
             except (FileNotFoundError, ConnectionRefusedError, OSError):
-                time.sleep(0.2)
+                time.sleep(step)
+                step = min(step * 1.5, 0.2)
         logfile = state_dir() / f"daemon{_suffix()}.log"
         tail = logfile.read_text(errors="replace").splitlines()[-8:] if logfile.exists() else []
         raise BridgeError("helper_failed", "daemon did not start", log=str(logfile), log_tail=tail)

@@ -19,7 +19,10 @@ else
         "--sysroot=$tc/x86_64-w64-mingw32/sys-root")
 fi
 
+tmp="${out}.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
 "${cc[@]}" -O2 -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type \
-    -mconsole -o "$out" "$here/vcdshelper.c" \
+    -mconsole -o "$tmp" "$here/vcdshelper.c" \
     -static -lcomctl32 -loleacc -lole32 -loleaut32 -luuid -luser32 -lgdi32
+mv -f "$tmp" "$out"
 echo "built $out"

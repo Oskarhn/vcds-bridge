@@ -2,7 +2,6 @@ import os
 
 os.environ.setdefault("VCDS_BRIDGE_PACE", "0")  # no real-VCDS settle delays on the simulator
 import copy
-import os
 
 import pytest
 

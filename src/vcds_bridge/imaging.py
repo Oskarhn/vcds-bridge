@@ -18,17 +18,18 @@ def bmp_to_png(bmp_path: Path, png_path: Path) -> tuple[int, int]:
     bottom_up = height > 0
     height = abs(height)
     stride = (width * 3 + 3) & ~3
-    rows = []
+    row_bytes = width * 3
+    row_out = 1 + row_bytes
+    raw = bytearray(height * row_out)
+    mv = memoryview(data)
     for y in range(height):
-        src_y = height - 1 - y if bottom_up else y
-        row = data[offset + src_y * stride: offset + src_y * stride + width * 3]
-        # BGR -> RGB
-        rgb = bytearray(len(row))
-        rgb[0::3] = row[2::3]
-        rgb[1::3] = row[1::3]
-        rgb[2::3] = row[0::3]
-        rows.append(b"\x00" + bytes(rgb))
-    raw = b"".join(rows)
+        src_off = offset + (height - 1 - y if bottom_up else y) * stride
+        row = mv[src_off: src_off + row_bytes]
+        dst = y * row_out + 1
+        # BGR -> RGB; filter byte at dst - 1 is already 0
+        raw[dst: dst + row_bytes: 3] = row[2::3]
+        raw[dst + 1: dst + row_bytes: 3] = row[1::3]
+        raw[dst + 2: dst + row_bytes: 3] = row[0::3]
 
     def chunk(tag: bytes, body: bytes) -> bytes:
         return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)

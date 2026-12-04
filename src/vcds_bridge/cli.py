@@ -33,6 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--vk", type=int)
     s.add_argument("--x", type=int)
     s.add_argument("--y", type=int)
+    s.add_argument("--double", action="store_true")
     s.add_argument("--id", type=int)
     s.add_argument("--selector", help='JSON, e.g. {"text":"Options","kind":"push","screen":"main"}')
     s = sub.add_parser("read", help="page through a list, table or text control")
@@ -86,10 +87,12 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
         return "inspect", {"screen": a.screen, "include_static": not a.no_static}
     if c == "act":
         args = {k: getattr(a, k) for k in ("ref", "text", "index", "vk", "x", "y", "id") if getattr(a, k) is not None}
+        if a.double:
+            args["double"] = True
         if a.snapshot_id is not None:
             args["snapshot_id"] = a.snapshot_id
         if a.selector:
-            args["selector"] = json.loads(a.selector)
+            args["selector"] = _parse_json_arg("--selector", a.selector)
         return "act", {"action": a.action, **args}
     if c == "read":
         return "read", {"ref": a.ref, "offset": a.offset, "limit": a.limit}
@@ -106,7 +109,8 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
     if c == "clear-codes":
         return "clear_codes", {"address": a.address, "user_confirmed": a.user_confirmed}
     if c == "change":
-        return "change", {"action": a.action, "kind": a.kind, "module": a.module, "params": json.loads(a.params),
+        return "change", {"action": a.action, "kind": a.kind, "module": a.module,
+                          "params": _parse_json_arg("--params", a.params),
                           "expected_effect": a.expected_effect, "preconditions": a.precondition,
                           "plan_id": a.plan_id}
     if c == "artifact":
@@ -116,6 +120,13 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
     if c == "accessibility":
         return "accessibility", {"ref": a.ref}
     return c, {}
+
+
+def _parse_json_arg(flag: str, raw: str):
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise BridgeError("bad_request", f"invalid JSON for {flag}: {e.msg}") from None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -136,8 +147,8 @@ def main(argv: list[str] | None = None) -> int:
         except (BridgeError, EOFError, OSError):
             print(dumps({"ok": True, "stopped": False, "message": "daemon was not running"}))
         return 0
-    op, args = to_request(a)
     try:
+        op, args = to_request(a)
         if a.direct:
             res = Bridge().handle(op, args, a.client)
         else:

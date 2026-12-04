@@ -82,7 +82,7 @@ class Config:
         return Path(self.vcds_exe).parent if self.vcds_exe else None
 
     def unix_path_to_wine(self, p: Path) -> str:
-        if self.native_windows:
+        if self.native_windows or self.backend == "sim":
             return str(p)
         return "Z:" + str(Path(p).resolve()).replace("/", "\\")
 

@@ -84,15 +84,19 @@ def test_mcp_stdio_initialize_list_call(sim_env):
                 scan = await s.call_tool("vcds_autoscan", {})
                 blocked = await s.call_tool("vcds_act", {"action": "click",
                                                          "selector": {"text": "Clear Codes - 05"}})
-                return init, names, start, scan, blocked
+                bad_read = await s.call_tool("vcds_read", {})
+                act_tool = next(t for t in tools.tools if t.name == "vcds_act")
+                return init, names, start, scan, blocked, bad_read, act_tool.input_schema
 
-    init, names, start, scan, blocked = anyio.run(run)
+    init, names, start, scan, blocked, bad_read, act_schema = anyio.run(run)
     assert init.server_info.name == "vcds-bridge"
     assert {"vcds_status", "vcds_inspect", "vcds_act", "vcds_autoscan", "vcds_change"} <= names
     assert len(names) <= 12
+    assert {"id", "double"} <= set(act_schema.get("properties", {}))
     assert start.structured_content["ok"]
     assert scan.structured_content["modules"]["53"]["fault_count"] == 1
     assert blocked.structured_content["ok"] is False
+    assert bad_read.structured_content["error"] == "bad_request"
 
 
 def test_socket_path_stays_short_for_deep_state_dirs(monkeypatch, tmp_path):

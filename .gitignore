@@ -6,3 +6,6 @@ runs/
 *.egg-info/
 dist/
 docs/process/agent-e2e/*/transcript.jsonl
+docs/process/agent-e2e/*/mcp.json
+docs/process/agent-e2e/*/state/
+docs/process/agent-e2e/*/runs/

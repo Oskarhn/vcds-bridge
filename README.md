@@ -4,7 +4,9 @@ Let an AI agent drive the real Ross-Tech VCDS. The bridge reads the program's ow
 
 With the car connected and the ignition on, you type "find out what's wrong with my parking brake" in a normal agent chat. The agent starts VCDS, checks the adapter and the car, runs an Auto-Scan, picks the modules that matter for that chassis, reads fault codes with freeze frames and live values, and reports what the data supports and what it cannot decide. It asks you for physical help when a test needs it. Anything that can change the car goes through an approval dialog on your desktop.
 
-> **Status:** works on Fedora 45 with VCDS 26.9.0 under Wine 11.22. The main screen, Options, port test, Select Control Module, Auto-Scan and Applications are verified live without a car. Module screens are verified on the simulator and are being verified on a real car. [`docs/COVERAGE.md`](docs/COVERAGE.md) has the exact matrix, and [`docs/process/`](docs/process/README.md) has the full build log with screenshots.
+> **Status:** verified on Fedora 45 with VCDS 26.9.0 under Wine 11.22 and a HEX-V2 adapter (without a car). Main screen, Options, port test, Select Control Module, Auto-Scan and Applications have been exercised live; module screens and vehicle changes are verified against the simulator and are pending a live test in a real car. [`docs/COVERAGE.md`](docs/COVERAGE.md) has the exact matrix, and [`docs/process/`](docs/process/README.md) has the build log with screenshots.
+
+![VCDS Main Screen captured by vcds-bridge](docs/process/img/01-main-screen-xvfb.png)
 
 This project does not decompile, patch, inject into or redistribute VCDS. It uses documented Win32 messages and the files VCDS writes itself. You need your own licensed VCDS and interface.
 
@@ -34,10 +36,13 @@ terminal ───────────────────────�
 git clone <this repo> && cd vcds-bridge
 uv tool install --editable --python 3.13 .     # puts vcds-bridge and vcds-bridge-mcp in ~/.local/bin
 scripts/fetch-xvfb.sh                          # private display for hidden runs (no root)
+scripts/fix-wine-fonts.sh                      # optional: installs Wine TrueType/Marlett fonts & ClearType
 vcds-bridge start && vcds-bridge status
 ```
 
-The bridge finds Wine, the prefix and `VCDS.EXE` from the GNOME launcher `~/.local/share/applications/ross-tech-vcds.desktop`. Without one, set `VCDS_BRIDGE_WINE`, `VCDS_BRIDGE_WINEPREFIX`, `VCDS_BRIDGE_WINESERVER` and `VCDS_BRIDGE_VCDS_EXE`, or put the same keys in `~/.config/vcds-bridge/config.json`.
+The bridge reads Wine, prefix and `VCDS.EXE` paths from `~/.local/share/applications/ross-tech-vcds.desktop`. Without that launcher, set `VCDS_BRIDGE_WINE`, `VCDS_BRIDGE_WINEPREFIX`, `VCDS_BRIDGE_WINESERVER` and `VCDS_BRIDGE_VCDS_EXE`, or put the same keys in `~/.config/vcds-bridge/config.json`.
+
+If VCDS shows jagged text or `0`/`1`/`[]` instead of window buttons under a local Wine runtime, run `scripts/fix-wine-fonts.sh`. It backs up the Wine registry, unpacks Fedora's Wine font packages (including Marlett and Tahoma) into the local runtime without root, and enables ClearType smoothing.
 
 The repo includes a prebuilt `vcdshelper.exe`. To rebuild it, use `scripts/fetch-toolchain.sh` (MinGW-w64 unpacked into `.toolchain/`, no root), then `helper/build.sh`.
 
@@ -85,6 +90,30 @@ codex mcp add vcds-bridge -- "$HOME/.local/bin/vcds-bridge-mcp"
 
 Check with `claude mcp get vcds-bridge`, `codex mcp list` or `agy mcp list`.
 
+## How to use it
+
+### In an AI agent chat
+
+Plug the HEX-V2 into the car's OBD port and turn the ignition on (engine off), then ask in plain language:
+
+- *"Check that VCDS sees the adapter and the car."* → the agent runs `vcds_session(action="start")` and `vcds_port_test`, separating adapter detection from OBD power (`VBat`/`Vign`).
+- *"Find out what is wrong with my parking brake."* → the agent runs `vcds_autoscan`, checks whether this platform puts EPB in address `53` or `03` (MQB), reads detailed faults with freeze frames (`vcds_module`), and inspects live measuring values (`vcds_measure`).
+- *"Clear the fault codes in module 53."* → the agent asks you to confirm in chat before calling `vcds_clear_codes(address="53", user_confirmed=true)`, then reads the codes again.
+- *"Put the rear brakes into service mode for pad change."* → the agent calls `vcds_change(action="prepare", ...)`, shows you the exact plan in chat, and only executes after you click **Approve** in the local desktop dialog.
+
+### From the terminal (JSON CLI)
+
+```bash
+vcds-bridge start                  # starts VCDS hidden on Xvfb (add --visible to show it)
+vcds-bridge port-test              # checks adapter vs. car power
+vcds-bridge autoscan               # runs, saves and parses a full Auto-Scan
+vcds-bridge module faults 53       # reads fault codes + freeze frames for module 53
+vcds-bridge inspect --no-static    # lists every window and control with refs and risk
+vcds-bridge stop                   # closes VCDS and the session
+```
+
+See [`examples/cli-read-only-diagnosis.sh`](examples/cli-read-only-diagnosis.sh) and [`examples/mcp_client.py`](examples/mcp_client.py) for complete scripts.
+
 ## Tools
 
 | MCP tool           | CLI                                                 | What it does                                                                            |
@@ -115,7 +144,7 @@ Errors carry a code and a concrete next step: `no_vehicle`, `no_adapter`, `no_co
 ## Tests
 
 ```bash
-uv run pytest            # 47 tests: parsers, simulator flows, approvals, daemon, installed CLI, MCP stdio
+uv run pytest            # 57 tests: parsers, simulator flows, approvals, daemon, installed CLI, MCP stdio
 examples/agent-e2e-sim.sh examples/scenarios/a3-8v-mqb-epb03-fault.json /tmp/run   # real agent, simulated car
 ```
 

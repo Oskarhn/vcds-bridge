@@ -15,6 +15,7 @@ from . import flows
 from .approval import ApprovalBook, GuiApprover, ScriptedApprover
 from .config import Config, load_config
 from .errors import BridgeError
+from .screens import parse_ref, resolve
 from .session import Session
 
 READ_ONLY_OPS = {"status", "inspect", "read", "screenshot", "events", "artifact", "lease", "plan_get",
@@ -70,7 +71,7 @@ class Bridge:
             if self.session:
                 self.session.log("error", op=op, code=e.code, message=e.message)
             return e.to_dict()
-        except TypeError as e:
+        except (TypeError, ValueError) as e:
             return BridgeError("bad_request", str(e)).to_dict()
 
     def _take_lease(self, client: str) -> None:
@@ -93,15 +94,13 @@ class Bridge:
                     "vehicle": {"state": "unknown"}, "adapter": None}
         alive = bool(s.helper and s.helper.alive)
         active = None
-        if alive and self.lock.acquire(timeout=2):
+        if alive:
             try:
                 s.snapshot()
                 a = s.active()
                 active = a.summary() if a else None
             except BridgeError as e:
                 active = {"error": e.code}
-            finally:
-                self.lock.release()
         return {"session": s.id, "backend": self.cfg.backend, "vcds_pid": s.pid, "helper_alive": alive,
                 "display": s.display.name if s.display else None, "active_screen": active,
                 "adapter": s.adapter, "vehicle": {k: v for k, v in s.vehicle.items() if k != "vin"},
@@ -138,33 +137,40 @@ class Bridge:
                index: int | None = None, vk: int | None = None, x: int | None = None, y: int | None = None,
                double: bool = False, selector: dict | None = None, id: int | None = None) -> dict:
         s = self._sess()
+        fresh = False
         if ref is None:
             if not selector:
                 raise BridgeError("bad_request", "give ref (from inspect) or selector")
-            from .screens import resolve
             s.snapshot()
             ref = resolve(s.screens, **selector).ref
             snapshot_id = s.generation
+            fresh = True
         extra = {k: v for k, v in dict(text=text, index=index, vk=vk, x=x, y=y, double=double, id=id).items()
                  if v is not None}
-        return s.act(action, ref, snapshot_id=snapshot_id, **extra)
+        return s.act(action, ref, snapshot_id=snapshot_id, fresh=fresh, **extra)
 
     def op_read(self, ref: str, offset: int = 0, limit: int = 200) -> dict:
         return self._sess().read_control(ref, offset, limit)
 
     def op_screenshot(self, ref: str | None = None) -> dict:
         s = self._sess()
-        hwnd = int(ref.lstrip("c")) if ref else None
+        hwnd = parse_ref(ref) if ref else None
         return s.capture(hwnd)
 
     def op_events(self, last: int = 50) -> dict:
-        return {"events": self._sess().events[-last:]}
+        return {"events": list(self._sess().events)[-last:]}
 
     def op_accessibility(self, ref: str | None = None) -> dict:
         """Compare Win32, MSAA and UIA coverage for a window."""
         s = self._sess()
-        s.snapshot()
-        hwnd = int(ref.lstrip("c")) if ref else s.active().hwnd
+        if ref:
+            hwnd = parse_ref(ref)
+        else:
+            s.snapshot()
+            act = s.active()
+            if not act:
+                raise BridgeError("no_session", "no active VCDS window")
+            hwnd = act.hwnd
         win32 = s.call("tree", hwnd=hwnd)
         out = {"win32_controls": win32["count"]}
         for op in ("msaa_controls", "uia"):
@@ -237,6 +243,8 @@ class Bridge:
             roots.append(self.cfg.vcds_dir().resolve())
         if not any(p.is_relative_to(r) for r in roots):
             raise BridgeError("bad_request", "artifacts are limited to the runs folder and the VCDS folder")
+        if not p.is_file():
+            raise BridgeError("not_found", f"artifact not found: {p}")
         lines = p.read_text(errors="replace").splitlines()
         page = lines[offset: offset + limit]
         return {"path": str(p), "total_lines": len(lines), "offset": offset, "lines": page,

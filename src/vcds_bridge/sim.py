@@ -377,6 +377,12 @@ class FakeVcds:
             return {"ok": True, "windows": [{"hwnd": w.hwnd, "owner": w.owner, "title": w.title, "class": w.cls,
                                              "visible": True, "enabled": w.enabled, "foreground": i == 0,
                                              "rect": [0, 0, 700, 450]} for i, w in enumerate(self.windows)]}
+        if op == "snapshot":
+            return {"ok": True, "windows": [{"hwnd": w.hwnd, "owner": w.owner, "title": w.title, "class": w.cls,
+                                             "visible": True, "enabled": w.enabled, "foreground": i == 0,
+                                             "rect": [0, 0, 700, 450],
+                                             "controls": [c.raw(w.hwnd) for c in w.controls]}
+                                            for i, w in enumerate(self.windows)]}
         if op == "tree":
             w = self.win(a["hwnd"])
             if not w:

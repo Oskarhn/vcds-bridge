@@ -68,3 +68,28 @@ def test_port_test_adapter_on_usb_without_car():
 def test_port_test_window_is_a_read_screen():
     from vcds_bridge.screens import classify_window
     assert classify_window("VCDS Release 26.9.0:  Port Test", ["", "OK", "Port Status: OK"]) == ("port_test_result", "read")
+
+
+def test_titled_message_box_is_classified_and_unknown_dialog_fails_closed():
+    from vcds_bridge.screens import Control, Screen, classify_window, control_risk
+    assert classify_window("VCDS: Interface Check", ["OK"], control_kinds=["static", "push", "static"]) == (
+        "message", "navigate")
+    # A custom dialog with an Edit field must NOT be treated as a plain message box.
+    assert classify_window("VCDS: Custom Flash", ["OK", "Cancel"], control_kinds=["static", "edit", "push", "push"]) == (
+        "unknown", "unknown")
+    # Titled confirmation dialogs still gate OK/Yes as write.
+    btn = Control(hwnd=10, window=1, cls="Button", text="Yes", id=6, visible=True, enabled=True,
+                  rect=[0, 0, 50, 20], kind="push")
+    scr = Screen(hwnd=1, title="VCDS: Confirm", screen_id="message", risk="navigate", owner=0, enabled=True,
+                 modal_over=None, controls=[btn], message_text="Are you sure you want to reset coding?")
+    assert control_risk(scr, btn) == "write"
+
+
+def test_shared_meas_blocks_window_is_write_in_basic_settings_mode():
+    # Seen live on 53-Parking Brake (A6 4F): one window, two modes; the toggle button tells them apart.
+    from vcds_bridge.screens import classify_window
+    title = "VCDS Release 26.9.0: 53-Parking Brake,  Measuring Blocks / Basic Settings"
+    assert classify_window(title, ["Go!", "ON/OFF/Next", "Switch to Meas. Blocks"]) == ("basic_settings", "write")
+    assert classify_window(title, ["Go!", "Switch to Basic Settings"]) == ("measuring_blocks", "read")
+    assert classify_window(title, ["Go!"]) == ("basic_settings", "write")  # mode unknown: fail closed
+    assert classify_window("VCDS Release 26.9.0: 53-Parking Brake,  Recode Module", ["Do It!"])[1] == "write"

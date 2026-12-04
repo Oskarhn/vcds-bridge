@@ -90,6 +90,13 @@ class Session:
             self.helper = HelperProcess(self._helper_argv(), self.cfg.wine_env(display))
 
     def start(self, visible: bool = False, timeout: float = 60) -> dict:
+        try:
+            return self._start(visible, timeout)
+        except BaseException:
+            self.stop()  # a failed start must not leave Xvfb, the helper or VCDS behind
+            raise
+
+    def _start(self, visible: bool, timeout: float) -> dict:
         if self.cfg.backend == "sim":
             return self._bind_first(timeout)
         self.display = Display(self.cfg, visible)

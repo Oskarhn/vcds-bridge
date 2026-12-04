@@ -1,0 +1,9 @@
+Port Status: OK
+Interface: Found!
+  Type: HEX-V2
+  Version:
+    CB: 0.4713.4
+    FW: 0.258
+  Status: Questionable
+    CAN: Testing, K1: NO POWER, K2: NO POWER
+    VBat: 0.01V, Vign: 0.01V

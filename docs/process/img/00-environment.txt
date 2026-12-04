@@ -1,0 +1,9 @@
+$ file ~/.local/share/vcds/wine/drive_c/Ross-Tech/VCDS/VCDS.EXE; grep ^Exec ~/.local/share/applications/ross-tech-vcds.desktop | fold -w 118; cat /etc/udev/rules.d/70-ross-tech-hex-v2.rules; which x86_64-w64-mingw32-gcc Xvfb || echo "(no global mingw/Xvfb - using project-local copies)"
+/home/user/.local/share/vcds/wine/drive_c/Ross-Tech/VCDS/VCDS.EXE: PE32+ executable for MS Windows 5.02 (GUI), x86-64, 8 sections
+Exec=/usr/bin/env WINEPREFIX=/home/user/.local/share/vcds/wine WINEARCH=wow64 WINESERVER=/home/user/.local/share/vcd
+s/runtime/usr/bin/wineserver /home/user/.local/share/vcds/runtime/usr/lib64/wine-wow64/wine/x86_64-unix/wine /home/o5
+k4r/.local/share/vcds/wine/drive_c/Ross-Tech/VCDS/VCDS.EXE
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="a0cb", TAG+="uaccess"
+(no global mingw/Xvfb - using project-local copies)
+which: no x86_64-w64-mingw32-gcc in (/home/user/.local/bin:/home/user/.local/bin:/home/user/.bun/bin:/home/user/.local/bin:/home/user/.rokit/bin:/home/user/.local/bin:/home/user/bin:/usr/local/bin:/usr/bin:/home/user/.lmstudio/bin:/home/user/.lmstudio/bin:/home/user/.lmstudio/bin)
+which: no Xvfb in (/home/user/.local/bin:/home/user/.local/bin:/home/user/.bun/bin:/home/user/.local/bin:/home/user/.rokit/bin:/home/user/.local/bin:/home/user/bin:/usr/local/bin:/usr/bin:/home/user/.lmstudio/bin:/home/user/.lmstudio/bin:/home/user/.lmstudio/bin)

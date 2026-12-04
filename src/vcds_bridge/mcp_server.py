@@ -1,0 +1,175 @@
+"""MCP server (stdio). Protocol on stdout, logs on stderr. Same daemon as the CLI."""
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import threading
+from typing import Any, Literal
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver import Image
+
+from .daemon import DaemonClient
+from .errors import BridgeError
+
+logging.basicConfig(stream=sys.stderr, level=logging.INFO)
+
+INSTRUCTIONS = """\
+Bridge to the real Ross-Tech VCDS on this PC (HEX-V2 adapter). You drive VCDS yourself; do not ask the
+user to click, copy codes or take screenshots during read-only diagnosis.
+
+Typical diagnosis:
+1. vcds_status, then vcds_session(action="start") if no session.
+2. vcds_port_test: 'interface_found' means the adapter is found; 'obd_power'/'ignition_on' (VBat/Vign) tell
+   whether the car side is powered. Adapter found does not mean the ECUs answer.
+3. vcds_autoscan: saves and parses a full scan (chassis, installed modules, faults). This decides which
+   modules exist; never assume.
+4. vcds_module(action="faults", address=..) for detail with status and freeze frame; vcds_measure for live
+   values (channels -> select in the screen -> snapshot/log).
+5. Report: per finding the module, code or channel, the value that supports it, and what VCDS data cannot
+   decide (mechanical state, wiring under load, etc.). Ask the user for physical checks when needed.
+
+Electro-mechanical parking brake (Ross-Tech wiki): address 53 'Parking Brake' on most platforms
+(e.g. Audi A4/A5/Q5 8K/8T/8R, A6/A7 4F/4G, A8 4E/4H, VW Passat 3C/CC, Tiguan 5N, Touareg 7P);
+address 03 'ABS Brakes' on MQB cars (Audi A3 8V, Q3 newer, VW Golf VII 5G and other MQB). Confirm from the
+Auto-Scan module list before choosing.
+
+Safety: anything that can change the car (Basic Settings, Coding, Adaptation, Output Tests, SRI reset, raw
+clicks on commit buttons) goes through vcds_change prepare -> show the plan to the user -> execute; the user
+approves locally in a desktop dialog. Clearing fault codes: ask the user in chat first; if they agree (or
+gave standing permission in this conversation) call vcds_clear_codes with user_confirmed=true.
+Errors carry 'error' and 'next_step'. Never repeat an action that returned unknown_outcome; inspect first.
+"""
+
+mcp = MCPServer("vcds-bridge", instructions=INSTRUCTIONS, version="0.1.0")
+_client: DaemonClient | None = None
+_lock = threading.Lock()
+
+
+def call(op: str, **args) -> dict[str, Any]:
+    global _client
+    with _lock:
+        try:
+            if _client is None:
+                _client = DaemonClient(os.environ.get("VCDS_BRIDGE_CLIENT", f"mcp-{os.getpid()}"))
+            return _client.call(op, **{k: v for k, v in args.items() if v is not None})
+        except (EOFError, OSError):
+            _client = None
+            return BridgeError("helper_failed", "lost connection to the bridge daemon; call again").to_dict()
+        except BridgeError as e:
+            return e.to_dict()
+
+
+@mcp.tool()
+def vcds_status() -> dict[str, Any]:
+    """Session, adapter (last port test) and vehicle state, plus who holds the session lease."""
+    return call("status")
+
+
+@mcp.tool()
+def vcds_session(action: Literal["start", "attach", "stop"] = "start", visible: bool = False,
+                 pid: int | None = None) -> dict[str, Any]:
+    """Start VCDS (hidden private display by default; visible=true shows it on the user's desktop),
+    attach to an already running VCDS, or stop the session."""
+    if action == "stop":
+        return call("stop")
+    return call("start", visible=visible, attach=action == "attach", pid=pid)
+
+
+@mcp.tool()
+def vcds_inspect(screen: str | None = None, include_static: bool = True) -> dict[str, Any]:
+    """All VCDS windows and controls on the current view: ref, kind, text, enabled, checked, context and
+    'risk' (read/navigate/staging/clear_codes/write). Returns snapshot_id for vcds_act."""
+    return call("inspect", screen=screen, include_static=include_static)
+
+
+@mcp.tool()
+def vcds_act(action: Literal["click", "set_text", "select", "key", "mouse", "close", "command"],
+             ref: str | None = None, snapshot_id: int | None = None, text: str | None = None,
+             index: int | None = None, vk: int | None = None, x: int | None = None, y: int | None = None,
+             selector: dict[str, str] | None = None) -> dict[str, Any]:
+    """Press any button, type into a field, select a tab/list item, send a key or a window-scoped click.
+    Target by ref from vcds_inspect (with its snapshot_id) or by selector {text, kind, screen, context}.
+    Controls with risk 'write' or 'clear_codes' are refused here (approval_required)."""
+    return call("act", action=action, ref=ref, snapshot_id=snapshot_id, text=text, index=index, vk=vk, x=x, y=y,
+                selector=selector)
+
+
+@mcp.tool()
+def vcds_read(ref: str | None = None, path: str | None = None, offset: int = 0, limit: int = 200) -> dict[str, Any]:
+    """Page through a list/table/text control (ref) or a saved export/log file (path). Reports total,
+    returned rows, complete and next_offset."""
+    if path:
+        return call("artifact", path=path, offset=offset, limit=limit)
+    return call("read", ref=ref, offset=offset, limit=limit)
+
+
+@mcp.tool()
+def vcds_screenshot(ref: str | None = None) -> Image | dict[str, Any]:
+    """PNG of one VCDS window (the active one by default). For your own visual check only;
+    read values with vcds_read/vcds_measure, never from the picture."""
+    r = call("screenshot", ref=ref)
+    if r.get("ok") and r.get("path"):
+        return Image(path=r["path"])
+    return r
+
+
+@mcp.tool()
+def vcds_port_test() -> dict[str, Any]:
+    """Options > Test. Distinguishes adapter found (USB) from car power (VBat/Vign, K-line, CAN)."""
+    return call("port_test")
+
+
+@mcp.tool()
+def vcds_autoscan(chassis: str | None = None, timeout: float = 900) -> dict[str, Any]:
+    """Run a full Auto-Scan, save it, verify the export belongs to this run, and parse it: chassis,
+    modules with status, faults per module. Raw file path included."""
+    return call("autoscan", chassis=chassis, timeout=timeout)
+
+
+@mcp.tool()
+def vcds_module(action: Literal["open", "close", "faults"], address: str | None = None,
+                freeze_frame: bool = True) -> dict[str, Any]:
+    """Open a control module by hex address (e.g. '53'), read its fault codes with status and freeze frame,
+    or close it. no_communication means the module did not answer."""
+    return call("module", action=action, address=address, freeze_frame=freeze_frame)
+
+
+@mcp.tool()
+def vcds_measure(action: Literal["channels", "snapshot", "log"], address: str | None = None,
+                 search: str | None = None, seconds: float = 10) -> dict[str, Any]:
+    """Advanced Measuring Values. channels: open the module's AMV and list every available channel
+    (searchable, with count/duplicate proof). snapshot: values shown now. log: record selected channels
+    for N seconds through VCDS's own CSV log and parse it."""
+    return call("measure", action=action, address=address, search=search, seconds=seconds)
+
+
+@mcp.tool()
+def vcds_clear_codes(address: str, user_confirmed: bool = False) -> dict[str, Any]:
+    """Clear fault codes in one module. Ask the user in chat first; pass user_confirmed=true only after
+    they agreed. Reads codes before and after."""
+    return call("clear_codes", address=address, user_confirmed=user_confirmed)
+
+
+@mcp.tool()
+def vcds_change(action: Literal["prepare", "execute"],
+                kind: Literal["basic_settings", "coding", "long_coding", "adaptation", "output_test",
+                              "service_reset", "raw_click"] | None = None,
+                module: str | None = None, params: dict[str, Any] | None = None, expected_effect: str = "",
+                preconditions: list[str] | None = None, plan_id: str | None = None) -> dict[str, Any]:
+    """Operations that can change the car. prepare returns a plan (vehicle session, module, exact VCDS
+    function, parameters, expected effect, preconditions); show it to the user. execute re-checks that
+    nothing changed, asks the user in a local desktop dialog, runs it once, and verifies by reading back.
+    params: coding {new_coding}; adaptation {channel, new_value}; basic_settings {procedure};
+    output_test {test, run_seconds}; raw_click {ref, text}."""
+    return call("change", action=action, kind=kind, module=module, params=params,
+                expected_effect=expected_effect, preconditions=preconditions, plan_id=plan_id)
+
+
+def main() -> None:
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

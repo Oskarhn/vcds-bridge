@@ -1,0 +1,8 @@
+Thursday,04,December,2026,10:20:02:00000,VCDS Version: Release 26.9.0 (x64),Data version: 20261102 DS371.0
+,,Address 53: Parking Brake (J540)
+Marker,TIME,Parking brake motor current left,TIME,Parking brake motor current right,TIME,Brake pad thickness left
+,STAMP,A,STAMP,A,STAMP,mm
+,0.10,0.00,0.12,0.00,0.14,6.2
+,0.30,1.35,0.32,1.28,0.34,6.2
+1,0.50,4.80,0.52,4.75,0.54,6.2
+,0.70,0.00,0.72,0.00,0.74,6.2

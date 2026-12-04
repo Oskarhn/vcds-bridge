@@ -1,0 +1,16 @@
+$ vcds-bridge inspect --no-static | python3 -c "import json,sys; d=json.load(sys.stdin); s=d[\"screens\"][0]; print(\"snapshot\",d[\"snapshot_id\"],\"screen:\",s[\"screen\"],repr(s[\"title\"])); [print(f\"  {c[\"ref\"]:>8} {c[\"kind\"]:9} {c[\"risk\"]:9} {c.get(\"context\",\"\")[:22]:22} {c[\"text\"]}\") for c in s[\"controls\"]]"
+snapshot 5 screen: main 'VCDS:  Main Screen'
+    c65644 push      navigate  Select Control Module  Select
+    c65646 push      navigate  Auto-Scan              Auto-Scan
+    c65648 push      navigate  Service Reminder Inter SRI Reset
+    c65650 push      navigate  OBD-II Functions       OBD-II
+    c65652 push      navigate  Applications           Applications
+    c65654 push      navigate  Program Options        Options
+    c65656 push      navigate                         About
+    c65658 push      navigate                         Exit
+    c65664 groupbox  read                             Select Control Module
+    c65666 groupbox  read                             Auto-Scan
+    c65672 groupbox  read                             Service Reminder Interval Reset
+    c65676 groupbox  read                             OBD-II Functions
+    c65680 groupbox  read                             Program Options
+    c65684 groupbox  read                             Applications

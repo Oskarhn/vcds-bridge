@@ -1,0 +1,239 @@
+"""Screen identification, control selectors and the safety classification.
+
+A *screen* is a VCDS top-level window classified by its title and content.
+A *control* is identified by hwnd plus a signature (class, ctrl id, text,
+owning window) that is re-validated before every action, so an id taken
+from an old snapshot can never hit a different control.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from .errors import BridgeError
+
+# (pattern on title or button text, screen id, risk level of the screen)
+# risk: read = reads only; navigate = moves between screens; config = local
+# VCDS settings; write = can change the car's state.
+SCREEN_RULES: list[tuple[str, str, str]] = [
+    (r"Main Screen", "main", "read"),
+    (r"Program Options", "options", "config"),
+    (r"Select Control Module", "select_module", "navigate"),
+    (r"Auto-?Scan", "autoscan", "read"),
+    (r"Fault Codes?", "fault_codes", "read"),
+    (r"Adv(anced|\.)\s*Meas", "amv", "read"),
+    (r"Measuring Blocks", "measuring_blocks", "read"),
+    (r"\bLog\b", "log", "read"),
+    (r"Advanced Identification|Adv\.?\s*ID", "advanced_id", "read"),
+    (r"Readiness", "readiness", "read"),
+    (r"Supported Codes|Supp\.? Codes", "supported_codes", "read"),
+    (r"Single Reading", "single_reading", "read"),
+    (r"Installation List", "installation_list", "read"),
+    (r"Controller Channels Map|Control Module Map", "channels_map", "read"),
+    (r"About", "about", "read"),
+    (r"Basic Settings", "basic_settings", "write"),
+    (r"Long Coding Helper", "long_coding", "write"),
+    (r"Coding", "coding", "write"),
+    (r"Adaptation", "adaptation", "write"),
+    (r"Output Tests?", "output_tests", "write"),
+    (r"Security Access|Login", "security_access", "write"),
+    (r"Service Reminder|SRI", "service_reset", "write"),
+    (r"Applications", "applications", "write"),
+    (r"OBD-?II", "obd2", "write"),
+    (r"Open Controller|Controller Info", "controller", "navigate"),
+]
+
+# Buttons that only move back or dismiss, allowed on every screen.
+NAV_BUTTONS = re.compile(
+    r"^(done,? go back|go back|close controller,? go back.*|close|cancel|done,? close|back|exit|about|"
+    r"expand window|copy( codes)?|print( codes)?|help)$", re.I)
+
+# Buttons that open another VCDS screen from the controller screen: opening
+# the screen is navigation; commits inside that screen are gated there.
+OPEN_FUNCTION_BUTTONS = re.compile(
+    r"^(fault codes|meas\.? blocks|adv\.? meas\.? values|basic settings|coding|coding ii|adaptation|"
+    r"long adaptation|output tests|security access|login|advanced id|readiness|supp\.? codes|"
+    r"single reading|installation list|long coding helper)( - [0-9a-f]{2})?$", re.I)
+
+CLEAR_CODES = re.compile(r"(clear|erase) (all )?(dtcs?|codes?)( - 05)?$|^clear codes", re.I)
+
+# Read-only tools that live on screens otherwise classed as write (seen on 26.9.0 Applications).
+READ_TOOLS = re.compile(r"^(gateway installation list|controller channels? map|history data)$", re.I)
+
+ALWAYS_WRITE = re.compile(
+    r"switch to basic settings|^do it!?$|^transfer|^save coding|^start output|^next output|"
+    r"^activate|^reset|^test$|^on/off|^apply$", re.I)
+
+# Words in a dialog that make its OK/Yes a commit.
+CONFIRM_WORDS = re.compile(
+    r"clear|erase|delete|reset|write|code|coding|adapt|save|transfer|activate|basic setting|output test", re.I)
+
+
+def norm(text: str) -> str:
+    """Strip accelerators and collapse whitespace."""
+    return re.sub(r"\s+", " ", text.replace("&&", "\0").replace("&", "").replace("\0", "&")).strip()
+
+
+def classify_window(title: str, control_texts: list[str]) -> tuple[str, str]:
+    t = norm(title)
+    texts = [norm(x) for x in control_texts]
+    if any(re.match(r"close controller,? go back", x, re.I) for x in texts):
+        return "controller", "navigate"
+    for pat, sid, risk in SCREEN_RULES:
+        if re.search(pat, t, re.I):
+            return sid, risk
+    if not t and any(x.lower() in ("ok", "yes", "no") for x in texts):
+        return "message", "navigate"
+    return "unknown", "unknown"
+
+
+@dataclass
+class Control:
+    hwnd: int
+    window: int
+    cls: str
+    text: str
+    id: int
+    visible: bool
+    enabled: bool
+    rect: list[int]
+    kind: str | None = None  # push | checkbox | radio | groupbox | edit | list | tab | static ...
+    checked: int | None = None
+    context: str = ""
+    extra: dict = field(default_factory=dict)
+
+    @property
+    def ref(self) -> str:
+        return f"c{self.hwnd}"
+
+    @property
+    def label(self) -> str:
+        return norm(self.text)
+
+    def signature(self) -> tuple:
+        # Text is part of the signature only for buttons/statics; edits and
+        # lists change their text without being a different control.
+        stable_text = self.label if self.cls.lower() in ("button",) else ""
+        return (self.window, self.cls.lower(), self.id, stable_text)
+
+
+def control_from_raw(raw: dict, window: int) -> Control:
+    cls = raw.get("class", "")
+    low = cls.lower()
+    if low == "button":
+        kind = raw.get("button_kind", "push")
+    elif low in ("edit", "richedit20w", "richedit20a", "richedit50w"):
+        kind = "edit"
+    elif low == "syslistview32":
+        kind = "listview"
+    elif low in ("listbox",):
+        kind = "listbox"
+    elif low == "combobox":
+        kind = "combobox"
+    elif low == "systabcontrol32":
+        kind = "tab"
+    elif low == "static":
+        kind = "static"
+    elif low == "#32770":
+        kind = "page"
+    else:
+        kind = low
+    extra = {k: raw[k] for k in ("items", "selected", "top_index", "per_page", "owner_data", "columns", "tabs")
+             if k in raw}
+    return Control(hwnd=raw["hwnd"], window=window, cls=cls, text=raw.get("text", ""), id=raw.get("id", 0),
+                   visible=raw.get("visible", False), enabled=raw.get("enabled", False),
+                   rect=raw.get("rect", [0, 0, 0, 0]), kind=kind, checked=raw.get("checked"), extra=extra)
+
+
+def assign_context(controls: list[Control]) -> None:
+    """Context = label of the smallest visible group box containing the control's centre."""
+    groups = [c for c in controls if c.kind == "groupbox" and c.visible]
+    for c in controls:
+        if c.kind == "groupbox":
+            continue
+        cx = (c.rect[0] + c.rect[2]) / 2
+        cy = (c.rect[1] + c.rect[3]) / 2
+        best = None
+        for g in groups:
+            if g.rect[0] <= cx <= g.rect[2] and g.rect[1] <= cy <= g.rect[3]:
+                area = (g.rect[2] - g.rect[0]) * (g.rect[3] - g.rect[1])
+                if best is None or area < best[0]:
+                    best = (area, g.label)
+        c.context = best[1] if best else ""
+
+
+@dataclass
+class Screen:
+    hwnd: int
+    title: str
+    screen_id: str
+    risk: str
+    owner: int
+    enabled: bool
+    modal_over: int | None
+    controls: list[Control]
+    message_text: str = ""
+
+    def summary(self) -> dict:
+        return {"hwnd": self.hwnd, "title": self.title, "screen": self.screen_id, "risk": self.risk,
+                "enabled": self.enabled, "modal_over": self.modal_over,
+                **({"message": self.message_text} if self.message_text else {})}
+
+
+def control_risk(screen: Screen, c: Control) -> str:
+    """read | navigate | staging | clear_codes | write."""
+    label = c.label
+    if c.kind in ("static", "groupbox", "page"):
+        return "read"
+    if c.kind in ("edit", "listbox", "combobox", "tab", "listview"):
+        return "staging" if screen.risk == "write" else "navigate"
+    if c.kind in ("checkbox", "checkbox3", "radio"):
+        return "staging" if screen.risk == "write" else "navigate"
+    # push buttons
+    if CLEAR_CODES.search(label):
+        return "clear_codes"
+    if screen.screen_id == "message":
+        if label.lower() in ("ok", "yes") and CONFIRM_WORDS.search(screen.message_text) and \
+                not re.search(r"port status|interface", screen.message_text, re.I):
+            return "write"
+        return "navigate"
+    if NAV_BUTTONS.match(label) or READ_TOOLS.match(label):
+        return "navigate"
+    if ALWAYS_WRITE.search(label) and not (screen.screen_id == "options" and label.lower() in ("test", "apply")):
+        return "write"
+    if screen.screen_id == "controller" and OPEN_FUNCTION_BUTTONS.match(label):
+        return "navigate"
+    if screen.risk in ("read", "navigate", "config"):
+        return "navigate"
+    return "write"  # push buttons on write or unknown screens are commits
+
+
+def resolve(screens: list[Screen], *, text: str | None = None, cls: str | None = None,
+            kind: str | None = None, context: str | None = None, screen: str | None = None,
+            include_hidden: bool = False) -> Control:
+    cands: list[tuple[Screen, Control]] = []
+    for s in screens:
+        if screen and s.screen_id != screen and norm(s.title).lower() != screen.lower():
+            continue
+        for c in s.controls:
+            if not include_hidden and not c.visible:
+                continue
+            if cls and c.cls.lower() != cls.lower():
+                continue
+            if kind and c.kind != kind:
+                continue
+            if context and context.lower() not in c.context.lower():
+                continue
+            cands.append((s, c))
+    if text is not None:
+        want = norm(text).lower()
+        exact = [(s, c) for s, c in cands if c.label.lower() == want]
+        cands = exact or [(s, c) for s, c in cands if c.label.lower().startswith(want)]
+    if not cands:
+        raise BridgeError("not_found", f"no control matches text={text!r} class={cls!r} kind={kind!r}")
+    if len(cands) > 1:
+        raise BridgeError("ambiguous_control", f"{len(cands)} controls match {text!r}",
+                          candidates=[{"ref": c.ref, "screen": s.screen_id, "class": c.cls, "kind": c.kind,
+                                       "text": c.label, "context": c.context, "rect": c.rect}
+                                      for s, c in cands[:20]])
+    return cands[0][1]

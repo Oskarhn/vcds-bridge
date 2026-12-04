@@ -1,0 +1,101 @@
+"""JSON-lines client for vcdshelper.exe (runs under Wine, or natively on Windows)."""
+from __future__ import annotations
+
+import json
+import queue
+import subprocess
+import sys
+import threading
+from typing import Protocol
+
+from .errors import BridgeError
+
+# Operations whose effect is a posted message or a write: never auto-retried.
+NON_IDEMPOTENT = {"click", "command", "set_text", "select", "key", "mouse", "close"}
+
+
+class HelperLike(Protocol):
+    def call(self, op: str, timeout: float = 10.0, **args) -> dict: ...
+    def close(self) -> None: ...
+    @property
+    def alive(self) -> bool: ...
+
+
+class HelperProcess:
+    def __init__(self, argv: list[str], env: dict[str, str], cwd: str | None = None):
+        self.argv, self.env, self.cwd = argv, env, cwd
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._start()
+
+    def _start(self) -> None:
+        self._lines = queue.Queue()
+        self._proc = subprocess.Popen(
+            self.argv, env=self.env, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1)
+        threading.Thread(target=self._pump, args=(self._proc, self._lines), daemon=True).start()
+        threading.Thread(target=self._drain_stderr, args=(self._proc,), daemon=True).start()
+
+    @staticmethod
+    def _pump(proc: subprocess.Popen, q: queue.Queue) -> None:
+        assert proc.stdout
+        for line in proc.stdout:
+            q.put(line)
+        q.put(None)
+
+    @staticmethod
+    def _drain_stderr(proc: subprocess.Popen) -> None:
+        assert proc.stderr
+        for line in proc.stderr:
+            print(f"[helper] {line.rstrip()}", file=sys.stderr)
+
+    @property
+    def alive(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def call(self, op: str, timeout: float = 10.0, **args) -> dict:
+        with self._lock:
+            if not self.alive:
+                raise BridgeError("helper_failed", "helper process is not running")
+            msg = json.dumps({"op": op, **args}, ensure_ascii=True)
+            assert self._proc and self._proc.stdin
+            try:
+                self._proc.stdin.write(msg + "\n")
+                self._proc.stdin.flush()
+            except OSError as e:
+                raise BridgeError("helper_failed", str(e))
+            try:
+                line = self._lines.get(timeout=timeout)
+            except queue.Empty:
+                # The helper may be stuck inside a SendMessage; kill it so the
+                # next call starts clean. The effect of this op is unknown.
+                self.kill()
+                code = "unknown_outcome" if op in NON_IDEMPOTENT else "timeout"
+                raise BridgeError(code, f"helper op '{op}' timed out after {timeout}s")
+            if line is None:
+                raise BridgeError("helper_failed", "helper exited")
+            try:
+                return json.loads(line)
+            except json.JSONDecodeError:
+                raise BridgeError("helper_failed", f"bad helper output: {line[:200]}")
+
+    def restart(self) -> None:
+        self.kill()
+        self._start()
+
+    def kill(self) -> None:
+        if self._proc and self._proc.poll() is None:
+            self._proc.kill()
+            try:
+                self._proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+
+    def close(self) -> None:
+        if self.alive:
+            try:
+                self.call("quit", timeout=3)
+            except BridgeError:
+                pass
+        self.kill()

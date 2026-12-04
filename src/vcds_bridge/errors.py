@@ -1,0 +1,39 @@
+"""Error codes shared by CLI and MCP. Each carries a concrete next step."""
+from __future__ import annotations
+
+NEXT_STEPS = {
+    "no_session": "Start or attach a session first: vcds_session(action='start').",
+    "no_vehicle": "The adapter answers but no ECU does. Check that the ignition is on, the HEX-V2 is seated in the OBD port and the car battery is above ~11.5 V, then retry. Run vcds_port_test to see VBat/K1/CAN.",
+    "no_adapter": "VCDS cannot find the HEX-V2. Check the USB cable and udev rule, then run vcds_port_test.",
+    "no_communication": "This control module did not answer. It may not be installed, or the bus may be asleep. Compare with the Auto-Scan module list before concluding.",
+    "stale_view": "The screen changed since your snapshot. Call vcds_inspect again and use the new refs.",
+    "ambiguous_control": "Several controls match. Pick one of the listed candidates by ref, or add class/context to the selector.",
+    "modal_blocked": "A dialog is blocking the window. Read it with vcds_inspect and answer it (or close it) before continuing.",
+    "incomplete_data": "Only part of the data was captured. See 'coverage' for what is missing; retry or read the raw artifact.",
+    "unknown_outcome": "A command timed out with unknown effect. Do NOT repeat it blindly. Inspect the current screen to learn what happened.",
+    "approval_required": "This control can change the car's state. Use vcds_change(action='prepare', ...) and then 'execute' so the user approves it locally.",
+    "approval_denied": "The user declined. Do not retry the same change unless the user asks again.",
+    "approval_invalidated": "Vehicle, module, parameters or preconditions changed after preparation. Prepare the change again and get a new approval.",
+    "session_busy": "Another client holds the VCDS session. Wait, or ask the user which client should own it.",
+    "not_actionable": "The control is hidden or disabled on the current screen.",
+    "not_found": "No control matched. Inspect the screen to see what is available.",
+    "unsupported": "This operation is not supported for this control or screen.",
+    "helper_failed": "The Win32 helper stopped. The session will restart it on the next call; inspect before acting.",
+    "user_confirmation_required": "Ask the user in chat first. Call again with user_confirmed=true only after they said yes.",
+    "timeout": "VCDS did not reach the expected screen in time. Inspect the screen to see where it stopped.",
+    "bad_request": "Check the arguments.",
+}
+
+
+class BridgeError(Exception):
+    def __init__(self, code: str, message: str = "", **details):
+        super().__init__(message or code)
+        self.code = code
+        self.message = message or code
+        self.details = details
+
+    def to_dict(self) -> dict:
+        d = {"ok": False, "error": self.code, "message": self.message,
+             "next_step": NEXT_STEPS.get(self.code, "")}
+        d.update(self.details)
+        return d

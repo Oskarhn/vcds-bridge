@@ -1,0 +1,95 @@
+"""Daemon, two clients, connection loss, installed CLI and MCP stdio (simulated backend)."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from vcds_bridge.daemon import DaemonClient
+
+BIN = Path(sys.executable).parent
+
+
+@pytest.fixture
+def sim_env(tmp_path, monkeypatch):
+    env = {"VCDS_BRIDGE_BACKEND": "sim", "VCDS_BRIDGE_RUNS_DIR": str(tmp_path / "runs"), "VCDS_BRIDGE_PACE": "0",
+           "XDG_STATE_HOME": str(tmp_path / "state")}
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    yield {**os.environ, **env}
+    subprocess.run([BIN / "vcds-bridge", "daemon", "stop"], env={**os.environ, **env}, capture_output=True)
+
+
+def cli(env, *args):
+    r = subprocess.run([BIN / "vcds-bridge", *args], env=env, capture_output=True, text=True, timeout=60)
+    return json.loads(r.stdout), r.returncode
+
+
+def test_installed_cli_roundtrip(sim_env):
+    out, rc = cli(sim_env, "start")
+    assert rc == 0 and out["ok"]
+    out, rc = cli(sim_env, "inspect", "--no-static")
+    assert out["active_screen"]["screen"] == "main"
+    out, rc = cli(sim_env, "act", "click", "--selector", '{"text":"Auto-Scan"}')
+    assert rc == 2 and out["error"] == "ambiguous_control"
+
+
+def test_two_clients_share_one_session_with_lease(sim_env):
+    a, b = DaemonClient("client-A"), DaemonClient("client-B")
+    assert a.call("start")["ok"]
+    assert a.call("back")["ok"]
+    busy = b.call("autoscan")
+    assert busy["error"] == "session_busy" and busy["lease"]["client"] == "client-A"
+    assert b.call("status")["session"]  # reads stay open
+    assert b.call("inspect")["ok"]
+    a.call("lease", action="release", client="client-A")
+    assert b.call("back")["ok"]
+
+
+def test_lost_daemon_connection_is_reported(sim_env):
+    c = DaemonClient("x")
+    c.call("start")
+    subprocess.run([BIN / "vcds-bridge", "daemon", "stop"], env=sim_env, capture_output=True)
+    time.sleep(0.5)
+    with pytest.raises((EOFError, OSError)):
+        c.call("status")
+
+
+def test_helper_hang_gives_unknown_outcome_and_recovers(make_bridge):
+    b = make_bridge()
+    b.vcds.hung = True
+    r = b.handle("act", {"action": "click", "selector": {"text": "Options", "screen": "main"}})
+    assert r["error"] in ("unknown_outcome", "timeout")
+    b.vcds.hung = False
+    assert b.handle("inspect", {})["ok"]  # helper restarted, view re-read
+    assert any(e["event"] == "helper_restart" for e in b.session.events)
+
+
+def test_mcp_stdio_initialize_list_call(sim_env):
+    import anyio
+    from mcp.client.session import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    async def run():
+        params = StdioServerParameters(command=str(BIN / "vcds-bridge-mcp"), env=sim_env)
+        async with stdio_client(params) as (r, w):
+            async with ClientSession(r, w) as s:
+                init = await s.initialize()
+                tools = await s.list_tools()
+                names = {t.name for t in tools.tools}
+                start = await s.call_tool("vcds_session", {"action": "start"})
+                scan = await s.call_tool("vcds_autoscan", {})
+                blocked = await s.call_tool("vcds_act", {"action": "click",
+                                                         "selector": {"text": "Clear Codes - 05"}})
+                return init, names, start, scan, blocked
+
+    init, names, start, scan, blocked = anyio.run(run)
+    assert init.server_info.name == "vcds-bridge"
+    assert {"vcds_status", "vcds_inspect", "vcds_act", "vcds_autoscan", "vcds_change"} <= names
+    assert len(names) <= 12
+    assert start.structured_content["ok"]
+    assert scan.structured_content["modules"]["53"]["fault_count"] == 1
+    assert blocked.structured_content["ok"] is False

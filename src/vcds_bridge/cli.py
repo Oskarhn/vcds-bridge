@@ -1,0 +1,153 @@
+"""vcds-bridge: JSON CLI over the shared daemon (or in-process with --direct)."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+from .bridge import Bridge, dumps
+from .errors import BridgeError
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="vcds-bridge", description="Drive Ross-Tech VCDS and read results as JSON.")
+    p.add_argument("--direct", action="store_true", help="run in this process instead of the shared daemon")
+    p.add_argument("--client", default=os.environ.get("VCDS_BRIDGE_CLIENT", "cli"), help="client id for the lease")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status", help="session, adapter and vehicle state")
+    s = sub.add_parser("start", help="start VCDS (private Xvfb unless --visible) or --attach to a running one")
+    s.add_argument("--visible", action="store_true")
+    s.add_argument("--attach", action="store_true")
+    s.add_argument("--pid", type=int)
+    sub.add_parser("stop", help="close the session (and VCDS if the bridge started it)")
+    s = sub.add_parser("inspect", help="windows and controls of the current view, with refs and risk")
+    s.add_argument("--screen")
+    s.add_argument("--no-static", action="store_true")
+    s = sub.add_parser("act", help="low-level action on a ref from inspect")
+    s.add_argument("action", choices=["click", "set_text", "select", "key", "mouse", "close", "command"])
+    s.add_argument("ref", nargs="?")
+    s.add_argument("--snapshot-id", type=int)
+    s.add_argument("--text")
+    s.add_argument("--index", type=int)
+    s.add_argument("--vk", type=int)
+    s.add_argument("--x", type=int)
+    s.add_argument("--y", type=int)
+    s.add_argument("--id", type=int)
+    s.add_argument("--selector", help='JSON, e.g. {"text":"Options","kind":"push","screen":"main"}')
+    s = sub.add_parser("read", help="page through a list, table or text control")
+    s.add_argument("ref")
+    s.add_argument("--offset", type=int, default=0)
+    s.add_argument("--limit", type=int, default=200)
+    s = sub.add_parser("screenshot", help="window-bounded PNG of the active (or given) window")
+    s.add_argument("ref", nargs="?")
+    sub.add_parser("back", help="return to the main screen without committing anything")
+    sub.add_parser("port-test", help="Options > Test: adapter vs. car power")
+    s = sub.add_parser("autoscan", help="run, save and parse a full Auto-Scan")
+    s.add_argument("--chassis")
+    s.add_argument("--timeout", type=float, default=900)
+    s = sub.add_parser("module", help="open | close | faults")
+    s.add_argument("action", choices=["open", "close", "faults"])
+    s.add_argument("address", nargs="?")
+    s = sub.add_parser("measure", help="channels | snapshot | log (Advanced Measuring Values)")
+    s.add_argument("action", choices=["channels", "snapshot", "log"])
+    s.add_argument("address", nargs="?")
+    s.add_argument("--search")
+    s.add_argument("--seconds", type=float, default=10)
+    s = sub.add_parser("clear-codes", help="clear fault codes in one module (needs --user-confirmed)")
+    s.add_argument("address")
+    s.add_argument("--user-confirmed", action="store_true")
+    s = sub.add_parser("change", help="prepare | execute an approved vehicle change")
+    s.add_argument("action", choices=["prepare", "execute"])
+    s.add_argument("--kind")
+    s.add_argument("--module")
+    s.add_argument("--params", default="{}")
+    s.add_argument("--expected-effect", default="")
+    s.add_argument("--precondition", action="append", default=[])
+    s.add_argument("--plan-id")
+    s = sub.add_parser("artifact", help="page through a saved export/log")
+    s.add_argument("path")
+    s.add_argument("--offset", type=int, default=0)
+    s.add_argument("--limit", type=int, default=200)
+    s = sub.add_parser("events", help="recent actions and errors")
+    s.add_argument("--last", type=int, default=50)
+    s = sub.add_parser("accessibility", help="compare Win32, MSAA and UIA coverage of a window")
+    s.add_argument("ref", nargs="?")
+    s = sub.add_parser("daemon", help="run | stop the shared daemon")
+    s.add_argument("action", choices=["run", "stop"])
+    return p
+
+
+def to_request(a: argparse.Namespace) -> tuple[str, dict]:
+    c = a.cmd
+    if c == "start":
+        return "start", {"visible": a.visible, "attach": a.attach, "pid": a.pid}
+    if c == "inspect":
+        return "inspect", {"screen": a.screen, "include_static": not a.no_static}
+    if c == "act":
+        args = {k: getattr(a, k) for k in ("ref", "text", "index", "vk", "x", "y", "id") if getattr(a, k) is not None}
+        if a.snapshot_id is not None:
+            args["snapshot_id"] = a.snapshot_id
+        if a.selector:
+            args["selector"] = json.loads(a.selector)
+        return "act", {"action": a.action, **args}
+    if c == "read":
+        return "read", {"ref": a.ref, "offset": a.offset, "limit": a.limit}
+    if c == "screenshot":
+        return "screenshot", {"ref": a.ref}
+    if c == "port-test":
+        return "port_test", {}
+    if c == "autoscan":
+        return "autoscan", {"chassis": a.chassis, "timeout": a.timeout}
+    if c == "module":
+        return "module", {"action": a.action, "address": a.address}
+    if c == "measure":
+        return "measure", {"action": a.action, "address": a.address, "search": a.search, "seconds": a.seconds}
+    if c == "clear-codes":
+        return "clear_codes", {"address": a.address, "user_confirmed": a.user_confirmed}
+    if c == "change":
+        return "change", {"action": a.action, "kind": a.kind, "module": a.module, "params": json.loads(a.params),
+                          "expected_effect": a.expected_effect, "preconditions": a.precondition,
+                          "plan_id": a.plan_id}
+    if c == "artifact":
+        return "artifact", {"path": a.path, "offset": a.offset, "limit": a.limit}
+    if c == "events":
+        return "events", {"last": a.last}
+    if c == "accessibility":
+        return "accessibility", {"ref": a.ref}
+    return c, {}
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = build_parser().parse_args(argv)
+    if a.cmd == "daemon":
+        from . import daemon
+        if a.action == "run":
+            daemon.serve()
+            return 0
+        try:
+            cl = daemon.DaemonClient(a.client, autostart=False)
+            cl.conn.send({"op": "shutdown", "client": a.client})
+            try:
+                cl.conn.recv()
+            except EOFError:
+                pass
+            print(dumps({"ok": True, "stopped": True}))
+        except (BridgeError, EOFError, OSError):
+            print(dumps({"ok": True, "stopped": False, "message": "daemon was not running"}))
+        return 0
+    op, args = to_request(a)
+    try:
+        if a.direct:
+            res = Bridge().handle(op, args, a.client)
+        else:
+            from .daemon import DaemonClient
+            res = DaemonClient(a.client).call(op, **args)
+    except BridgeError as e:
+        res = e.to_dict()
+    print(dumps(res) if not sys.stdout.isatty() else json.dumps(res, indent=2, ensure_ascii=False, default=str))
+    return 0 if res.get("ok", True) else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

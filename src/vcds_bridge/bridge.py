@@ -1,0 +1,247 @@
+"""The single implementation behind both the CLI and the MCP server.
+
+Owns one VCDS session, serializes operations, enforces one controlling
+client at a time (lease), and holds change plans and approvals.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+from . import flows
+from .approval import ApprovalBook, GuiApprover, ScriptedApprover
+from .config import Config, load_config
+from .errors import BridgeError
+from .session import Session
+
+READ_ONLY_OPS = {"status", "inspect", "read", "screenshot", "events", "artifact", "lease", "plan_get",
+                 "accessibility"}
+LEASE_TTL = 120.0
+
+
+class Bridge:
+    def __init__(self, cfg: Config | None = None, approver=None, helper_factory=None):
+        self.cfg = cfg or load_config()
+        self.lock = threading.RLock()
+        self.session: Session | None = None
+        self.lease: dict | None = None
+        self.helper_factory = helper_factory
+        self.sim = None
+        if self.cfg.backend == "sim" and helper_factory is None:
+            from .sim import FakeHelper, FakeVcds, load_scenario
+            vdir = Path(self.cfg.runs_dir) / "sim-vcds"
+            self.cfg.vcds_exe = str(vdir / "VCDS.EXE")
+            self.helper_factory = lambda: FakeHelper(self._new_sim(FakeVcds, load_scenario(), vdir))
+        if approver is None:
+            if self.cfg.backend == "sim":
+                answers = [a.strip().lower() in ("yes", "y", "1", "true")
+                           for a in os.environ.get("VCDS_BRIDGE_SIM_APPROVALS", "").split(",") if a.strip()]
+                approver = ScriptedApprover(answers)
+            else:
+                approver = GuiApprover()
+        self.book = ApprovalBook(approver, self.cfg.backend)
+
+    def _new_sim(self, cls, scenario, vdir):
+        self.sim = cls(scenario, vdir)
+        return self.sim
+
+    # ------------------------------------------------------------ dispatch
+    def handle(self, op: str, args: dict | None = None, client: str = "anon") -> dict:
+        args = dict(args or {})
+        fn = getattr(self, f"op_{op}", None)
+        if fn is None:
+            return BridgeError("bad_request", f"unknown op {op}").to_dict()
+        try:
+            if op not in READ_ONLY_OPS:
+                self._take_lease(client)
+            if not self.lock.acquire(timeout=5 if op == "status" else 1800):
+                raise BridgeError("session_busy", "another operation is running", lease=self.lease)
+            try:
+                res = fn(**args)
+            finally:
+                self.lock.release()
+            if isinstance(res, dict) and "ok" not in res:
+                res = {"ok": True, **res}
+            return res
+        except BridgeError as e:
+            if self.session:
+                self.session.log("error", op=op, code=e.code, message=e.message)
+            return e.to_dict()
+        except TypeError as e:
+            return BridgeError("bad_request", str(e)).to_dict()
+
+    def _take_lease(self, client: str) -> None:
+        now = time.time()
+        if self.lease and self.lease["client"] != client and self.lease["expires"] > now:
+            raise BridgeError("session_busy", f"session is controlled by {self.lease['client']}",
+                              lease={**self.lease, "seconds_left": round(self.lease["expires"] - now)})
+        self.lease = {"client": client, "expires": now + LEASE_TTL}
+
+    def _sess(self) -> Session:
+        if not self.session:
+            raise BridgeError("no_session", "no VCDS session")
+        return self.session
+
+    # ---------------------------------------------------------- session ops
+    def op_status(self) -> dict:
+        s = self.session
+        if not s:
+            return {"session": None, "backend": self.cfg.backend, "lease": self.lease,
+                    "vehicle": {"state": "unknown"}, "adapter": None}
+        alive = bool(s.helper and s.helper.alive)
+        active = None
+        if alive and self.lock.acquire(timeout=2):
+            try:
+                s.snapshot()
+                a = s.active()
+                active = a.summary() if a else None
+            except BridgeError as e:
+                active = {"error": e.code}
+            finally:
+                self.lock.release()
+        return {"session": s.id, "backend": self.cfg.backend, "vcds_pid": s.pid, "helper_alive": alive,
+                "display": s.display.name if s.display else None, "active_screen": active,
+                "adapter": s.adapter, "vehicle": {k: v for k, v in s.vehicle.items() if k != "vin"},
+                "lease": self.lease, "run_dir": str(s.run_dir)}
+
+    def op_start(self, visible: bool = False, attach: bool = False, pid: int | None = None) -> dict:
+        if self.session and self.session.helper and self.session.helper.alive:
+            return {"already_running": True, **self.op_status()}
+        helper = self.helper_factory() if self.helper_factory else None
+        s = Session(self.cfg, helper=helper)
+        info = s.attach(pid) if attach else s.start(visible=visible)
+        self.session = s
+        return {"started": not attach, **info}
+
+    def op_stop(self) -> dict:
+        if self.session:
+            self.session.stop()
+        self.session = None
+        self.lease = None
+        return {"stopped": True}
+
+    def op_lease(self, action: str = "status", client: str = "anon") -> dict:
+        if action == "release" and self.lease and self.lease["client"] == client:
+            self.lease = None
+        return {"lease": self.lease}
+
+    # ------------------------------------------------------------- UI ops
+    def op_inspect(self, screen: str | None = None, include_static: bool = True) -> dict:
+        s = self._sess()
+        s.snapshot()
+        return s.view(include_static=include_static, screen_filter=screen)
+
+    def op_act(self, action: str, ref: str | None = None, snapshot_id: int | None = None, text: str | None = None,
+               index: int | None = None, vk: int | None = None, x: int | None = None, y: int | None = None,
+               double: bool = False, selector: dict | None = None, id: int | None = None) -> dict:
+        s = self._sess()
+        if ref is None:
+            if not selector:
+                raise BridgeError("bad_request", "give ref (from inspect) or selector")
+            from .screens import resolve
+            s.snapshot()
+            ref = resolve(s.screens, **selector).ref
+            snapshot_id = s.generation
+        extra = {k: v for k, v in dict(text=text, index=index, vk=vk, x=x, y=y, double=double, id=id).items()
+                 if v is not None}
+        return s.act(action, ref, snapshot_id=snapshot_id, **extra)
+
+    def op_read(self, ref: str, offset: int = 0, limit: int = 200) -> dict:
+        return self._sess().read_control(ref, offset, limit)
+
+    def op_screenshot(self, ref: str | None = None) -> dict:
+        s = self._sess()
+        hwnd = int(ref.lstrip("c")) if ref else None
+        return s.capture(hwnd)
+
+    def op_events(self, last: int = 50) -> dict:
+        return {"events": self._sess().events[-last:]}
+
+    def op_accessibility(self, ref: str | None = None) -> dict:
+        """Compare Win32, MSAA and UIA coverage for a window."""
+        s = self._sess()
+        s.snapshot()
+        hwnd = int(ref.lstrip("c")) if ref else s.active().hwnd
+        win32 = s.call("tree", hwnd=hwnd)
+        out = {"win32_controls": win32["count"]}
+        for op in ("msaa_controls", "uia"):
+            try:
+                r = s.call(op, hwnd=hwnd, timeout=20)
+                nodes = r.get("nodes", [])
+                out[op] = {"count": r.get("count"), "named": sum(1 for n in nodes if n.get("name")),
+                           "with_role_or_type": sum(1 for n in nodes if n.get("role", -1) not in (-1, 10) or
+                                                    n.get("control_type", 0) not in (0,)),
+                           "sample": nodes[:5]}
+            except BridgeError as e:
+                out[op] = {"error": e.code}
+        return out
+
+    def op_back(self) -> dict:
+        return flows.go_main(self._sess())
+
+    # ------------------------------------------------------ diagnostics ops
+    def op_port_test(self) -> dict:
+        return flows.port_test(self._sess())
+
+    def op_autoscan(self, chassis: str | None = None, timeout: float = 900) -> dict:
+        return flows.autoscan(self._sess(), chassis=chassis, timeout=timeout)
+
+    def op_module(self, action: str, address: str | None = None, freeze_frame: bool = True) -> dict:
+        s = self._sess()
+        if action == "open":
+            return flows.open_module(s, address)
+        if action == "close":
+            return flows.close_module(s)
+        if action == "faults":
+            return flows.read_faults(s, address, freeze_frame=freeze_frame)
+        raise BridgeError("bad_request", "action must be open|close|faults")
+
+    def op_measure(self, action: str, address: str | None = None, search: str | None = None,
+                   seconds: float = 10.0) -> dict:
+        s = self._sess()
+        if action == "channels":
+            return flows.amv_channels(s, address, search)
+        if action == "snapshot":
+            return flows.amv_snapshot(s)
+        if action == "log":
+            return flows.measure_log(s, seconds)
+        raise BridgeError("bad_request", "action must be channels|snapshot|log")
+
+    def op_clear_codes(self, address: str, user_confirmed: bool = False) -> dict:
+        return flows.clear_codes(self._sess(), address, user_confirmed)
+
+    def op_change(self, action: str, kind: str | None = None, module: str | None = None,
+                  params: dict | None = None, expected_effect: str = "", preconditions: list[str] | None = None,
+                  plan_id: str | None = None) -> dict:
+        s = self._sess()
+        if action == "prepare":
+            plan = self.book.add(flows.build_plan(s, kind, module, params or {}, expected_effect,
+                                                  preconditions or []))
+            return {"plan": plan.public(),
+                    "next_step": "Show this plan to the user in chat, then call execute with plan_id. "
+                                 "The user approves it locally in a dialog on their desktop."}
+        if action == "execute":
+            return flows.execute_plan(s, self.book, self.book.get(plan_id))
+        raise BridgeError("bad_request", "action must be prepare|execute")
+
+    def op_plan_get(self, plan_id: str) -> dict:
+        return {"plan": self.book.get(plan_id).public()}
+
+    def op_artifact(self, path: str, offset: int = 0, limit: int = 200) -> dict:
+        p = Path(path).resolve()
+        roots = [Path(self.cfg.runs_dir).resolve()]
+        if self.cfg.vcds_dir():
+            roots.append(self.cfg.vcds_dir().resolve())
+        if not any(str(p).startswith(str(r)) for r in roots):
+            raise BridgeError("bad_request", "artifacts are limited to the runs folder and the VCDS folder")
+        lines = p.read_text(errors="replace").splitlines()
+        page = lines[offset: offset + limit]
+        return {"path": str(p), "total_lines": len(lines), "offset": offset, "lines": page,
+                "next_offset": offset + len(page) if offset + len(page) < len(lines) else None}
+
+
+def dumps(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, default=str)

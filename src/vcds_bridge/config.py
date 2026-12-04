@@ -1,0 +1,131 @@
+"""Locating VCDS, Wine and the helper.
+
+Resolution order for every setting: environment variable, then
+~/.config/vcds-bridge/config.json, then auto-detection from the GNOME
+launcher (ross-tech-vcds.desktop), then built-in defaults.
+"""
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shlex
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "vcds-bridge" / "config.json"
+DESKTOP_FILE = Path.home() / ".local/share/applications/ross-tech-vcds.desktop"
+PACKAGE_DIR = Path(__file__).resolve().parent
+PACE = float(os.environ.get("VCDS_BRIDGE_PACE", "1"))
+
+
+def pause(seconds: float) -> None:
+    """Sleep scaled by VCDS_BRIDGE_PACE (tests on the simulator use 0)."""
+    import time
+    if seconds > 0 and PACE > 0:
+        time.sleep(seconds * PACE)
+
+
+def state_dir() -> Path:
+    if platform.system() == "Windows":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "vcds-bridge"
+    else:
+        base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "vcds-bridge"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+@dataclass
+class Config:
+    native_windows: bool = False
+    wine: str | None = None
+    wineprefix: str | None = None
+    wineserver: str | None = None
+    winearch: str | None = None
+    vcds_exe: str | None = None
+    helper_exe: str = str(PACKAGE_DIR / "bin" / "vcdshelper.exe")
+    display_mode: str = "private"  # private (own Xvfb) | visible (user's display)
+    xvfb: str | None = None
+    runs_dir: str = field(default_factory=lambda: str(state_dir() / "runs"))
+    backend: str = "wine"  # wine | native | sim
+
+    def wine_env(self, display: str | None) -> dict[str, str]:
+        env = dict(os.environ)
+        if self.wineprefix:
+            env["WINEPREFIX"] = self.wineprefix
+        if self.wineserver:
+            env["WINESERVER"] = self.wineserver
+        if self.winearch:
+            env["WINEARCH"] = self.winearch
+        env.setdefault("WINEDEBUG", "-all")
+        if display:
+            env["DISPLAY"] = display
+            env.pop("WAYLAND_DISPLAY", None)  # keep Wine on X11 for the chosen display
+        return env
+
+    def vcds_dir(self) -> Path | None:
+        return Path(self.vcds_exe).parent if self.vcds_exe else None
+
+    def unix_path_to_wine(self, p: Path) -> str:
+        if self.native_windows:
+            return str(p)
+        return "Z:" + str(Path(p).resolve()).replace("/", "\\")
+
+
+def _from_desktop(cfg: Config) -> None:
+    if not DESKTOP_FILE.exists():
+        return
+    exec_line = None
+    for line in DESKTOP_FILE.read_text(errors="replace").splitlines():
+        if line.startswith("Exec="):
+            exec_line = line[5:]
+    if not exec_line:
+        return
+    parts = shlex.split(exec_line)
+    if parts and parts[0].endswith("env"):
+        parts = parts[1:]
+    rest = []
+    for p in parts:
+        if "=" in p and not rest and p.split("=", 1)[0].isupper():
+            k, v = p.split("=", 1)
+            if k == "WINEPREFIX":
+                cfg.wineprefix = cfg.wineprefix or v
+            elif k == "WINESERVER":
+                cfg.wineserver = cfg.wineserver or v
+            elif k == "WINEARCH":
+                cfg.winearch = cfg.winearch or v
+        else:
+            rest.append(p)
+    if len(rest) >= 2:
+        cfg.wine = cfg.wine or rest[0]
+        exe = rest[1]
+        if exe.lower().endswith(".exe"):
+            cfg.vcds_exe = cfg.vcds_exe or exe
+
+
+def load_config() -> Config:
+    cfg = Config()
+    if CONFIG_FILE.exists():
+        for k, v in json.loads(CONFIG_FILE.read_text()).items():
+            if hasattr(cfg, k):
+                setattr(cfg, k, v)
+    env_map = {
+        "VCDS_BRIDGE_WINE": "wine", "VCDS_BRIDGE_WINEPREFIX": "wineprefix",
+        "VCDS_BRIDGE_WINESERVER": "wineserver", "VCDS_BRIDGE_VCDS_EXE": "vcds_exe",
+        "VCDS_BRIDGE_DISPLAY_MODE": "display_mode", "VCDS_BRIDGE_XVFB": "xvfb",
+        "VCDS_BRIDGE_RUNS_DIR": "runs_dir", "VCDS_BRIDGE_BACKEND": "backend",
+        "VCDS_BRIDGE_HELPER": "helper_exe",
+    }
+    for env, attr in env_map.items():
+        if os.environ.get(env):
+            setattr(cfg, attr, os.environ[env])
+    if platform.system() == "Windows":
+        cfg.native_windows = True
+        if cfg.backend == "wine":
+            cfg.backend = "native"
+        cfg.vcds_exe = cfg.vcds_exe or r"C:\Ross-Tech\VCDS\VCDS.EXE"
+    else:
+        _from_desktop(cfg)
+        cfg.wine = cfg.wine or "wine"
+    Path(cfg.runs_dir).mkdir(parents=True, exist_ok=True)
+    return cfg

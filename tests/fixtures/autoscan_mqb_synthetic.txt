@@ -1,0 +1,75 @@
+Thursday,04,December,2026,10:12:41:00000
+VCDS -- Windows Based VAG/VAS Emulator Running on Windows 10 x64
+VCDS Version: Release 26.9.0 (x64)
+Data version: 20261102 DS371.0
+www.Ross-Tech.com
+
+VIN: WAUZZZ8V0JA000000   License Plate: REDACTED
+Mileage: 98765km-61370miles
+
+--------------------------------------------------------------------------------
+--------------------------------------------------------------------------------
+
+Chassis Type: 8V (5Q0)
+Scan: 01 03 08 09 15 17 19 44 5F
+
+VIN: WAUZZZ8V0JA000000   Mileage: 98765km-61370miles
+
+01-Engine -- Status: OK 0000
+03-ABS Brakes -- Status: Malfunction 0010
+08-Auto HVAC -- Status: OK 0000
+09-Cent. Elect. -- Status: OK 0000
+15-Airbags -- Status: OK 0000
+17-Instruments -- Status: OK 0000
+19-CAN Gateway -- Status: OK 0000
+44-Steering Assist -- Status: OK 0000
+5F-Information Electr. -- Status: Cannot be reached 1100
+
+-------------------------------------------------------------------------------
+Address 01: Engine (J623-CZPB)       Labels:| 06K-907-425-V1.clb
+   Part No SW: 8V0 906 259 G    HW: 06K 907 425 B
+   Component: R4 2.0l TFSI  H13 0010
+   Coding: 0B5000325324080B0E0000010000000000000000000000000000000000000000
+   ASAM Dataset: EV_ECM20TFS0218V0906259G 002008
+   ROD: EV_ECM20TFS0218V0906259G.rod
+
+No fault code found.
+Readiness: 0000 0000
+
+-------------------------------------------------------------------------------
+Address 03: ABS Brakes (J104)       Labels:| 5Q0-907-379-MK100-V1.clb
+   Part No SW: 5Q0 907 379 AA    HW: 5Q0 907 379 AA
+   Component: ESC  H31 0204
+   Coding: 018B4E3B85FA8A33E2B6EBA0C2B92240E38A13F09B00F051C780
+   ASAM Dataset: EV_Brake1UDSContiMK100IPB 027003
+   ROD: EV_Brake1UDSContiMK100IPB_027.rod
+
+2 Faults Found:
+C10E900 - Parking Brake Motor Left
+          U0000 00 [009] - Electrical Malfunction
+          [00101111] - Confirmed - Tested Since Memory Clear
+             Freeze Frame:
+                    Fault Status: 00101111
+                    Fault Priority: 2
+                    Fault Frequency: 3
+                    Reset counter: 108
+                    Mileage: 98701 km
+                    Date: 2026.11.30
+                    Time: 08:14:22
+
+                    Voltage terminal 30: 12.1 V
+                    Parking brake motor current left: 0.0 A
+
+C110100 - Parking Brake Switch
+          U0000 00 [008] - Implausible Signal
+          [00001000] - Intermittent
+             Freeze Frame:
+                    Fault Status: 00001000
+                    Fault Priority: 6
+                    Fault Frequency: 1
+
+-------------------------------------------------------------------------------
+Address 5F: Information Electr. (J794)
+Cannot be reached
+
+End-------------------------(Elapsed Time: 02:14, VBatt start/end: 12.5V/12.4V)--------------------------

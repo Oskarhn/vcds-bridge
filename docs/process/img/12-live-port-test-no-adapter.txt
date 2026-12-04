@@ -1,0 +1,24 @@
+$ vcds-bridge port-test | python3 -m json.tool
+{
+    "ok": true,
+    "raw_text": "Ross-Tech USB Interface Not Found!\n  USB Library Version: 03.02.07\nInterface:  Not Found!",
+    "port_status": null,
+    "interface_found": false,
+    "interface_type": null,
+    "cb_version": null,
+    "fw_version": null,
+    "status": null,
+    "can": null,
+    "k1": null,
+    "k2": null,
+    "vbat_v": null,
+    "vign_v": null,
+    "adapter": "not_found",
+    "obd_power": null,
+    "ignition_on": null,
+    "selected_port": "USB",
+    "usb_option_present": true,
+    "usb_checked": true,
+    "screenshot": "/home/user/.local/state/vcds-bridge/runs/20261204-154726/1ef7fb3cae85/port-test.png",
+    "interpretation": "adapter not found"
+}

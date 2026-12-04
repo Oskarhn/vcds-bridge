@@ -1,0 +1,6 @@
+1 Fault Found:
+00532 - Supply Voltage B+ 
+            07-10 - Signal too Low - Intermittent
+             Freeze Frame:
+                    RPM: 0 /min
+                    Temperature: 21.0°C

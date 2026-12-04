@@ -1,0 +1,4 @@
+$ vcds-bridge accessibility | python3 -c "import json,sys; d=json.load(sys.stdin); print(\"Win32 controls:\",d[\"win32_controls\"]); [print(k, {x:y for x,y in v.items() if x!=\"sample\"}) for k,v in d.items() if isinstance(v,dict)]"
+Win32 controls: 23
+msaa_controls {'count': 23, 'named': 23, 'with_role_or_type': 0}
+uia {'count': 0, 'named': 0, 'with_role_or_type': 0}

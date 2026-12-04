@@ -284,10 +284,28 @@ class Session:
                               dialog=blocker.summary() if blocker else None)
         return s, c
 
-    def guard(self, s: Screen, c: Control, action: str, approved: bool = False) -> str:
+    def guard(self, s: Screen, c: Control, action: str, approved: bool = False, command_id: int | None = None) -> str:
+        order = ["read", "navigate", "staging", "clear_codes", "write"]
+        button_risks = [control_risk(s, b) for b in s.controls if b.kind == "push" and b.visible]
+        worst_button = max(button_risks, key=order.index, default="navigate")
         risk = control_risk(s, c)
-        if action in ("key", "mouse") and s.risk in ("write", "unknown"):
+        if action == "key":
+            # A dialog's message loop turns Enter/Space into its default button,
+            # so a key is as risky as the riskiest button on that screen.
+            risk = max(risk, worst_button, key=order.index)
+            if s.risk in ("write", "unknown"):
+                risk = "write"
+        if action == "mouse" and (s.risk in ("write", "unknown") or c.kind == "window"):
             risk = "write"
+        if action == "command":
+            # The command id is the control id: judge the control it addresses.
+            target = next((b for b in s.controls if b.id == command_id), None)
+            if target is not None:
+                risk = control_risk(s, target)
+            elif s.risk in ("read", "navigate", "config") and s.screen_id != "message":
+                risk = "navigate"  # menu items on read screens
+            else:
+                risk = "write"
         if action == "close" and s.risk == "write":
             risk = "navigate"  # closing a function window without committing is safe
         if risk in ("write",) and not approved:
@@ -301,7 +319,8 @@ class Session:
     def act(self, action: str, ref: str, snapshot_id: int | None = None, approved: bool = False,
             **args) -> dict:
         s, c = self.revalidate(ref, snapshot_id)
-        risk = self.guard(s, c, action, approved)
+        risk = self.guard(s, c, action, approved,
+                          command_id=int(args.get("id", 0)) if action == "command" else None)
         if action == "click":
             if c.kind not in ("push", "checkbox", "checkbox3", "radio"):
                 raise BridgeError("unsupported", f"click is for buttons; {c.ref} is {c.kind}")

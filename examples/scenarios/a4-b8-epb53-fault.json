@@ -1,0 +1,79 @@
+{
+ "label": "SIMULATED Audi A4 B8 (8K), EPB in 53",
+ "adapter": {
+  "found": true,
+  "vbat": 12.4,
+  "vign": 12.1
+ },
+ "vin": "WAUZZZ8K0AA000000",
+ "mileage": "123456km-76712miles",
+ "chassis": "8K0",
+ "modules": {
+  "01": {
+   "name": "Engine",
+   "faults": "No fault code found."
+  },
+  "03": {
+   "name": "ABS Brakes",
+   "faults": "No fault code found.",
+   "amv": [
+    [
+     "Brake pressure",
+     "0.0",
+     "bar"
+    ],
+    [
+     "Vehicle speed",
+     "0",
+     "km/h"
+    ]
+   ]
+  },
+  "53": {
+   "name": "Parking Brake",
+   "faults": "1 Fault Found:\n03228 - Parking Brake Motor Left (V282)\n            008 - Implausible Signal - Intermittent\n             Freeze Frame:\n                    Fault Status: 00101000\n                    Fault Priority: 2\n                    Mileage: 123401 km\n                    Voltage terminal 30: 12.2 V\n",
+   "amv": [
+    [
+     "Parking brake motor current left",
+     "0.00",
+     "A"
+    ],
+    [
+     "Parking brake motor current right",
+     "0.00",
+     "A"
+    ],
+    [
+     "Brake pad thickness left",
+     "6.2",
+     "mm"
+    ],
+    [
+     "Parking brake switch",
+     "not operated",
+     ""
+    ]
+   ],
+   "coding": "0000172",
+   "adaptation": {
+    "Service mode": "off"
+   },
+   "basic_settings": [
+    "Open for pad change",
+    "Close after pad change"
+   ],
+   "output_tests": [
+    "Parking brake motor left",
+    "Parking brake motor right"
+   ]
+  },
+  "17": {
+   "name": "Instruments",
+   "faults": "No fault code found."
+  },
+  "19": {
+   "name": "CAN Gateway",
+   "faults": "No fault code found."
+  }
+ }
+}

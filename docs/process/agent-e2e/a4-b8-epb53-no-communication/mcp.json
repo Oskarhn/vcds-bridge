@@ -1,0 +1,3 @@
+{"mcpServers": {"vcds-bridge": {"type": "stdio", "command": "/home/user/.local/bin/vcds-bridge-mcp",
+  "env": {"VCDS_BRIDGE_BACKEND": "sim", "VCDS_BRIDGE_SIM_SCENARIO": "/home/user/Projects/vcds-bridge/examples/scenarios/a4-b8-epb53-no-communication.json", "VCDS_BRIDGE_PACE": "0",
+          "XDG_STATE_HOME": "/home/user/Projects/vcds-bridge/docs/process/agent-e2e/a4-b8-epb53-no-communication/state", "VCDS_BRIDGE_RUNS_DIR": "/home/user/Projects/vcds-bridge/docs/process/agent-e2e/a4-b8-epb53-no-communication/runs"}}}}

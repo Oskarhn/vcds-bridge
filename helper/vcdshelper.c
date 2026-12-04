@@ -327,8 +327,22 @@ static void op_processes(const char *line) {
     emit(&s);
 }
 
+static int pid_is_vcds(DWORD pid) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W pe = {.dwSize = sizeof pe};
+    int found = 0;
+    if (snap != INVALID_HANDLE_VALUE && Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == pid && !_wcsicmp(pe.szExeFile, L"VCDS.EXE")) found = 1;
+        } while (!found && Process32NextW(snap, &pe));
+    }
+    if (snap != INVALID_HANDLE_VALUE) CloseHandle(snap);
+    return found;
+}
+
 static void op_bind(const char *line) {
     DWORD pid = (DWORD)jint(line, "pid", 0);
+    if (!pid_is_vcds(pid)) { reply_error("not_vcds", "pid is not a VCDS.EXE process"); return; }
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!p) { reply_error("no_process", "cannot open process"); return; }
     DWORD code = 0;

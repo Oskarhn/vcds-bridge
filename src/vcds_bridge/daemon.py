@@ -29,7 +29,12 @@ def _suffix() -> str:
 def address() -> str:
     if platform.system() == "Windows":
         return rf"\\.\pipe\vcds-bridge-{os.environ.get('USERNAME', 'user')}{_suffix()}"
-    return str(state_dir() / f"daemon{_suffix()}.sock")
+    # sun_path is limited to 107 bytes, so keep the socket on a short path
+    # (/run/user/<uid>) and name it after the state dir it belongs to.
+    import hashlib
+    tag = hashlib.sha256(str(state_dir()).encode()).hexdigest()[:10]
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+    return str(base / f"vcds-bridge-{tag}{_suffix()}.sock")
 
 
 def authkey() -> bytes:
@@ -107,7 +112,9 @@ class DaemonClient:
                 return Client(address(), authkey=authkey())
             except (FileNotFoundError, ConnectionRefusedError, OSError):
                 time.sleep(0.2)
-        raise BridgeError("helper_failed", "daemon did not start; see daemon.log in the state dir")
+        logfile = state_dir() / f"daemon{_suffix()}.log"
+        tail = logfile.read_text(errors="replace").splitlines()[-8:] if logfile.exists() else []
+        raise BridgeError("helper_failed", "daemon did not start", log=str(logfile), log_tail=tail)
 
     def call(self, op: str, **args) -> dict:
         self.conn.send({"op": op, "args": args, "client": self.client_id})

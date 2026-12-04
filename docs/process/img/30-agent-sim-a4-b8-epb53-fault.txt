@@ -1,0 +1,51 @@
+TOOL CALLS:
+   ToolSearch({"query": "select:mcp__vcds-bridge__vcds_status,mcp__vcds-bridge__vcds_session,mcp__vcds-bridge__vcds_port_test,mcp__vcds-bridge__vcds_autoscan,mcp__vcds-bridge__vcds_module,mcp__vcds-bridge__vcds_measure"})
+   vcds_status({})
+   vcds_session({"action": "start"})
+   vcds_port_test({})
+   vcds_autoscan({})
+   vcds_module({"action": "faults", "address": "53"})
+   vcds_measure({"action": "channels", "address": "53"})
+   vcds_module({"action": "close"})
+
+FINAL ANSWER:
+## Diagnose av parkeringsbremsen
+
+**Kort fortalt:** Den elektromekaniske parkeringsbremsen (modul 53) har lagret én intermitterende feil på venstre bremsemotor (V282). Venstre bakhjul er mistenkt, men dataene avgjør ikke hva årsaken er.
+
+**Merk:** `vcds_status` viser `backend: sim`. Resultatene kommer altså fra en simulator og ikke fra en fysisk bil. Er dette ment å være en ekte bil, må du sjekke bridge-konfigurasjonen før du bruker funnene til noe.
+
+### Funn
+
+| Sjekk | Resultat |
+|---|---|
+| Adapter | HEX-V2 funnet, CAN OK |
+| Strøm | VBat 12,4 V, Vign 12,1 V |
+| Chassis | 8K0 (Audi A4/A5-plattformen) |
+| Moduler | 5 av 5 svarer (01, 03, 17, 19, 53) |
+| Feil totalt | 1, kun i modul 53 |
+
+**Feilkode:** 03228, *Parking Brake Motor Left (V282)*
+- **Symptom:** 008, *Implausible Signal – Intermittent*
+- **Fault Status:** 00101000, prioritet 2
+- **Freeze frame:** 123 401 km, klemme 30 på 12,2 V
+
+### Hva dataene sier
+- **Strømforsyningen er trolig ikke årsaken.** Spenningen var normal (12,2 V) da feilen ble registrert, så lavt batteri er lite sannsynlig.
+- **Feilen er ikke permanent.** Den er intermitterende, og ingen andre moduler har feil. ABS (03), motor (01) og CAN-gateway (19) er rene, så det er ikke et bussproblem.
+- **Det er trolig venstre side.** Feilen peker på venstre motor, V282. Høyre motor og bremseklossene ser fine ut i live-data (høyre motor har ingen feil, og klossen er 6,2 mm).
+
+### Hva VCDS ikke kan avgjøre
+Et "implausibelt signal" betyr at styreenheten fikk en målt verdi den ikke forventet. Det kan skyldes flere ting, og jeg kan ikke skille mellom dem herfra:
+1. **Kabelbrudd eller dårlig kontakt** i ledning eller plugg til motoren. Ledningen flekser ved hjulopphenget, og dette er den vanligste årsaken.
+2. **Slitt bremsemotor** (V282) eller giret i den.
+3. **Korrosjon eller fuktinntrengning** i pluggen.
+
+Motorstrømmen viser 0,00 A. Det er normalt i hvile og sier ingenting om feilen, fordi motoren ikke er i bruk.
+
+### Foreslått neste steg
+1. **Visuell sjekk** av pluggen og ledningen til venstre bakre bremsemotor. Se etter skader, korrosjon og løs kontakt.
+2. **Logg motorstrøm under bruk.** Jeg kan logge `Parking brake motor current left/right` mens du trekker og slipper bryteren. Hvis venstre side viser unormale strømtopper eller avviker fra høyre, peker det mot selve motoren. Dette er vanlig førerbruk og endrer ikke noe i bilen. Si fra når du står klar, så starter jeg loggen.
+3. **Ikke slett feilkoden ennå.** Den er nyttig som referanse til du har funnet årsaken.
+
+Vil du at jeg skal gjøre loggingen i steg 2? Jeg trenger da at du bruker parkeringsbremsebryteren under loggen.

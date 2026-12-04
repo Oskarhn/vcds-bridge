@@ -120,3 +120,34 @@ def test_clear_codes_needs_user_confirmation(make_bridge):
     r = b.handle("clear_codes", {"address": "53", "user_confirmed": True})
     assert r["ok"] and r["before"] == 1 and r["after"] == 0
     assert b.vcds.commits == [{"op": "clear_codes", "address": "53"}]
+
+
+def test_command_and_key_cannot_bypass_the_gate(make_bridge):
+    b = make_bridge()
+    b.handle("module", {"action": "open", "address": "53"})
+    b.handle("act", {"action": "click", "selector": {"text": "Fault Codes - 02"}})
+    v = b.handle("inspect", {"screen": "fault_codes"})
+    ctrls = v["screens"][0]["controls"]
+    clear = next(c for c in ctrls if c["text"] == "Clear Codes - 05")
+    edit = next(c for c in ctrls if c["kind"] == "edit")
+    r = b.handle("act", {"action": "command", "ref": edit["ref"], "id": clear["id"]})
+    assert r["error"] == "approval_required"
+    # Enter on any control of a screen whose riskiest button clears codes
+    assert b.handle("act", {"action": "key", "ref": edit["ref"], "vk": 13})["error"] == "approval_required"
+    # Enter on the "Are you sure?" dialog is a commit too
+    b.handle("back", {})
+    b.handle("module", {"action": "open", "address": "53"})
+    b.handle("act", {"action": "click", "selector": {"text": "Coding - 07"}})
+    v = b.handle("inspect", {"screen": "coding"})
+    doit = next(c for c in v["screens"][0]["controls"] if c["text"] == "Do It!")
+    assert b.handle("act", {"action": "command", "ref": doit["ref"], "id": doit["id"]})["error"] == "approval_required"
+    assert b.vcds.commits == []
+
+
+def test_artifact_paths_are_confined(make_bridge, tmp_path):
+    b = make_bridge()
+    evil = tmp_path / "runs-evil"
+    evil.mkdir()
+    (evil / "x.txt").write_text("secret")
+    assert b.handle("artifact", {"path": str(evil / "x.txt")})["error"] == "bad_request"
+    assert b.handle("artifact", {"path": str(tmp_path / "runs" / ".." / "runs-evil" / "x.txt")})["error"] == "bad_request"

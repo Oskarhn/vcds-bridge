@@ -93,3 +93,10 @@ def test_mcp_stdio_initialize_list_call(sim_env):
     assert start.structured_content["ok"]
     assert scan.structured_content["modules"]["53"]["fault_count"] == 1
     assert blocked.structured_content["ok"] is False
+
+
+def test_socket_path_stays_short_for_deep_state_dirs(monkeypatch, tmp_path):
+    from vcds_bridge import daemon
+    deep = tmp_path / ("x" * 80) / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(deep))
+    assert len(daemon.address()) < 100

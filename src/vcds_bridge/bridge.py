@@ -235,7 +235,7 @@ class Bridge:
         roots = [Path(self.cfg.runs_dir).resolve()]
         if self.cfg.vcds_dir():
             roots.append(self.cfg.vcds_dir().resolve())
-        if not any(str(p).startswith(str(r)) for r in roots):
+        if not any(p.is_relative_to(r) for r in roots):
             raise BridgeError("bad_request", "artifacts are limited to the runs folder and the VCDS folder")
         lines = p.read_text(errors="replace").splitlines()
         page = lines[offset: offset + limit]

@@ -178,3 +178,17 @@ def test_real_advmb_log_names_units_and_first_sample():
     assert first["Internal Battery - Voltage"] == {"raw": "13.15", "value": 13.15, "t": 0.07}
     assert first["Operating Button"]["raw"] == "Not Oper."
     assert r["sample_count"] == sum(1 for ln in text.splitlines()[7:] if ln.strip())
+
+
+def test_set_readiness_on_the_read_only_readiness_screen_is_write():
+    # Live 01-Engine (4F): Readiness is a read screen, but [Set Readiness] starts Ross-Tech's guided
+    # readiness script for the engine. Save on the same screen only writes a local file.
+    from vcds_bridge.screens import Control, Screen, control_risk
+
+    def btn(text):
+        return Control(hwnd=10, window=1, cls="Button", text=text, id=6, visible=True, enabled=True,
+                       rect=[0, 0, 50, 20], kind="push")
+    scr = Screen(hwnd=1, title="VCDS Release 26.9.0: 01-Engine,  View Readiness -- 06E-910-559-BKH",
+                 screen_id="readiness", risk="read", owner=0, enabled=True, modal_over=None, controls=[])
+    assert control_risk(scr, btn("Set Readiness")) == "write"
+    assert control_risk(scr, btn("Save")) == "navigate"

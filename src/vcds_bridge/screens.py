@@ -73,7 +73,7 @@ READ_TOOLS = re.compile(r"^(gateway installation list|controller channels? map|h
 
 ALWAYS_WRITE = re.compile(
     r"switch to basic settings|^do it!?$|^transfer|^save coding|^start output|^next output|"
-    r"^activate|^reset|^test$|^on/off|^apply$", re.I)
+    r"^activate|^reset|^test$|^on/off|^apply$|^set readiness", re.I)
 
 # Words in a dialog that make its OK/Yes a commit.
 CONFIRM_WORDS = re.compile(

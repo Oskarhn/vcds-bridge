@@ -1,165 +1,180 @@
 # vcds-bridge
 
-**An AI agent at the wheel of Ross-Tech VCDS, with your hand still on the switch.**
+**Your VCDS, driven by an AI agent. It reads everything, and it changes the car when you say so.**
 
-VCDS is how you talk to a VW or Audi beyond what a generic OBD reader shows: fault codes with freeze frames, measuring values, adaptation channels. It is also a Windows program made of dialogs and buttons, and under Wine on Linux it is one more step removed. Finding out why a parking brake complains takes a long chain of clicks: open the module, read, go back, open the next one.
+You own VCDS and a Ross-Tech interface. You may not know every module in your car, or which of forty fault codes matters, or what _Basic Settings_ on channel 010 actually does. An AI agent can search that out far faster than you can click through it. vcds-bridge lets Claude Code, Codex or Antigravity operate VCDS for you: every screen, button and field, the same way you would, just faster.
 
-vcds-bridge hands those clicks to an AI agent. You plug the HEX-V2 into the car, turn the ignition on, and write _"find out what's wrong with my parking brake"_ in Claude Code, Codex or Antigravity. The agent starts VCDS and checks the adapter and the car. It runs an Auto-Scan and reads the modules that matter, with fault codes, freeze frames and live values. Then it tells you what the data shows and what it cannot decide.
+You plug in the interface, turn the ignition on, and write what you want in plain language: _"find out what's wrong with my parking brake"_. The agent runs the port test and an Auto-Scan, then goes through every module that could matter: fault codes with freeze frames, live measuring values, adaptation channels. When a test would settle the question, it runs Output Tests or Basic Settings. Then it explains what it found in words you can act on, not as a list of codes.
 
-Reading is free. Changing the car is not: anything that can write to a control module stops at a dialog on your desktop, and only your click lets it through.
+Reading never changes the car, so the agent reads freely. Writing is your call. By default the agent tells you what it wants to change and why, and waits for your yes. If you would rather let it work, give it full access with one click, and it codes, adapts and clears codes on its own until the session ends.
 
-> **Status:** tested on Fedora 45 with VCDS 26.9.0 under Wine 11.22, a HEX-V2 and an Audi A6 3.2 FSI (4F). Every read function has run against the car, and a real agent diagnosed the parking brake on its own, through MCP only. Nothing has been written to the car yet. Changes and clearing fault codes have run on the simulator only. [`logbook/what-is-proven.md`](logbook/what-is-proven.md) shows, row by row, what is proven live and what is not.
+> **Status:** tested on Fedora 45 with VCDS 26.9.0 under Wine 11.22, a HEX-V2 and an Audi A6 3.2 FSI (4F). Every read function has run against the car, and a real agent diagnosed the parking brake on its own. Writing to the car has so far run on the simulator only; the first live writes are next. [`logbook/what-is-proven.md`](logbook/what-is-proven.md) shows, row by row, what has run against the car and what has not.
 
 ![VCDS main screen, captured by the bridge from its private display](logbook/img/01-main-screen-xvfb.png)
 
-The bridge does not decompile, patch, inject into or redistribute VCDS. It uses documented Win32 messages and the files VCDS writes itself. You need your own licensed VCDS and interface.
+The bridge works through VCDS's own windows and the files VCDS writes. It does not modify or redistribute VCDS, and it does not touch its licensing. You need your own licensed VCDS and interface.
 
 ## The workshop
 
-| Folder                               | What's in it                                                                                                                         |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| [`bridge/`](bridge/)                 | The bridge itself, in Python: CLI, MCP server, the daemon that owns VCDS, the safety gate and the flows that drive each VCDS screen. |
-| [`hands/`](hands/)                   | `vcdshelper.exe`, a small Win32 program that runs next to VCDS and does the reading and clicking.                                    |
-| [`garage/`](garage/)                 | Things to run: the one-shot car check, CLI and MCP examples, and simulated cars for trying it all without one.                       |
-| [`logbook/`](logbook/)               | How it was built, what happened in the car, and what is proven. Screenshots included.                                                |
-| [`proving-ground/`](proving-ground/) | 128 tests against a simulated VCDS, including attacks on the safety gate.                                                            |
-| [`toolbox/`](toolbox/)               | Setup without root (Xvfb, MinGW, Wine fonts) and the tools behind the documentation.                                                 |
-
-## How it works
-
-```
-agent (Claude Code / Codex / Antigravity) ──stdio──> vcds-bridge-mcp ─┐
-terminal ───────────────────────────────────────────> vcds-bridge ─────┤
-                                                                       v
-                                         vcds-bridge daemon: one VCDS session, lease, approvals
-                                                                       │ JSON lines
-                                         vcdshelper.exe (Win32, same Wine prefix/wineserver/display)
-                                                                       │ EnumChildWindows, WM_GETTEXT,
-                                                                       │ BM_CLICK, LVM_GETITEMTEXTW ...
-                                                           VCDS.EXE  (private Xvfb or your desktop)
-```
-
-- **One owner.** Each agent starts its own MCP process, and without one owner they would fight over the adapter. The daemon holds the single VCDS window and the HEX-V2. One client at a time holds a lease for actions, and everyone can read.
-- **Waits on the car, not on itself.** A screen VCDS fills while it talks to the car is read until it holds still. Once the content shows it is complete, for example when the fault count matches the faults listed, a short check is enough. Most of the time a read takes is the car answering.
-- **Real data, never pixels.** Results come from VCDS's own exports where they exist: the Auto-Scan text in `Logs\`, checked against the run, and the CSV of a measuring-value log. Otherwise they come from control text. Screenshots are for looking. No value is ever read off an image.
+| Folder                               | What's in it                                                                                                                   |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| [`bridge/`](bridge/)                 | The bridge itself, in Python: CLI, MCP server, the daemon that owns VCDS, the access rules and the flows for each VCDS screen. |
+| [`hands/`](hands/)                   | `vcdshelper.exe`, a small Win32 program that runs next to VCDS and does the reading and clicking.                              |
+| [`garage/`](garage/)                 | Things to run: the one-shot car check, CLI and MCP examples, and simulated cars for trying it all without one.                 |
+| [`logbook/`](logbook/)               | How it was built, what happened in the car, and what is proven. Screenshots included.                                          |
+| [`proving-ground/`](proving-ground/) | 130 tests against a simulated VCDS.                                                                                            |
+| [`toolbox/`](toolbox/)               | Setup without root (Xvfb, MinGW, Wine fonts) and the tools behind the documentation.                                           |
 
 ## Install
 
-### Fedora / Linux with Wine (tested)
+### Linux (Fedora, tested)
+
+VCDS runs under Wine. The bridge finds it through the desktop launcher `~/.local/share/applications/ross-tech-vcds.desktop`; if VCDS starts from your application menu, that launcher is there.
 
 ```bash
-git clone <this repo> && cd vcds-bridge
+sudo dnf install git uv zenity
+git clone https://github.com/Oskarhn/vcds-bridge.git ~/vcds-bridge
+cd ~/vcds-bridge
 uv tool install --editable --python 3.13 .     # puts vcds-bridge and vcds-bridge-mcp in ~/.local/bin
-toolbox/fetch-xvfb.sh                          # private display for hidden runs (no root)
-toolbox/fix-wine-fonts.sh                      # optional: Wine TrueType/Marlett fonts and ClearType
+toolbox/fetch-xvfb.sh                          # lets VCDS run hidden while the agent works (no root)
 vcds-bridge start && vcds-bridge status
 ```
 
-The bridge reads the Wine, prefix and `VCDS.EXE` paths from `~/.local/share/applications/ross-tech-vcds.desktop`. Without that launcher, set `VCDS_BRIDGE_WINE`, `VCDS_BRIDGE_WINEPREFIX`, `VCDS_BRIDGE_WINESERVER` and `VCDS_BRIDGE_VCDS_EXE`, or put the same keys in `~/.config/vcds-bridge/config.json`.
+`zenity` shows the one dialog the bridge ever needs: the full-access question. If VCDS shows jagged text, or `0`/`1`/`[]` where the window buttons should be, run `toolbox/fix-wine-fonts.sh`. It backs up the Wine registry, adds Fedora's Wine fonts to the local runtime without root, and turns on ClearType.
 
-VCDS may show jagged text, or `0`/`1`/`[]` where the window buttons should be, under a local Wine runtime. If so, run `toolbox/fix-wine-fonts.sh`. It backs up the Wine registry, unpacks Fedora's Wine fonts into the local runtime without root, and turns on ClearType.
+Without the launcher, tell the bridge where things are in `~/.config/vcds-bridge/config.json`:
 
-A prebuilt `vcdshelper.exe` is included. To rebuild it, see [`hands/`](hands/).
+```bash
+mkdir -p ~/.config/vcds-bridge && cat > ~/.config/vcds-bridge/config.json <<EOF
+{
+  "wine": "/usr/bin/wine",
+  "wineserver": "/usr/bin/wineserver",
+  "wineprefix": "$HOME/.wine",
+  "vcds_exe": "$HOME/.wine/drive_c/Ross-Tech/VCDS/VCDS.EXE"
+}
+EOF
+```
 
-### Windows and macOS
+These are the default Wine paths. If VCDS lives elsewhere, `find ~ -iname VCDS.EXE 2>/dev/null` shows where, and `which wine wineserver` shows the Wine programs.
 
-On Windows the helper runs natively: install Python 3.11+ and `uv`, then `uv tool install .`. The config defaults to `C:\Ross-Tech\VCDS\VCDS.EXE` and uses a named pipe instead of a Unix socket. On macOS, VCDS needs Wine or CrossOver; point the four `VCDS_BRIDGE_*` paths at it. **Neither is tested.**
+### Windows (not tested yet)
 
-## Register with your agent
+VCDS is a Windows program, and Ross-Tech supports only Windows. The helper runs natively there. In PowerShell:
 
-All three take a local stdio command. Raise the tool timeout, because an Auto-Scan takes minutes.
+```powershell
+winget install --id Git.Git -e
+winget install --id astral-sh.uv -e
+git clone https://github.com/Oskarhn/vcds-bridge.git $HOME\vcds-bridge
+cd $HOME\vcds-bridge
+uv tool install --editable .
+vcds-bridge start; vcds-bridge status
+```
+
+The bridge looks for `C:\Ross-Tech\VCDS\VCDS.EXE` and talks over a named pipe instead of a Unix socket. The full-access dialog still uses `zenity`, which Windows does not have, so on Windows the agent asks before every write for now.
+
+### Mac
+
+Ross-Tech supports VCDS on a Mac only with Windows installed through Boot Camp, which exists on Intel Macs. Booted into Windows, follow the Windows steps above. Parallels and CrossOver are not supported by Ross-Tech and not tested here.
+
+## Connect your agent
+
+Raise the tool timeout in each, because an Auto-Scan takes minutes.
 
 **Claude Code**
 
 ```bash
 claude mcp add-json --scope user vcds-bridge \
   '{"type":"stdio","command":"'"$HOME"'/.local/bin/vcds-bridge-mcp","timeout":1200000}'
+claude mcp get vcds-bridge
 ```
 
-**Codex** (the default tool timeout is 60 s)
+**Codex**
 
 ```bash
-codex mcp add vcds-bridge -- "$HOME/.local/bin/vcds-bridge-mcp"
-# then in ~/.codex/config.toml under [mcp_servers.vcds-bridge]:
-#   startup_timeout_sec = 30
-#   tool_timeout_sec = 1200
+cat >> ~/.codex/config.toml <<EOF
+
+[mcp_servers.vcds-bridge]
+command = "$HOME/.local/bin/vcds-bridge-mcp"
+startup_timeout_sec = 30
+tool_timeout_sec = 1200
+EOF
+codex mcp list
 ```
 
-**Google Antigravity**: `~/.gemini/config/mcp_config.json` (the default is 180 s per call)
+**Google Antigravity**
 
-```json
-{
-  "mcpServers": {
-    "vcds-bridge": {
-      "command": "/home/you/.local/bin/vcds-bridge-mcp",
-      "args": [],
-      "timeoutSeconds": 1200
-    }
-  }
-}
+```bash
+python3 - <<'EOF'
+import json, pathlib
+p = pathlib.Path.home() / ".gemini/config/mcp_config.json"
+cfg = json.loads(p.read_text()) if p.exists() else {}
+cfg.setdefault("mcpServers", {})["vcds-bridge"] = {
+    "command": str(pathlib.Path.home() / ".local/bin/vcds-bridge-mcp"), "args": [], "timeoutSeconds": 1200}
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text(json.dumps(cfg, indent=2))
+EOF
+agy mcp list
 ```
-
-Check with `claude mcp get vcds-bridge`, `codex mcp list` or `agy mcp list`.
 
 ## Using it
 
-### In an agent chat
+Plug the interface into the OBD port, turn the ignition on, and ask.
 
-Plug the HEX-V2 into the OBD port and turn the ignition on, then ask in plain language. At the start, the agent asks you once what it may do on its own this session: clear fault codes when that helps and prepare changes, or ask you each time. Your answer never replaces the desktop dialog for a change.
+- _"Check that VCDS sees the interface and the car."_ The agent starts VCDS and runs the port test, which tells the interface apart from car power.
+- _"Find out what's wrong with my parking brake."_ An Auto-Scan, then everything on the modules that matter: fault codes, freeze frames, live values, adaptation channels. If an Output Test or Basic Settings would prove the cause, the agent asks to run it.
+- _"Clear the fault codes in module 53."_ The agent reads and reports the codes first, because clearing erases the freeze frames. Then it asks, clears, and reads again to see what comes back.
+- _"Put the rear brakes into service mode, I'm changing pads."_ The agent finds the procedure, says what it will press, and runs it once you say yes.
+- _"You don't need to ask me, do what you need."_ The agent asks for full access. A dialog appears on your screen once; click **Give full access**, and the agent works without asking until you stop the session or tell it to ask again.
 
-- _"Check that VCDS sees the adapter and the car."_ The agent starts a session and runs the port test, which tells the adapter apart from car power (`VBat`/`Vign`).
-- _"Find out what is wrong with my parking brake."_ The agent runs an Auto-Scan and checks whether this platform puts the parking brake at address `53` or `03` (MQB). Then it reads the faults with freeze frames and looks at live values.
-- _"Clear the fault codes in module 53."_ Unless you gave standing permission, the agent asks in chat first. It reads and reports the codes, clears them, and reads again.
-- _"Put the rear brakes into service mode for a pad change."_ The agent prepares a plan, shows it to you in chat, and runs it only after you click **Approve** in the dialog on your desktop.
-
-### From the terminal
+From the terminal, every command prints JSON:
 
 ```bash
-vcds-bridge start                  # starts VCDS hidden on Xvfb (add --visible to show it)
-vcds-bridge port-test              # adapter vs. car power
+vcds-bridge start                  # starts VCDS hidden (add --visible to watch it work)
+vcds-bridge port-test              # interface vs. car power
 vcds-bridge autoscan               # runs, saves and parses a full Auto-Scan
 vcds-bridge module faults 53       # fault codes and freeze frames for module 53
-vcds-bridge inspect --no-static    # every window and control, with refs and risk
+vcds-bridge access full            # full access for this session (one yes in a dialog)
 vcds-bridge stop                   # closes VCDS and the session
 ```
 
-Every command prints JSON. [`garage/`](garage/) has complete scripts, including the car check that runs a whole read-only session in one go.
+[`garage/`](garage/) has complete scripts, including a car check that runs a whole read-only session in one go.
 
-## Tools
+## What the agent can use
 
-| MCP tool           | CLI                                                       | What it does                                                                                    |
-| ------------------ | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `vcds_status`      | `status`                                                  | session, adapter (last port test), vehicle state, lease                                         |
-| `vcds_session`     | `start [--visible] [--attach]`, `stop`                    | start VCDS hidden (or visible, or attach to one you opened)                                     |
-| `vcds_inspect`     | `inspect`                                                 | every window and control with `ref`, kind, text, state, context and risk                        |
-| `vcds_act`         | `act click/set_text/select/check/key/mouse/close/command` | any button, field, tab or list on the current screen                                            |
-| `vcds_read`        | `read REF`, `artifact PATH`                               | page through lists, tables, text and saved exports                                              |
-| `vcds_screenshot`  | `screenshot`                                              | PNG of one VCDS window, saved locally; the agent gets the path, not the picture                 |
-| `vcds_port_test`   | `port-test`                                               | adapter found vs. car power (VBat, Vign, K-line, CAN)                                           |
-| `vcds_autoscan`    | `autoscan`                                                | full scan, saved and parsed                                                                     |
-| `vcds_module`      | `module open/close/faults/read ADDR`                      | faults with status and freeze frame; Advanced ID, Readiness, Supported Codes, adaptation values |
-| `vcds_measure`     | `measure channels/select/snapshot/log/blocks`             | Advanced Measuring Values (channel list, 1–12 shown, values, CSV log) and Measuring Blocks      |
-| `vcds_clear_codes` | `clear-codes ADDR --user-confirmed`                       | clear codes once you agreed in chat, or gave standing permission for the session                |
-| `vcds_change`      | `change prepare/execute`                                  | Basic Settings, Coding, Adaptation, Output Tests and other commits, with local approval         |
+| MCP tool           | CLI                                                       | What it does                                                                                                 |
+| ------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `vcds_status`      | `status`                                                  | session, interface, vehicle, access mode                                                                     |
+| `vcds_session`     | `start`, `stop`, `access full/ask`                        | start VCDS hidden or visible, attach to one you opened, set full access or ask mode                          |
+| `vcds_inspect`     | `inspect`                                                 | every window and control on screen, with a `ref` and what pressing it would do                               |
+| `vcds_act`         | `act click/set_text/select/check/key/mouse/close/command` | any button, field, tab, list or menu command, including _Do It!_, _Go!_ and _Start_                          |
+| `vcds_read`        | `read REF`, `artifact PATH`                               | page through lists, tables, text and saved exports                                                           |
+| `vcds_screenshot`  | `screenshot`                                              | PNG of one VCDS window, saved on your PC; the agent gets the path, not the picture                           |
+| `vcds_port_test`   | `port-test`                                               | interface found vs. car power (VBat, Vign, K-line, CAN)                                                      |
+| `vcds_autoscan`    | `autoscan`                                                | full scan, saved and parsed                                                                                  |
+| `vcds_module`      | `module open/close/faults/read ADDR`                      | faults with status and freeze frame; Advanced ID, Readiness, Supported Codes, adaptation values              |
+| `vcds_measure`     | `measure channels/select/snapshot/log/blocks`             | Advanced Measuring Values (1–12 at a time, snapshot or CSV log) and Measuring Blocks                         |
+| `vcds_clear_codes` | `clear-codes ADDR`                                        | clear one module's codes, reading them before and after                                                      |
+| `vcds_change`      | `change prepare/execute`                                  | coding, adaptation, Basic Settings and Output Tests as a plan: the value before, the change, and a read-back |
 
-Errors carry a code and a concrete next step: `no_vehicle`, `no_adapter`, `no_communication`, `stale_view`, `ambiguous_control`, `modal_blocked`, `incomplete_data`, `unknown_outcome`, `approval_required`, `approval_denied`, `approval_invalidated`, `session_busy`. A command that timed out with an unknown effect is never repeated automatically.
+Errors carry a code and a next step the agent can act on: `no_vehicle`, `no_adapter`, `no_communication`, `vcds_busy`, `stale_view`, `modal_blocked`, `incomplete_data`, `unknown_outcome`, `approval_required`, `approval_denied`, `session_busy` and more. A command that timed out without knowing whether it took effect is never repeated automatically.
 
 ## Safety
 
-The car is the one thing here that cannot be rolled back with git.
+The car is the one thing here that cannot be rolled back with git, so the bridge knows the difference between looking and touching.
 
-- Every control is classed as `read`, `navigate`, `staging`, `clear_codes` or `write`, from its screen and label. A commit button (`Do It!`, `Go!` in Basic Settings, `Start` in Output Tests, Transport Mode, ...) cannot be pressed through `vcds_act`, and neither can the keystroke or `WM_COMMAND` that would trigger it. Enter in a dialog presses its default button, so a key counts as the riskiest button on that screen. A button the bridge does not know on a read screen counts as `write`.
-- `vcds_change prepare` returns the plan: vehicle session, redacted VIN, module, part number, exact VCDS function, parameters, expected effect and preconditions. `execute` checks that nothing changed since, then shows a **zenity dialog on your desktop**. Only a click there approves, and only once. The bridge saves the "before" data and verifies by reading back.
-- `vcds_clear_codes` needs `user_confirmed=true`, which the agent may pass only after you agreed in chat, to this clear or once for the session. It reads the codes before and after.
-- A standing permission lets the agent prepare a change without asking first. It cannot approve one: that takes the desktop dialog, every time.
-- The limit: this protects against an agent that only has the MCP tools, and against mistakes. An agent that can also run shell commands on your machine can do anything you can. Do not give such an agent unattended access to a car.
-- The VIN, measurements and logs stay on your machine in `~/.local/state/vcds-bridge/`. MCP results have the VIN redacted, and the test data in this repo is sanitized.
+- Every control on every screen is classed as `read`, `navigate`, `staging`, `clear_codes` or `write`. A button the bridge does not recognise counts as `write`. So does a key press on a screen with a commit button, since Enter presses the default button.
+- In the default mode, a write goes through only when the agent passes `user_confirmed=true`, which it is told to do only after you said yes in the chat. With full access, it goes through without asking.
+- Full access takes a click in a dialog on your own desktop. The agent cannot give it to itself, so a web page or file that tries to talk the agent into it gets no further than the chat. It lasts until the session stops, and saying "ask me again" takes it back.
+- Before it changes coding or an adaptation value, the bridge saves what was there. Afterwards it reads the value back. Each plan runs once, and is refused if the car, the module or the values changed since you saw it.
+- Every action is logged with what was on screen. The VIN, measurements and logs stay on your PC in `~/.local/state/vcds-bridge/`, and the VIN is redacted from everything sent to the agent.
+
+What it cannot protect against: in the default mode the bridge trusts the agent's word that you said yes. An agent that can also run any shell command on your PC can do anything you can. Watch the first writes, and keep the car in a safe state (in Park, handbrake on, wheels free where a test needs it) when the agent runs Output Tests or Basic Settings.
 
 ## Tests
 
 ```bash
-uv run pytest                                                                     # the proving ground
-garage/agent-e2e-sim.sh garage/simulated-cars/a3-8v-mqb-epb03-fault.json /tmp/run  # a real agent, a simulated car
+uv run pytest                                                                      # the proving ground
+garage/agent-e2e-sim.sh garage/simulated-cars/a3-8v-mqb-epb03-fault.json /tmp/run   # a real agent, a simulated car
 ```
 
 A green test on the simulator proves the bridge's logic, not a car. [`logbook/what-is-proven.md`](logbook/what-is-proven.md) keeps the two apart.

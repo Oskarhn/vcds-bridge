@@ -37,7 +37,7 @@ No row claims 100 %. Evidence: `logbook/in-the-car.md` (sections §1–§13, cit
 
 ## Write screens (gate)
 
-Every screen below was opened, inspected and closed without a commit. One refused commit click was made on each.
+Every screen below was opened, inspected and closed without a commit. One commit click without the user's yes was made on each, and refused. Since step 10 of the build log, the same click goes through once the user says yes or gives full access; that has run on the simulator only.
 
 | Screen                                     | Commit tried    | Result                           | Evidence                                    |
 | ------------------------------------------ | --------------- | -------------------------------- | ------------------------------------------- |
@@ -49,7 +49,8 @@ Every screen below was opened, inspected and closed without a commit. One refuse
 | SRI Reset (17)                             | _Perform SRI_   | `approval_required`              | a3 §10, `img/51`                            |
 | Readiness (01)                             | _Set Readiness_ | `approval_required`              | a3 §8, `img/48`                             |
 | Applications, Maps, Options                | none clicked    | classified `write` where unknown | a3 §8–§10                                   |
-| Approved change, end to end                | –               | simulated only                   | `test_approvals.py`; no car change was made |
+| Change with the user's yes, end to end     | –               | simulated only                   | `test_approvals.py`; no car change was made |
+| Full access: one desktop yes, lasts the session | –          | simulated only                   | `test_full_access_takes_one_yes_on_the_desktop_and_lasts_the_session` |
 | Clear codes                                | –               | simulated only (never run live)  | `test_clear_codes_needs_user_confirmation`; a3 §12 |
 
 ## Cross-cutting behaviour
@@ -71,5 +72,5 @@ Every screen below was opened, inspected and closed without a commit. One refuse
 | Repeat reads on the open module do not reconnect | live A/B (35.0 s → 16.3 s, 133 → 70 calls) | a3 §13; `test_repeat_reads_on_the_open_module_do_not_reconnect` |
 | Parking-brake diagnosis by a real agent, read-only | live (4 runs) | a3 §11, `img/52` |
 | Reads wait on VCDS's content, not on fixed pauses (bridge-added time 15.9 s → 6.2 s; Measuring Blocks, AMV select/log and Adaptation in a second pass) | simulated (virtual clock) | build log step 9; `test_pacing.py`; not yet timed in the car |
-| Agent asks once per session what it may do on its own; desktop dialog stays per change | MCP instructions | build log step 9; `test_instructions_make_the_agent_ask_for_its_permissions_once` |
+| Agent asks in chat before each write, or works freely after full access | MCP instructions | build log step 10; `test_instructions_ask_before_writes_by_default_and_explain_full_access` |
 | MCP registered in Claude Code, Codex, Antigravity                   | live config                | build log step 6                                                 |

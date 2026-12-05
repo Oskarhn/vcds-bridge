@@ -169,3 +169,17 @@ Other findings from the review, all fixed:
 - `vcds_change` no longer offers `long_coding` and `service_reset`, which had no flow behind them and only returned `unsupported`.
 - Dead code removed: the `windows`/`tree` snapshot fallback (helper 0.4 and later always has `snapshot`), the unreachable `plan_get` op, a loose rule for untitled message boxes that no caller could reach, and an unused stop event in the daemon.
 - `measure` without an address and with no AMV open now returns `bad_request` with the fix ("give address="), not `stale_view`.
+
+## 10. From a gate to a pair of hands
+
+Until here, every write stopped at a dialog on the desktop, one click per change, and `vcds_act` refused commit buttons outright. That kept the car safe while the bridge learned to read. It also made the bridge a viewer with a permission slip. The aim was always a tool that does what a VCDS user does: code a module, run a Basic Setting, start an Output Test, clear codes and read again.
+
+The rules now:
+
+- Reading needs no permission. It never changes the car.
+- A write (`write` or `clear_codes` risk, which includes every *Do It!*, *Go!*, *Start* and *Save*) needs consent. By default the agent asks in the chat and passes `user_confirmed=true` after a yes. `vcds_act` then presses the button itself.
+- Full access is one yes in a dialog on the desktop (`vcds_session(action="full_access")`, CLI `vcds-bridge access full`). After that the agent writes without asking, until the session stops or the user asks it to ask again.
+- Change plans for coding, adaptation, Basic Settings and Output Tests stay. They save the value before, run once, refuse if the car or the values changed since the user saw them, and read back. `raw_click` is gone, because `vcds_act` covers it.
+
+The trade-off is stated in the README: in the default mode the bridge takes the agent's word that the user said yes. Full access cannot be taken that way, because the dialog is on the user's screen and outside the agent's reach.
+

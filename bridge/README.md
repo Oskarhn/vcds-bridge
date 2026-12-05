@@ -9,11 +9,11 @@ A request travels down this list and the answer comes back up:
 | `mcp_server.py` | The MCP tools and the instructions an agent reads first. Redacts the VIN from every result. |
 | `cli.py` | The JSON command line. |
 | `daemon.py` | The one process that owns VCDS and the adapter. CLI and MCP processes are its clients. |
-| `bridge.py` | One handler per operation, the lease, and which operations count as read-only. |
+| `bridge.py` | One handler per operation, the lease, the access mode (ask or full), and which operations count as read-only. |
 | `flows.py` | What a person would click, screen by screen: port test, Auto-Scan, fault codes, measuring values, adaptation, clearing codes, approved changes. Reads wait on what VCDS shows, not on fixed pauses. |
-| `session.py` | One VCDS session: Wine or Xvfb, the VCDS process, snapshots of its windows, and the guard every action goes through. |
-| `screens.py` | Which screen a window is, and how risky each control on it is (`read` … `write`). Unknown buttons on read screens fail closed. |
-| `approval.py` | Change plans and the desktop dialog that approves one plan, once. |
+| `session.py` | One VCDS session: Wine or Xvfb, the VCDS process, snapshots of its windows, and the guard that stops a write without consent. |
+| `screens.py` | Which screen a window is, and what each control on it does (`read` … `write`). An unknown button counts as a write. |
+| `approval.py` | Change plans, and the desktop dialog that gives an agent full access for one session. |
 | `parsers.py` | VCDS text and CSV into data: port test, fault blocks, Auto-Scan, logs. VIN redaction. |
 | `helper.py` | Talks JSON lines to `vcdshelper.exe` (see [`../hands/`](../hands/)). |
 | `config.py` | Finds Wine, the prefix and `VCDS.EXE`, and holds `VCDS_BRIDGE_PACE`. |

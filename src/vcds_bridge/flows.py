@@ -629,14 +629,14 @@ def adaptation_read(sess: Session, address: str, channel: str | None = None) -> 
             return {"ok": True, "address": a, "channels": names, "source": "control_text"}
         name = None
         if number is not None:
-            _set_field(sess, "adaptation", number, context_hint="channel")
-            sess.press("Read", screen="adaptation", fresh=True)
+            _set_field(sess, "adaptation", number, context_hint="channel", settle=0)
+            sess.press("Read", screen="adaptation", settle=0, fresh=True)
         else:
             name = next((n for n in names if n.lower() == channel.strip().lower()), None)
             if name is None:
                 raise BridgeError("not_found", f"no documented adaptation channel named {channel!r}",
                                   channels=names)
-            sess.act("select", combo.ref, index=rows.index(name), settle=1.0, fresh=True)
+            sess.act("select", combo.ref, index=rows.index(name), settle=0, fresh=True)
         last = [None]
 
         def shown(s: Session):
@@ -755,8 +755,10 @@ def measuring_blocks(sess: Session, address: str, groups: list) -> dict:
         raise BridgeError("incomplete_data", "expected fresh group rows with enabled Go! buttons",
                           rows=[(e.text, go.enabled) for e, go in rows])
     for (edit, go), g in zip(rows, gs):
-        sess.act("set_text", edit.ref, text=g, fresh=True)
-        sess.act("click", go.ref, settle=0.3, fresh=True)
+        sess.act("set_text", edit.ref, text=g, settle=0, fresh=True)
+        sess.act("click", go.ref, settle=0, fresh=True)
+        if sess.wait_for(lambda s, ref=go.ref: _go_used(s, ref), 20, what=f"VCDS to take group {g}").screen_id == "message":
+            _raise_for_message(sess, sess.active(), a)
 
     def shown(s: Session):
         act = s.active()
@@ -773,6 +775,16 @@ def measuring_blocks(sess: Session, address: str, groups: list) -> dict:
         _raise_for_message(sess, res, a)
     return {"ok": True, "address": a, "source": "control_text", "mode_proof": "Switch To Basic Settings",
             "groups": _mb_read(res, gs)}
+
+
+def _go_used(s: Session, ref: str):
+    """A row's Go! turns grey once VCDS has taken its group (the click itself is only posted)."""
+    act = s.active()
+    if act and act.screen_id == "message":
+        return act
+    m = s.find("measuring_blocks")
+    go = m and next((c for c in m.controls if c.ref == ref), None)
+    return m if go and not go.enabled else None
 
 
 AMV_MAX_CHANNELS = 12  # Ross-Tech: up to 12 values can be shown at once
@@ -794,10 +806,10 @@ def amv_select(sess: Session, channels: list[str]) -> dict:
         want.add(hit["index"])
     for c in chans:  # untick first, so the 12-value limit is never hit midway
         if c["checked"] and c["index"] not in want:
-            sess.act("check", ref, index=c["index"], checked=False, settle=0.2)
+            sess.act("check", ref, index=c["index"], checked=False, settle=0)
     for c in chans:
         if not c["checked"] and c["index"] in want:
-            sess.act("check", ref, index=c["index"], checked=True, settle=0.2)
+            sess.act("check", ref, index=c["index"], checked=True, settle=0)
     sess.snapshot()
     _, after, _ = _read_channels(sess)
     selected = [c["loc"] for c in after if c["checked"]]
@@ -814,25 +826,24 @@ def measure_log(sess: Session, seconds: float = 10.0) -> dict:
         raise BridgeError("bad_request", "AMV is not open: give address= (the module) and the bridge opens it")
     dirs = _logs_dirs(sess)
     started = time.time()
-    sess.press("Log", screen="amv", settle=1.5, fresh=True)
+    sess.press("Log", screen="amv", settle=0, fresh=True)
     dlg = _wait_screen(sess, {"log"}, 15, "Log dialog")
     # VCDS reuses the default file name and appends to it: remember where this run's data begins.
     named = next((c.text.strip() for c in dlg.controls if c.kind == "edit" and c.text.strip()), "")
     target = sess.cfg.vcds_dir() / named.replace("\\", "/") if named and sess.cfg.vcds_dir() else None
     offset = target.stat().st_size if target and target.is_file() else 0
-    sess.press("Start", screen="log", settle=0.5, fresh=True)
+    sess.press("Start", screen="log", settle=0, fresh=True)
     pause(seconds)
-    sess.press("Stop", screen="log", settle=1.0, fresh=True)
-    sess.press("Done, Close", screen="log", settle=1.0, fresh=True)
-    files = [target] if target and target.is_file() and target.stat().st_size > offset else \
-        _new_files(dirs, started, ".csv")
-    if not files:
-        raise BridgeError("incomplete_data", "no new CSV log appeared in VCDS\\Logs")
-    f = files[-1]
-    size1 = f.stat().st_size
-    pause(1.0)
-    if f.stat().st_size != size1:
-        raise BridgeError("incomplete_data", "log file still growing", file=str(f))
+    # Clicks are posted, so Stop is handled before Done, Close; the file is ours once its size holds still.
+    sess.press("Stop", screen="log", settle=0, fresh=True)
+    sess.press("Done, Close", screen="log", settle=0, fresh=True)
+    _wait_screen(sess, {"amv"}, 15, "AMV after closing the log")
+
+    def written() -> str:
+        files = [target] if target and target.is_file() and target.stat().st_size > offset else \
+            _new_files(dirs, started, ".csv")
+        return f"{files[-1]}\0{files[-1].stat().st_size}" if files else ""
+    f = Path(_quiet_text(written, 10, "the CSV log in VCDS\\Logs", quiet=0.5).split("\0")[0])
     if f != target:
         offset = 0
     whole = f.read_bytes()
@@ -988,7 +999,7 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan) -> dict:
 
 
 def _set_field(sess: Session, screen_id: str, value: str, context_hint: str | None = None,
-               *, fresh: bool = True) -> None:
+               *, fresh: bool = True, settle: float = 0.4) -> None:
     if not fresh or not sess.screens:
         sess.snapshot()
     scr = sess.find(screen_id)
@@ -998,7 +1009,7 @@ def _set_field(sess: Session, screen_id: str, value: str, context_hint: str | No
     if len(edits) != 1:
         raise BridgeError("ambiguous_control", f"{len(edits)} editable fields on {screen_id}",
                           candidates=[{"ref": c.ref, "context": c.context, "text": c.text} for c in edits])
-    sess.act("set_text", edits[0].ref, text=value, fresh=True)
+    sess.act("set_text", edits[0].ref, text=value, settle=settle, fresh=True)
 
 
 def _select_item(sess: Session, screen_id: str, wanted: str, *, fresh: bool = True) -> str:

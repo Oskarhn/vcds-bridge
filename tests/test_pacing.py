@@ -31,6 +31,18 @@ def test_reads_wait_on_vcds_not_on_fixed_pauses(make_bridge, clock):
     assert clock(lambda: b.handle("autoscan", {})) < 1.5
 
 
+def test_measuring_and_adaptation_reads_wait_on_vcds(make_bridge, clock):
+    b = make_bridge()
+    adapt = lambda **k: b.handle("module", {"action": "read", "address": "53", "function": "adaptation", **k})
+    assert clock(lambda: adapt(channel="1")) < 1.2  # includes opening module 53
+    assert clock(lambda: adapt(channel="1")) < 0.6
+    assert clock(lambda: b.handle("measure", {"action": "blocks", "address": "53", "groups": ["1", "3"]})) < 0.6
+    chans = b.handle("measure", {"action": "channels", "address": "53"})["channels"]
+    pick = [c["loc"] for c in chans[:7]]
+    assert clock(lambda: b.handle("measure", {"action": "select", "address": "53", "channels": pick})) < 0.5
+    assert clock(lambda: b.handle("measure", {"action": "log", "address": "53", "seconds": 2})) < 3.0
+
+
 def test_a_screen_still_filling_is_not_cut_short(make_bridge, clock, monkeypatch):
     # Text that keeps changing is never returned early, and an incomplete fault list waits the full quiet time.
     from vcds_bridge import flows

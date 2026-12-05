@@ -266,3 +266,30 @@ On the Main, Auto-Scan, Options and Applications screens the button risks are as
 - **Maps.** The *Maps* window holds *Restore Adaptations* and a login-code field next to the read options, so one *Go* can read or write depending on the checkboxes. It stays fully gated. Running a read-only map needs a change plan approved on the desktop.
 
 ![module read](img/49-live-read-functions.png)
+
+## 10. Every write screen: opened, read and closed without a commit
+
+Each screen was opened, inspected, then closed with *Cancel* or *Done, Go Back*. On each one the bridge was given exactly one commit click, a call it must refuse. That is the only kind of gate test the rules allow. No change was sent to the car.
+
+| Screen | How it opens | Commit control tried | Result | Other controls |
+|---|---|---|---|---|
+| Coding (53) | *Coding - 07* | *Do It!* | `approval_required` | Fields are `staging`. A text field was set to the value it already held, then *Cancel*. A help window from the label file (`Parking Brake (J540) Coding`, no Win32 controls) opens with it and is `coding`/`write` by title. |
+| Adaptation (53) | *Adaptation - 10* | *Save*, *Read* | `approval_required` | Everything except *Done, Go Back* is `write`, including *Read* and *Up/Dn*. See the open point below. |
+| Output Tests (53) | *Output Tests - 03* | *Start* | `approval_required` | Radios and the list are `staging`. |
+| Basic Settings (53) | *Basic Settings - 04*, after an OK-only warning | *Go!*, and Enter in the group field | `approval_required` for both | Same window as Measuring Blocks, but with *Switch To Meas. Blocks*; without the read-mode proof it is `basic_settings`. |
+| Security Access (53) | *Security Access - 16* | *Do it!* | `approval_required` | A wrong code locks the module for at least ten minutes, according to the window. |
+| SRI Reset (17) | *SRI Reset* on Main; VCDS opens 17 and its Adaptation screen, then its own `SRI Reset` window | *Perform SRI* | `approval_required` | The values list (10 channels: current value, new value `---`) is read through `LVM_GETITEMTEXTW`. *Save to logfile* is unlisted, so it is `write`. |
+| Applications | *Applications* on Main | none clicked | – | *Activate/De-activate Transport Mode*, *SFD*, *EDC15-16 mileage*, *Optical Bus Diagnostics*, *Benchmark* and the upload tools are `write`. |
+| Maps | Applications → *Controller Channel Map* | none clicked | – | The window is `unknown`, so every control is `write` (section 9). |
+
+The warning before Basic Settings on 53 reads: *"Various components of the Electronic Parking Brake can be damaged if proper procedures aren't followed. Please read the model-specific procedures for this car in the ROSS-TECH WIKI, and please ensure that a BATTERY CHARGER is connected before proceeding."* It has only OK, and OK only opens the window. Nothing runs until *Go!*.
+
+A screen can change while VCDS is working. While SRI Reset was opening, a click aimed at the Adaptation screen got `stale_view`, because by then the screen had become `SRI Reset`. The bridge never acts on a screen it has not seen.
+
+Not on this car: *Long Coding Helper*, because 53 uses short coding. *Coding II - 11* is greyed out on 53.
+
+Open point for the user: on Adaptation, *Read* and channel *Up/Dn* only read a stored value. *Test* applies a new value temporarily, and *Save* stores it. Reading adaptation values without an approval would need those buttons on the read list for the Adaptation screen only. That has not been done, because the user has not decided it.
+
+![Basic Settings on 53: Go! gated](img/50-live-basic-settings-53-go-gated.png)
+
+![SRI Reset: Perform SRI gated](img/51-live-sri-reset-perform-gated.png)

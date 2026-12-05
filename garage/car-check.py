@@ -1,7 +1,7 @@
 """Read-only car session in one run: time each read, check fault lists against Auto-Scan, and see which
 EPB adaptation channels (53: 20, 21) change when the parking brake is operated once by hand.
 
-Run:  uv run python examples/car-check.py [--addresses 53,01,03] [--no-brake]
+Run:  uv run python garage/car-check.py [--addresses 53,01,03] [--no-brake]
       (VCDS_BRIDGE_BACKEND=sim tries it on the simulator)
 Nothing here changes the car: every call is a read. The report, VIN-redacted, stays in the bridge's state dir.
 """

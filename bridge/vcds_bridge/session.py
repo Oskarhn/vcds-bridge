@@ -55,7 +55,7 @@ class Display:
             return self.name
         xvfb = self.cfg.xvfb or shutil.which("Xvfb") or str(state_dir() / "xvfb/usr/bin/Xvfb")
         if not Path(xvfb).exists():
-            raise BridgeError("bad_request", f"Xvfb not found at {xvfb}; run scripts/fetch-xvfb.sh or use visible=true")
+            raise BridgeError("bad_request", f"Xvfb not found at {xvfb}; run toolbox/fetch-xvfb.sh or use visible=true")
         for n in range(90, 140):
             if not Path(f"/tmp/.X11-unix/X{n}").exists() and not Path(f"/tmp/.X{n}-lock").exists():
                 break

@@ -11,7 +11,7 @@ Status words:
 - **not verified**: code exists, but nothing has exercised it.
 - **gap**: no working path yet.
 
-No row claims 100 %. Evidence: `docs/process/a3-live.md` (sections §1–§13) and `docs/process/img/40-52`.
+No row claims 100 %. Evidence: `logbook/in-the-car.md` (sections §1–§13, cited as *a3 §N*) and `logbook/img/40-52`.
 
 ## Read functions
 

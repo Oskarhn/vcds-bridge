@@ -1,6 +1,6 @@
 """Minimal MCP client: start the bridge over stdio, list tools, read the session state.
 
-Run: uv run python examples/mcp_client.py   (add VCDS_BRIDGE_BACKEND=sim to try it without VCDS)
+Run: uv run python garage/mcp_client.py   (add VCDS_BRIDGE_BACKEND=sim to try it without VCDS)
 """
 import json
 import os

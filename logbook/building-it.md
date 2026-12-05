@@ -1,6 +1,6 @@
 # Build log
 
-This is how the bridge was built on a Fedora 45 laptop running VCDS 26.9.0 under Wine 11.22, in order, with what worked and what did not. Images in `img/` that look like a terminal were rendered from captured command output by `docs/tools/termshot.py`, because Wayland does not let a program screenshot another window silently. The unedited output sits next to each image as a `.txt` file. Images of VCDS windows were captured by the bridge's own helper (`PrintWindow`) from a private Xvfb display.
+This is how the bridge was built on a Fedora 45 laptop running VCDS 26.9.0 under Wine 11.22, in order, with what worked and what did not. Images in `img/` that look like a terminal were rendered from captured command output by `toolbox/termshot.py`, because Wayland does not let a program screenshot another window silently. The unedited output sits next to each image as a `.txt` file. Images of VCDS windows were captured by the bridge's own helper (`PrintWindow`) from a private Xvfb display.
 
 ## 0. Starting point
 
@@ -8,12 +8,12 @@ This is how the bridge was built on a Fedora 45 laptop running VCDS 26.9.0 under
 
 - VCDS.EXE is a 64-bit PE (`PE32+ ... x86-64`). That decides the helper's bitness: list-view rows are read by writing an `LVITEMW` into VCDS's own memory, and the pointer sizes must match.
 - The GNOME launcher runs VCDS with its own Wine 11.22 runtime and prefix. The bridge reads the `Exec=` line from that launcher, so these paths are not hard-coded anywhere.
-- There was no MinGW compiler and no Xvfb installed system-wide. Both were unpacked from Fedora RPMs into user-owned folders (`scripts/fetch-toolchain.sh`, `scripts/fetch-xvfb.sh`), so nothing was installed system-wide.
+- There was no MinGW compiler and no Xvfb installed system-wide. Both were unpacked from Fedora RPMs into user-owned folders (`toolbox/fetch-toolchain.sh`, `toolbox/fetch-xvfb.sh`), so nothing was installed system-wide.
 - All development ran against a copy of the prefix (`~/.local/share/vcds-bridge/testprefix`). The working install, the launcher and the udev rule were not touched.
 
 ## 1. Reproducing the earlier probe
 
-An earlier probe had listed the main screen and the Options dialog with `EnumChildWindows` and `WM_GETTEXT`. The new helper (`helper/vcdshelper.c`) does the same, plus control types, IDs, enabled/visible/checked state and screen rectangles, and it talks JSON lines over stdin/stdout.
+An earlier probe had listed the main screen and the Options dialog with `EnumChildWindows` and `WM_GETTEXT`. The new helper (`hands/vcdshelper.c`) does the same, plus control types, IDs, enabled/visible/checked state and screen rectangles, and it talks JSON lines over stdin/stdout.
 
 ![build](img/02-build-helper.png)
 
@@ -47,7 +47,7 @@ Each agent client starts its own MCP process over stdio, so a shared daemon owns
 
 ## 4. Safety model
 
-Every control gets a risk from its screen and label: `read`, `navigate`, `staging`, `clear_codes` or `write`. Push buttons on Basic Settings, Coding, Adaptation, Output Tests, Security Access, SRI and Applications count as commits. So do key presses and window clicks on those screens. A low-level `click` on any of them returns `approval_required`. The one exception is Adaptation's *Read* and channel *Up/Dn*, which only choose and read a channel ([a3-live.md](a3-live.md) §10).
+Every control gets a risk from its screen and label: `read`, `navigate`, `staging`, `clear_codes` or `write`. Push buttons on Basic Settings, Coding, Adaptation, Output Tests, Security Access, SRI and Applications count as commits. So do key presses and window clicks on those screens. A low-level `click` on any of them returns `approval_required`. The one exception is Adaptation's *Read* and channel *Up/Dn*, which only choose and read a channel ([in-the-car.md](in-the-car.md) §10).
 
 State changes go through `vcds_change`:
 
@@ -93,12 +93,12 @@ A full line-by-line review before the first car test caught and fixed several is
 
 - **Long text truncation:** `vcdshelper.c` previously read control text into a fixed 4096-character buffer, which would clip real multi-module Auto-Scans before the `End---` footer. `get_text_dyn()` now queries `WM_GETTEXTLENGTH` and dynamically allocates up to 512K UTF-16 code units.
 - **Titled message boxes:** real VCDS dialogs like `VCDS: Interface Check` carry a non-empty title. `classify_window()` now recognizes standard Win32 message boxes (only statics and standard dialog buttons) while keeping unknown dialogs with inputs fail-closed.
-- **Wine fonts and capture reliability:** unpacking Fedora's Wine font packages (including `marlett.ttf` and `tahoma.ttf`) into the local runtime and enabling ClearType (`scripts/fix-wine-fonts.sh`) fixed jagged text and missing window buttons. Checking `/proc` on Linux before probing avoids starting Wine's desktop on `:0`, which previously caused black Xvfb captures.
+- **Wine fonts and capture reliability:** unpacking Fedora's Wine font packages (including `marlett.ttf` and `tahoma.ttf`) into the local runtime and enabling ClearType (`toolbox/fix-wine-fonts.sh`) fixed jagged text and missing window buttons. Checking `/proc` on Linux before probing avoids starting Wine's desktop on `:0`, which previously caused black Xvfb captures.
 - **Single-round-trip snapshots and flow efficiency:** adding a `snapshot` op to `vcdshelper.exe` (v0.4.0) and removing duplicate snapshots/re-opens cut helper IPC round-trips by 72–85% across all diagnostic flows without altering any safety gate.
 
 ## 8. In the car (A3), and the optimisation pass (Part B)
 
-The full log of the in-car work is in [a3-live.md](a3-live.md), with screenshots `img/40`–`img/52`. All of it was read-only. The car stood in Park with the engine running, and nothing on it was changed. [COVERAGE.md](../COVERAGE.md) lists every function with its status and evidence.
+The full log of the in-car work is in [in-the-car.md](in-the-car.md), with screenshots `img/40`–`img/52`. All of it was read-only. The car stood in Park with the engine running, and nothing on it was changed. [what-is-proven.md](what-is-proven.md) lists every function with its status and evidence.
 
 What it covers:
 
@@ -147,7 +147,7 @@ The changes:
 - A click that a wait for the next screen follows no longer settles first. A click that does change the windows settles in two 0.05 s polls.
 - `wait_for` polls after 0.1 s and backs off to its interval, so a screen that appears fast is seen fast. The Auto-Scan end check runs every second instead of every 2 s.
 
-The same sequence now takes 6.2 s. `tests/test_pacing.py` keeps it there on a virtual clock. It also checks that text which keeps changing is never cut short, and that a fault list without status lines waits the full 2 s.
+The same sequence now takes 6.2 s. `proving-ground/test_pacing.py` keeps it there on a virtual clock. It also checks that text which keeps changing is never cut short, and that a fault list without status lines waits the full 2 s.
 
 A second pass covered the reads the first sequence left out. Some clicks leave the set of windows as it was: *Go!* in Measuring Blocks, a channel tick in AMV, *Read* or a channel pick in Adaptation, *Stop* in the log dialog. Their settle had nothing to end it early, so it always ran its full length. On the simulator:
 

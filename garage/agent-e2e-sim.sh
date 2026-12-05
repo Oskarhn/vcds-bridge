@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run a real Claude Code agent against the bridge's simulated backend.
-# Usage: examples/agent-e2e-sim.sh SCENARIO.json OUT_DIR
+# Usage: garage/agent-e2e-sim.sh SCENARIO.json OUT_DIR
 set -euo pipefail
 scenario="$(realpath "$1")"; out="$(realpath -m "$2")"; mkdir -p "$out"
 state="$out/state"; mkdir -p "$state"

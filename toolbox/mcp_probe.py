@@ -1,6 +1,6 @@
 """Drive vcds-bridge-mcp over real stdio with a JSON script of tool calls and log cost per call.
 
-Usage: uv run python docs/tools/mcp_probe.py script.json [label]
+Usage: uv run python toolbox/mcp_probe.py script.json [label]
 script.json: [{"tool": "vcds_inspect", "args": {...}, "expect": "ok" | "<error code>" | null, "repeat": 1}]
 Each call is logged to ~/.local/state/vcds-bridge/perf/<label>-<time>.jsonl with wall time, response
 chars and an approximate token count (chars/4; no local tokenizer). Exit code 1 if any expectation failed.

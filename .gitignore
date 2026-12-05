@@ -5,7 +5,7 @@ __pycache__/
 runs/
 *.egg-info/
 dist/
-docs/process/agent-e2e/*/transcript.jsonl
-docs/process/agent-e2e/*/mcp.json
-docs/process/agent-e2e/*/state/
-docs/process/agent-e2e/*/runs/
+logbook/agent-runs/*/transcript.jsonl
+logbook/agent-runs/*/mcp.json
+logbook/agent-runs/*/state/
+logbook/agent-runs/*/runs/

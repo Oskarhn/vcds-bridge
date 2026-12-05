@@ -370,7 +370,7 @@ class FakeVcds:
     ADAPT_NUMBERS = {"Service mode": 1, "Left Parking Brake Caliper Motor Actuation Counter": 20}
 
     def adapt_screen(self, a):
-        """Shaped like the live 26.9.0 window on 53 (see docs/process/img/53-live-adaptation-53-channel-row.png)."""
+        """Shaped like the live 26.9.0 window on 53 (see logbook/img/53-live-adaptation-53-channel-row.png)."""
         w = Win(f"VCDS Release 26.9.0: {a}-{self.sc['modules'][a]['name']},  Adaptation", [])
         names = list(self.adapt[a])
         by_no = {self.ADAPT_NUMBERS.get(n, 30 + i): n for i, n in enumerate(names)}

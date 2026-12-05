@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Read-only diagnosis from a shell: port test, Auto-Scan, then faults in one module.
-# Usage: examples/cli-read-only-diagnosis.sh [ADDRESS]   (default 53, Parking Brake)
+# Usage: garage/cli-read-only-diagnosis.sh [ADDRESS]   (default 53, Parking Brake)
 set -euo pipefail
 addr="${1:-53}"
 vcds-bridge start >/dev/null

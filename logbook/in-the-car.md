@@ -182,7 +182,7 @@ The same page says that a reused file name gets the new data appended, and VCDS 
 
 The parser took the `STAMP` row as units and the unit row as the first sample, so channel names came out as `Group 2 - Field 0` and sample 0 was empty. In a real ADVMB log the `STAMP` row holds the channel names and the next row holds the units. The parser now detects that, because the unit row has empty time cells, and keeps the group/field id as `field`. The older layout, with units in the `STAMP` row, still parses.
 
-- Test: `test_real_advmb_log_names_units_and_first_sample` on a redacted copy of the live file (`tests/fixtures/amv_log_4f_epb_advmb.csv`; VCID and the unit's software id removed).
+- Test: `test_real_advmb_log_names_units_and_first_sample` on a redacted copy of the live file (`proving-ground/fixtures/amv_log_4f_epb_advmb.csv`; VCID and the unit's software id removed).
 
 ## 6. Measuring Blocks on 53
 

@@ -169,3 +169,15 @@ def test_cli_reports_a_daemon_that_dies_mid_call_as_json(monkeypatch, capsys):
     assert cli.main(["status"]) == 2
     out = json.loads(capsys.readouterr().out)
     assert out["error"] == "helper_failed" and "daemon" in out["message"]
+
+
+def test_mcp_screenshot_never_sends_pixels(monkeypatch, tmp_path):
+    # Live E2E: an agent read the VIN off a screenshot of the Auto-Scan save dialog. Text results are
+    # redacted; pixels cannot be, so the tool returns only where the local file is.
+    from vcds_bridge import mcp_server
+    png = tmp_path / "cap.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n")
+    monkeypatch.setattr(mcp_server, "call", lambda op, **a: {"ok": True, "path": str(png), "width": 700})
+    r = mcp_server.vcds_screenshot()
+    assert isinstance(r, dict) and r["path"] == str(png) and "image" not in str(type(r)).lower()
+    assert "vcds_inspect" in r["note"]

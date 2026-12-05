@@ -294,11 +294,10 @@ def _read_faults_on_controller(sess: Session, address: str, freeze_frame: bool =
 
 def read_faults(sess: Session, address: str, freeze_frame: bool = True) -> dict:
     a = addr(address)
-    mod = open_module(sess, a)
+    _to_controller(sess, a)  # the module stays open: the next read on it needs no reconnect
     _, raw, parsed = _read_faults_on_controller(sess, a, freeze_frame=freeze_frame)
-    go_main(sess, fresh=True)
-    return {"ok": True, "address": a, "module": mod.get("controller_fields"), "source": "control_text",
-            "raw_file": str(raw), **parsed}
+    return {"ok": True, "address": a, "module": sess.current_module.get("controller_fields"),
+            "source": "control_text", "raw_file": str(raw), **parsed}
 
 
 # ---------------------------------------------------------------- auto-scan
@@ -447,7 +446,11 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900) ->
 # ---------------------------------------------------------- measuring values
 
 def amv_open(sess: Session, address: str) -> Screen:
-    open_module(sess, address)
+    a = addr(address)
+    sess.snapshot()
+    if sess.current_module.get("address") == a and sess.find("amv") and sess.find("amv_selector"):
+        return sess.find("amv")  # already open on this module: keep its channel selection
+    _to_controller(sess, a)
     ctl = sess.find("controller")
     btn = next((c for c in ctl.controls if c.kind == "push" and re.match(r"adv\.? meas", c.label, re.I)), None)
     if btn is None:
@@ -775,7 +778,7 @@ def clear_codes(sess: Session, address: str, user_confirmed: bool) -> dict:
             if b:
                 sess.act("click", b.ref, approved=True, settle=1.5, fresh=True)
                 continue
-        elif act and act.modal_over:
+        elif act and act.modal_over and act.hwnd != fc_hwnd:  # Fault Codes itself is owned by the controller
             raise BridgeError("modal_blocked", "unexpected dialog while clearing codes; nothing was confirmed",
                               dialog=act.summary())
         break

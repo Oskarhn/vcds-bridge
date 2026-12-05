@@ -243,7 +243,7 @@ class FakeVcds:
         w = Win("VCDS:  Open Controller", [])
 
         def sub(factory):
-            return lambda: self.replace(w, factory(a))
+            return lambda: self.open_child(w, factory(a))
         w.controls = [
             W("Static", f"VAG Number: 8K0 907 801 {a}"), W("Static", f"Component: {mod['name']}"),
             W("Static", f"Soft. Coding: {self.coding[a]}"), W("Static", "Shop #: WSC 00000"),
@@ -272,8 +272,16 @@ class FakeVcds:
             w.on_tick = tick
         return w
 
+    def open_child(self, ctl: Win, w: Win):
+        """Real VCDS keeps the controller window open, disabled, under each function screen."""
+        w.owner = ctl.hwnd
+        self.push(w)
+        if self.after_push:
+            self.windows.insert(0, self.after_push)
+            self.after_push = None
+
     def back(self, w, a):
-        return lambda: self.replace(w, self.controller_screen(a))
+        return lambda: self.pop(w)  # Done, Go Back: the controller window underneath is enabled again
 
     def fault_screen(self, a):
         w = Win("VCDS:  Fault Codes", [])

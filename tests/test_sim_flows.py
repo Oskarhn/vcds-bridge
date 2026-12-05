@@ -438,3 +438,23 @@ def test_module_read_functions(make_bridge):
     assert b.handle("inspect", {})["active_screen"]["screen"] == "controller"  # message dismissed
     assert b.handle("module", {"action": "read", "address": "01", "function": "coding"})["error"] == "bad_request"
     assert b.vcds.commits == []
+
+
+def _selects(b):
+    return sum(1 for e in b.handle("events", {"last": 500})["events"]
+               if e["event"] == "act" and e.get("screen") == "select_module")
+
+
+def test_repeat_reads_on_the_open_module_do_not_reconnect(make_bridge):
+    # Part B: going back to the open controller instead of Main -> Select -> address saves the reconnect.
+    b = make_bridge()
+    assert b.handle("module", {"action": "faults", "address": "53"})["ok"]
+    n = _selects(b)
+    r = b.handle("module", {"action": "faults", "address": "53"})
+    assert r["ok"] and r["module"], r
+    assert b.handle("measure", {"action": "channels", "address": "53"})["ok"]
+    assert b.handle("measure", {"action": "channels", "address": "53"})["ok"]
+    assert b.handle("measure", {"action": "blocks", "address": "53", "groups": ["1"]})["ok"]
+    assert _selects(b) == n
+    assert b.handle("module", {"action": "faults", "address": "03"})["ok"]  # another module still opens
+    assert _selects(b) > n

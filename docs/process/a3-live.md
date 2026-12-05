@@ -293,3 +293,12 @@ Open point for the user: on Adaptation, *Read* and channel *Up/Dn* only read a s
 ![Basic Settings on 53: Go! gated](img/50-live-basic-settings-53-go-gated.png)
 
 ![SRI Reset: Perform SRI gated](img/51-live-sri-reset-perform-gated.png)
+
+## 12. The simulator kept the controller window too briefly, which hid a clear-codes bug
+
+In real VCDS the controller window stays open, disabled, under every function screen, and that screen is owned by it (`modal_over` is set). The simulator replaced the controller window instead. Two things followed:
+
+- the flows could not be tested going back to an open module (Part B);
+- `clear_codes` treated the owned Fault Codes window as an "unexpected dialog". Live, it would have raised `modal_blocked` after the codes were already cleared, without the read-back. The flow has never run live, because clearing needs the user's yes.
+
+The simulator now opens function screens as owned children of the controller window. *Done, Go Back* closes them. The clear-codes loop ignores the Fault Codes window itself. The existing test `test_clear_codes_needs_user_confirmation` failed against the corrected simulator and passes after the fix.

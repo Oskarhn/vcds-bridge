@@ -278,6 +278,23 @@ def test_save_dialog_ok_stays_gated_and_plain_box_reads_the_statics():
         s = Screen(hwnd=1, title="t", screen_id=sid, risk="read", owner=0, enabled=True, modal_over=None,
                    controls=ctl, message_text="")
         return control_risk(s, ctl[0])
-    assert ok_risk("save_dialog", ["VIN:", "Mileage:"]) == "write"
+    assert ok_risk("save_dialog", ["VIN:", "Mileage:"]) == "navigate"  # its shape is proven by classify_window
     assert ok_risk("port_test_result", ["Port Status: OK"]) == "navigate"
     assert ok_risk("port_test_result", ["Reset coding now?"]) == "write"
+
+
+SAVE_STATICS = ["VIN (Chassis Number):", "License Plate:", "Repair Order Number:", "Mileage:", "Log file location:"]
+SAVE_KINDS = ["static", "edit"] * 4 + ["push", "static", "edit", "push"]
+
+
+def test_live_autoscan_save_dialog_is_recognised_only_by_its_exact_shape():
+    # Live 26.9.0 (E2E run 2): "VCDS:  Enter Vehicle Data"; OK writes the local Auto-Scan log only.
+    from vcds_bridge.screens import classify_window
+    title, msg = "VCDS:  Enter Vehicle Data", "\n".join(SAVE_STATICS)
+    assert classify_window(title, ["OK", "Browse"], control_kinds=SAVE_KINDS, message=msg) == ("save_dialog", "read")
+    assert classify_window(title, ["OK", "Browse", "Reset"], control_kinds=SAVE_KINDS + ["push"],
+                           message=msg)[0] != "save_dialog"
+    assert classify_window(title, ["OK", "Browse"], control_kinds=SAVE_KINDS + ["static"],
+                           message=msg + "\nWrite coding:")[0] != "save_dialog"
+    assert classify_window("VCDS: Coding - Enter Vehicle Data", ["OK", "Browse"], control_kinds=SAVE_KINDS,
+                           message=msg)[0] != "save_dialog"

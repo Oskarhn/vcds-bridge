@@ -8,7 +8,6 @@ import threading
 from typing import Any, Literal
 
 from mcp.server import MCPServer
-from mcp.server.mcpserver import Image
 
 from .daemon import DaemonClient
 from .errors import BridgeError
@@ -113,12 +112,13 @@ def vcds_read(ref: str | None = None, path: str | None = None, offset: int = 0, 
 
 
 @mcp.tool()
-def vcds_screenshot(ref: str | None = None) -> Image | dict[str, Any]:
-    """PNG of one VCDS window (the active one by default). For your own visual check only;
-    read values with vcds_read/vcds_measure, never from the picture."""
+def vcds_screenshot(ref: str | None = None) -> dict[str, Any]:
+    """Save a PNG of one VCDS window (the active one by default) for the user to look at locally.
+    Returns the file path only: pictures can show the VIN and other identifiers that text results
+    redact. Read the screen with vcds_inspect, vcds_read and vcds_measure."""
     r = call("screenshot", ref=ref)
-    if r.get("ok") and r.get("path"):
-        return Image(path=r["path"])
+    if r.get("ok"):
+        r["note"] = "Saved locally for the user; not sent to you. Use vcds_inspect for the screen's text."
     return r
 
 

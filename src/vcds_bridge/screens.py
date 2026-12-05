@@ -20,7 +20,6 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
         (r"Main Screen", "main", "read"),
         (r"Program Options", "options", "config"),
         (r"^VCDS( Release [\d.]+)?:\s+Port Test$", "port_test_result", "read"),  # result when an interface answers
-        (r"^Enter Vehicle Data$", "save_dialog", "read"),  # Auto-Scan Save dialog (local file only)
         (r"Select Control Module", "select_module", "navigate"),
         (r"Auto-?Scan", "autoscan", "read"),
         (r"Fault Codes?", "fault_codes", "read"),
@@ -89,6 +88,7 @@ SCREEN_BUTTONS = {
     "options": {"test", "apply"},  # port test, local settings
     "session_log_close": {"yes", "no"},  # closes or keeps the local log file
     "port_test_result": {"ok"},  # information window (see plain_box below)
+    "save_dialog": {"ok"},  # its exact shape is checked in classify_window
 }
 PLAIN_BOX_SCREENS = ("port_test_result",)  # their OK counts only on an exactly plain box
 
@@ -124,6 +124,10 @@ def parse_ref(ref: str) -> int:
 
 
 AMV_SELECTOR_TITLE = "<- Click for Expand, Selection Save/Load"
+# Auto-Scan Save dialog, live 26.9.0: OK writes the local log file. Recognised only by this exact shape.
+SAVE_DIALOG_TITLE = "VCDS: Enter Vehicle Data"
+SAVE_DIALOG_STATICS = {"VIN (Chassis Number):", "License Plate:", "Repair Order Number:", "Mileage:",
+                       "Log file location:"}
 SESSION_LOG_CLOSE_RE = re.compile(r"^do you really want to permanently close the session log\?$", re.I)
 
 
@@ -138,6 +142,10 @@ def classify_window(title: str, control_texts: list[str], *, control_kinds: list
             and labels <= {"done, close", "start", "stop", "resume", "marker", "browse"}
             and set(control_kinds or []) <= {"push", "edit", "static", "checkbox"}):
         return "log", "read"
+    if (t == SAVE_DIALOG_TITLE and sorted(x.lower() for x in texts) == ["browse", "ok"]
+            and set(control_kinds or []) <= {"static", "edit", "push"}
+            and {norm(x) for x in message.splitlines() if x.strip()} == SAVE_DIALOG_STATICS):
+        return "save_dialog", "read"
     # AMV channel selector (Ross-Tech: [Clear] only removes the filter; checkboxes pick what is shown).
     if (t == AMV_SELECTOR_TITLE and [x.lower() for x in texts] == ["clear"]
             and set(control_kinds or []) <= {"edit", "listview", "sysheader32", "push", "static"}):

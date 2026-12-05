@@ -40,8 +40,9 @@ def test_modal_blocks_owner_and_is_handled(make_bridge):
     b.handle("act", {"action": "click", "selector": {"text": "Test", "screen": "options"}})
     v = b.handle("inspect", {})
     assert v["active_screen"]["screen"] == "port_test_result"  # titled "Port Test" on 26.9.0
-    opts = next(s for s in v["screens"] if s["screen"] == "options")
-    cancel = next(c for c in opts["controls"] if c["text"] == "Cancel")
+    assert next(s for s in v["screens"] if s["screen"] == "options")["controls_omitted"]
+    v = b.handle("inspect", {"screen": "options"})  # a blocked window's controls only on request
+    cancel = next(c for c in v["screens"][0]["controls"] if c["text"] == "Cancel")
     r = b.handle("act", {"action": "click", "ref": cancel["ref"], "snapshot_id": v["snapshot_id"]})
     assert r["error"] == "modal_blocked"
     assert b.handle("back", {})["ok"]
@@ -458,3 +459,15 @@ def test_repeat_reads_on_the_open_module_do_not_reconnect(make_bridge):
     assert _selects(b) == n
     assert b.handle("module", {"action": "faults", "address": "03"})["ok"]  # another module still opens
     assert _selects(b) > n
+
+
+def test_inspect_lists_blocked_windows_without_their_controls(make_bridge):
+    # Live E2E run 3: 14k of 15.8k inspect chars were controls of disabled windows under the active one.
+    b = make_bridge()
+    b.handle("module", {"action": "faults", "address": "53"})
+    v = b.handle("inspect", {})
+    blocked = [s for s in v["screens"] if not s["enabled"]]
+    assert blocked and all(s["controls"] == [] and s["controls_omitted"] > 0 for s in blocked)
+    assert any(s["controls"] for s in v["screens"] if s["enabled"])
+    full = b.handle("inspect", {"screen": "controller"})["screens"][0]
+    assert full["controls"] and "controls_omitted" not in full

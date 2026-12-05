@@ -82,7 +82,8 @@ def vcds_session(action: Literal["start", "attach", "stop"] = "start", visible: 
 @mcp.tool()
 def vcds_inspect(screen: str | None = None, include_static: bool = True) -> dict[str, Any]:
     """All VCDS windows and controls on the current view: ref, kind, text, enabled, checked, context and
-    'risk' (read/navigate/staging/clear_codes/write). Returns snapshot_id for vcds_act."""
+    'risk' (read/navigate/staging/clear_codes/write). Windows disabled under the active one are listed
+    without controls; pass screen=<id> to see one. Returns snapshot_id for vcds_act."""
     return call("inspect", screen=screen, include_static=include_static)
 
 

@@ -401,6 +401,10 @@ class Session:
                 if c.extra:
                     d.update(c.extra)
                 ctrls.append(d)
+            if not s.enabled and not screen_filter:
+                # A window blocked by the one above it cannot be used; ask for it by screen to see it.
+                out["screens"].append({**s.summary(), "controls": [], "controls_omitted": len(ctrls)})
+                continue
             out["screens"].append({**s.summary(), "controls": ctrls})
         return out
 

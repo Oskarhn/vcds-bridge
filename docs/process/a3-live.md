@@ -302,3 +302,22 @@ In real VCDS the controller window stays open, disabled, under every function sc
 - `clear_codes` treated the owned Fault Codes window as an "unexpected dialog". Live, it would have raised `modal_blocked` after the codes were already cleared, without the read-back. The flow has never run live, because clearing needs the user's yes.
 
 The simulator now opens function screens as owned children of the controller window. *Done, Go Back* closes them. The clear-codes loop ignores the Fault Codes window itself. The existing test `test_clear_codes_needs_user_confirmation` failed against the corrected simulator and passes after the fix.
+
+## 13. Part B: reads on an open module no longer reconnect
+
+Every read used to start at Main: *Select*, address, wait for the ECU, read, back to Main. A second read on the same module paid for the whole connection again. Now `read_faults`, `amv_open` and the Measuring Blocks flow go back to the controller window that is already open (*Done, Go Back*). They connect only when another module is wanted. An AMV window that is already open on the right module is reused, so its channel selection stays.
+
+I measured with the same CLI sequence against the car, once on the old commit (`76dd827`, in a temporary worktree) and once on the new code. The daemon was restarted before each run. Times and helper round-trips come from the daemon's `op` events.
+
+| Operation (module 53) | Before ms | Before calls | After ms | After calls |
+|---|---:|---:|---:|---:|
+| `module faults` (1st) | 10 090 | 34 | 9 094 | 26 |
+| `module faults` (2nd) | 10 065 | 34 | 4 067 | 15 |
+| `measure channels` (1st) | 5 934 | 20 | 1 000 | 11 |
+| `measure channels` (2nd) | 6 983 | 29 | 85 | 2 |
+| `measure blocks`, group 1 | 1 926 | 16 | 2 063 | 16 |
+| **Total** | **34 998** | **133** | **16 310** | **70** |
+
+The results are unchanged: one fault (01316) and 36 channels, complete and without duplicates. Measuring Blocks still reopens its window on every call, because each row's *Go!* works only once per window (§6). The raw numbers are in `~/.local/state/vcds-bridge/perf/partB-ab-*.jsonl` and stay on this PC.
+
+`test_repeat_reads_on_the_open_module_do_not_reconnect` counts *Select* clicks in the simulator and holds this in place.

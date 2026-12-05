@@ -49,12 +49,44 @@ def test_two_clients_share_one_session_with_lease(sim_env):
     assert b.call("back")["ok"]
 
 
-def test_lost_daemon_connection_is_reported(sim_env):
+def test_lease_ends_when_its_last_connection_closes(sim_env):
+    # A finished CLI command or exited MCP server must not lock others out for the lease TTL.
+    a1, a2, b = DaemonClient("client-A"), DaemonClient("client-A"), DaemonClient("client-B")
+    assert a1.call("start")["ok"] and a2.call("status")["ok"]
+    a1.close()
+    time.sleep(0.2)
+    assert b.call("back")["error"] == "session_busy"  # client-A still has a2 open
+    a2.close()
+    time.sleep(0.2)
+    assert b.call("back")["ok"]
+    # nobody can release someone else's lease by naming them
+    c = DaemonClient("client-C")
+    c.call("lease", action="release", client="client-B")
+    assert c.call("back")["error"] == "session_busy"
+
+
+def test_connection_lost_between_calls_reconnects_but_mid_call_loss_is_reported(sim_env):
     c = DaemonClient("x")
-    c.call("start")
+    assert c.call("start")["ok"]
     subprocess.run([BIN / "vcds-bridge", "daemon", "stop"], env=sim_env, capture_output=True)
     time.sleep(0.5)
-    with pytest.raises((EOFError, OSError)):
+    assert c.call("status")["ok"]  # the request never reached a daemon, so sending it again is safe
+    real = c.conn
+
+    class DiesAfterSend:  # the daemon took the request and then vanished
+        def poll(self):
+            return False
+
+        def send(self, msg):
+            real.send(msg)
+
+        def recv(self):
+            raise EOFError
+
+        def close(self):
+            real.close()
+    c.conn = DiesAfterSend()
+    with pytest.raises(EOFError):
         c.call("status")
 
 
@@ -121,3 +153,19 @@ def test_minimal_client_env_gets_the_same_socket_as_a_full_env():
     env = {k: v for k, v in os.environ.items() if k in ("HOME", "PATH", "USER", "XDG_STATE_HOME")}
     bare = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout
     assert full and full == bare
+
+
+def test_cli_reports_a_daemon_that_dies_mid_call_as_json(monkeypatch, capsys):
+    from vcds_bridge import cli, daemon
+
+    class Dying:
+        def __init__(self, *a, **k):
+            pass
+
+        def call(self, *a, **k):
+            raise EOFError
+
+    monkeypatch.setattr(daemon, "DaemonClient", Dying)
+    assert cli.main(["status"]) == 2
+    out = json.loads(capsys.readouterr().out)
+    assert out["error"] == "helper_failed" and "daemon" in out["message"]

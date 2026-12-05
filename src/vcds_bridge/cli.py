@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--screen")
     s.add_argument("--no-static", action="store_true")
     s = sub.add_parser("act", help="low-level action on a ref from inspect")
-    s.add_argument("action", choices=["click", "set_text", "select", "key", "mouse", "close", "command"])
+    s.add_argument("action", choices=["click", "set_text", "select", "check", "key", "mouse", "close", "command"])
     s.add_argument("ref", nargs="?")
     s.add_argument("--snapshot-id", type=int)
     s.add_argument("--text")
@@ -35,6 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--y", type=int)
     s.add_argument("--double", action="store_true")
     s.add_argument("--id", type=int)
+    s.add_argument("--unchecked", action="store_true", help="with check: untick the row")
     s.add_argument("--selector", help='JSON, e.g. {"text":"Options","kind":"push","screen":"main"}')
     s = sub.add_parser("read", help="page through a list, table or text control")
     s.add_argument("ref")
@@ -50,10 +51,11 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("module", help="open | close | faults")
     s.add_argument("action", choices=["open", "close", "faults"])
     s.add_argument("address", nargs="?")
-    s = sub.add_parser("measure", help="channels | snapshot | log (Advanced Measuring Values)")
-    s.add_argument("action", choices=["channels", "snapshot", "log"])
+    s = sub.add_parser("measure", help="channels | select | snapshot | log (Advanced Measuring Values)")
+    s.add_argument("action", choices=["channels", "select", "snapshot", "log"])
     s.add_argument("address", nargs="?")
     s.add_argument("--search")
+    s.add_argument("--channel", action="append", dest="channels", help="loc or name; repeat up to 12 times")
     s.add_argument("--seconds", type=float, default=10)
     s = sub.add_parser("clear-codes", help="clear fault codes in one module (needs --user-confirmed)")
     s.add_argument("address")
@@ -89,6 +91,8 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
         args = {k: getattr(a, k) for k in ("ref", "text", "index", "vk", "x", "y", "id") if getattr(a, k) is not None}
         if a.double:
             args["double"] = True
+        if a.action == "check":
+            args["checked"] = not a.unchecked
         if a.snapshot_id is not None:
             args["snapshot_id"] = a.snapshot_id
         if a.selector:
@@ -105,7 +109,8 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
     if c == "module":
         return "module", {"action": a.action, "address": a.address}
     if c == "measure":
-        return "measure", {"action": a.action, "address": a.address, "search": a.search, "seconds": a.seconds}
+        return "measure", {"action": a.action, "address": a.address, "search": a.search, "seconds": a.seconds,
+                           "channels": a.channels}
     if c == "clear-codes":
         return "clear_codes", {"address": a.address, "user_confirmed": a.user_confirmed}
     if c == "change":
@@ -156,6 +161,9 @@ def main(argv: list[str] | None = None) -> int:
             res = DaemonClient(a.client).call(op, **args)
     except BridgeError as e:
         res = e.to_dict()
+    except (EOFError, OSError):
+        res = BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; "
+                                           "the outcome is unknown, check status before repeating").to_dict()
     print(dumps(res) if not sys.stdout.isatty() else json.dumps(res, indent=2, ensure_ascii=False, default=str))
     return 0 if res.get("ok", True) else 2
 

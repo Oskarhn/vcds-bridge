@@ -22,7 +22,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define HELPER_VERSION "0.4.0"
+#define HELPER_VERSION "0.6.0"
 #define MSG_TIMEOUT_MS 1500
 
 static DWORD g_pid = 0;
@@ -194,19 +194,28 @@ static HWND hwnd_arg(const char *line) {
 }
 #define MAX_TEXT_WCHARS 524288
 
+/* Set when VCDS's UI thread stops answering (it blocks while connecting to an ECU). A snapshot then skips
+   every further message for that window instead of waiting MSG_TIMEOUT_MS per control. */
+static int g_quiet;
+
 static int send_to(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res) {
     DWORD_PTR r = 0;
-    if (!SendMessageTimeoutW(h, msg, wp, lp, SMTO_ABORTIFHUNG | SMTO_BLOCK, MSG_TIMEOUT_MS, &r))
+    if (g_quiet) return 0;
+    if (!SendMessageTimeoutW(h, msg, wp, lp, SMTO_ABORTIFHUNG | SMTO_BLOCK, MSG_TIMEOUT_MS, &r)) {
+        g_quiet = 1;
         return 0;
+    }
     if (res) *res = (LRESULT)r;
     return 1;
 }
 static void get_text(HWND h, WCHAR *buf, int cap) {
     DWORD_PTR got = 0;
     buf[0] = 0;
-    if (!SendMessageTimeoutW(h, WM_GETTEXT, cap, (LPARAM)buf,
-                             SMTO_ABORTIFHUNG | SMTO_BLOCK, MSG_TIMEOUT_MS, &got))
+    if (g_quiet || !SendMessageTimeoutW(h, WM_GETTEXT, cap, (LPARAM)buf,
+                                        SMTO_ABORTIFHUNG | SMTO_BLOCK, MSG_TIMEOUT_MS, &got)) {
+        if (!g_quiet) g_quiet = 1;
         buf[0] = 0;
+    }
     buf[cap - 1] = 0;
 }
 /* Read full control text; uses stack_buf for small strings, heap for large Auto-Scan/Fault edits. */
@@ -410,7 +419,7 @@ static void op_bind(const char *line) {
     op_ping();
 }
 
-typedef struct { sbuf *s; int first; } topctx;
+typedef struct { sbuf *s; int first; DWORD busy_tid; } topctx;
 
 static BOOL CALLBACK top_cb(HWND h, LPARAM lp) {
     topctx *c = (topctx *)lp;
@@ -437,7 +446,7 @@ static BOOL CALLBACK top_cb(HWND h, LPARAM lp) {
 static void op_windows(void) {
     if (!g_pid) { reply_error("not_bound", "bind to a VCDS pid first"); return; }
     sbuf s = {0};
-    topctx c = {&s, 1};
+    topctx c = {&s, 1, 0};
     sb_puts(&s, "{\"ok\":true,\"windows\":[");
     EnumWindows(top_cb, (LPARAM)&c);
     sb_puts(&s, "]}");
@@ -494,16 +503,27 @@ static BOOL CALLBACK snap_cb(HWND h, LPARAM lp) {
     sb_printf(c->s, ",\"visible\":true,\"enabled\":%s,\"foreground\":%s,\"rect\":[%ld,%ld,%ld,%ld],\"controls\":[",
               IsWindowEnabled(h) ? "true" : "false", GetForegroundWindow() == h ? "true" : "false",
               r.left, r.top, r.right, r.bottom);
+    /* Probe once per UI thread: a blocked VCDS then costs one MSG_TIMEOUT_MS per snapshot,
+       not one per control. A thread that is merely slow still answers within the same limit. */
+    DWORD tid = GetWindowThreadProcessId(h, NULL);
+    DWORD_PTR ignored = 0;
+    if (tid == c->busy_tid)
+        g_quiet = 1;
+    else if (!SendMessageTimeoutW(h, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, MSG_TIMEOUT_MS, &ignored)) {
+        g_quiet = 1;
+        c->busy_tid = tid;
+    }
     treectx tc = {c->s, h, 1, 0};
     EnumChildWindows(h, tree_cb, (LPARAM)&tc);
-    sb_puts(c->s, "]}");
+    sb_printf(c->s, "],\"busy\":%s}", g_quiet ? "true" : "false");
+    g_quiet = 0;
     return TRUE;
 }
 
 static void op_snapshot(void) {
     if (!g_pid) { reply_error("not_bound", "bind to a VCDS pid first"); return; }
     sbuf s = {0};
-    topctx c = {&s, 1};
+    topctx c = {&s, 1, 0};
     sb_puts(&s, "{\"ok\":true,\"windows\":[");
     EnumWindows(snap_cb, (LPARAM)&c);
     sb_puts(&s, "]}");
@@ -689,8 +709,51 @@ static void op_items(const char *line) {
         }
         sb_puts(&s, "]");
     }
-    sb_puts(&s, "]}");
+    sb_puts(&s, "]");
+    /* Checkbox lists (AMV channel selector): state image 2 = checked, 1 = unchecked. */
+    LRESULT ex = 0;
+    send_to(h, LVM_GETEXTENDEDLISTVIEWSTYLE, 0, 0, &ex);
+    if (ex & LVS_EX_CHECKBOXES) {
+        sb_puts(&s, ",\"checked\":[");
+        for (int i = off; i < count && i < off + lim; i++) {
+            LRESULT st = 0;
+            send_to(h, LVM_GETITEMSTATE, i, LVIS_STATEIMAGEMASK, &st);
+            sb_printf(&s, "%s%d", i > off ? "," : "", ((st & LVIS_STATEIMAGEMASK) >> 12) == 2);
+        }
+        sb_puts(&s, "]");
+    }
+    sb_puts(&s, "}");
     rmem_close(&m);
+    emit(&s);
+}
+
+/* Tick or untick one row of a checkbox list view. The list view itself notifies VCDS
+   (LVN_ITEMCHANGED), as a mouse click on the box would; the state is read back. */
+static void op_check(const char *line) {
+    HWND h = hwnd_arg(line);
+    if (!owned(h)) { reply_error("stale_view", "control no longer exists"); return; }
+    WCHAR cls[64] = {0};
+    GetClassNameW(h, cls, 64);
+    LRESULT ex = 0, count = 0, st = 0;
+    if (_wcsicmp(cls, L"SysListView32") || !send_to(h, LVM_GETEXTENDEDLISTVIEWSTYLE, 0, 0, &ex) ||
+        !(ex & LVS_EX_CHECKBOXES)) { reply_error("unsupported", "not a checkbox list view"); return; }
+    if (!IsWindowVisible(h) || !IsWindowEnabled(h)) { reply_error("not_actionable", "control is hidden or disabled"); return; }
+    int idx = (int)jint(line, "index", -1), want = jint(line, "checked", 1) ? 2 : 1;
+    send_to(h, LVM_GETITEMCOUNT, 0, 0, &count);
+    if (idx < 0 || idx >= count) { reply_error("bad_request", "index out of range"); return; }
+    rmem m = {0};
+    if (!rmem_open(&m, sizeof(LVITEMW))) { reply_error("memory", "VirtualAllocEx failed"); return; }
+    LVITEMW it = {0};
+    it.stateMask = LVIS_STATEIMAGEMASK;
+    it.state = INDEXTOSTATEIMAGEMASK(want);
+    rmem_write(&m, 0, &it, sizeof it);
+    LRESULT r = 0;
+    int sent = send_to(h, LVM_SETITEMSTATE, idx, (LPARAM)m.remote, &r);
+    rmem_close(&m);
+    if (!sent) { reply_error("unknown_outcome", "timeout"); return; }
+    send_to(h, LVM_GETITEMSTATE, idx, LVIS_STATEIMAGEMASK, &st);
+    sbuf s = {0};
+    sb_printf(&s, "{\"ok\":true,\"checked\":%d}", ((st & LVIS_STATEIMAGEMASK) >> 12) == 2);
     emit(&s);
 }
 
@@ -1009,6 +1072,7 @@ int main(void) {
     while (fgets(line, 65536, stdin)) {
         WCHAR op[64] = {0};
         if (!jstr(line, "op", op, 64)) { reply_error("bad_request", "missing op"); continue; }
+        g_quiet = 0;  /* every op starts by talking to VCDS normally */
         if (!wcscmp(op, L"ping")) op_ping();
         else if (!wcscmp(op, L"processes")) op_processes(line);
         else if (!wcscmp(op, L"bind")) op_bind(line);
@@ -1020,6 +1084,7 @@ int main(void) {
         else if (!wcscmp(op, L"command")) op_command(line);
         else if (!wcscmp(op, L"set_text")) op_set_text(line);
         else if (!wcscmp(op, L"select")) op_select(line);
+        else if (!wcscmp(op, L"check")) op_check(line);
         else if (!wcscmp(op, L"items")) op_items(line);
         else if (!wcscmp(op, L"scroll")) op_scroll(line);
         else if (!wcscmp(op, L"key")) op_key(line);

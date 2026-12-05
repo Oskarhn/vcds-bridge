@@ -20,6 +20,7 @@ NEXT_STEPS = {
     "unsupported": "This operation is not supported for this control or screen.",
     "helper_failed": "The Win32 helper stopped. The session will restart it on the next call; inspect before acting.",
     "user_confirmation_required": "Ask the user in chat first. Call again with user_confirmed=true only after they said yes.",
+    "vcds_busy": "VCDS is busy talking to the car and its window does not answer. Wait a few seconds, then inspect again.",
     "timeout": "VCDS did not reach the expected screen in time. Inspect the screen to see where it stopped.",
     "bad_request": "Check the arguments.",
 }

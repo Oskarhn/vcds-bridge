@@ -52,9 +52,13 @@ class Bridge:
     # ------------------------------------------------------------ dispatch
     def handle(self, op: str, args: dict | None = None, client: str = "anon") -> dict:
         args = dict(args or {})
+        if op == "lease":
+            args["client"] = client  # the caller's own id, never one named in the arguments
         fn = getattr(self, f"op_{op}", None)
         if fn is None:
             return BridgeError("bad_request", f"unknown op {op}").to_dict()
+        t0 = time.perf_counter()
+        calls0 = self.session.helper_calls if self.session else 0
         try:
             if op not in READ_ONLY_OPS:
                 self._take_lease(client)
@@ -66,13 +70,16 @@ class Bridge:
                 self.lock.release()
             if isinstance(res, dict) and "ok" not in res:
                 res = {"ok": True, **res}
-            return res
         except BridgeError as e:
             if self.session:
                 self.session.log("error", op=op, code=e.code, message=e.message)
-            return e.to_dict()
+            res = e.to_dict()
         except (TypeError, ValueError) as e:
-            return BridgeError("bad_request", str(e)).to_dict()
+            res = BridgeError("bad_request", str(e)).to_dict()
+        if self.session:  # per-op cost, read back with the events op
+            self.session.log("op", op=op, ms=round((time.perf_counter() - t0) * 1000, 1),
+                             helper_calls=self.session.helper_calls - calls0, ok=res.get("ok", True))
+        return res
 
     def _take_lease(self, client: str) -> None:
         now = time.time()
@@ -93,22 +100,26 @@ class Bridge:
             return {"session": None, "backend": self.cfg.backend, "lease": self.lease,
                     "vehicle": {"state": "unknown"}, "adapter": None}
         alive = bool(s.helper and s.helper.alive)
+        running = alive and s.vcds_running()
         active = None
-        if alive:
+        if running:
             try:
                 s.snapshot()
                 a = s.active()
                 active = a.summary() if a else None
             except BridgeError as e:
                 active = {"error": e.code}
-        return {"session": s.id, "backend": self.cfg.backend, "vcds_pid": s.pid, "helper_alive": alive,
+        return {"session": s.id, "backend": self.cfg.backend, "vcds_pid": s.pid, "helper_alive": alive, "vcds_running": running,
                 "display": s.display.name if s.display else None, "active_screen": active,
                 "adapter": s.adapter, "vehicle": {k: v for k, v in s.vehicle.items() if k != "vin"},
                 "lease": self.lease, "run_dir": str(s.run_dir)}
 
     def op_start(self, visible: bool = False, attach: bool = False, pid: int | None = None) -> dict:
-        if self.session and self.session.helper and self.session.helper.alive:
-            return {"already_running": True, **self.op_status()}
+        if self.session:
+            if self.session.helper and self.session.helper.alive and self.session.vcds_running():
+                return {"already_running": True, **self.op_status()}
+            self.session.stop()  # VCDS or the helper died: replace the dead session
+            self.session = None
         helper = self.helper_factory() if self.helper_factory else None
         s = Session(self.cfg, helper=helper)
         info = s.attach(pid) if attach else s.start(visible=visible)
@@ -122,10 +133,14 @@ class Bridge:
         self.lease = None
         return {"stopped": True}
 
-    def op_lease(self, action: str = "status", client: str = "anon") -> dict:
-        if action == "release" and self.lease and self.lease["client"] == client:
-            self.lease = None
+    def op_lease(self, action: str = "status", *, client: str) -> dict:
+        if action == "release":
+            self.release_lease(client)
         return {"lease": self.lease}
+
+    def release_lease(self, client: str) -> None:
+        if self.lease and self.lease["client"] == client:
+            self.lease = None
 
     # ------------------------------------------------------------- UI ops
     def op_inspect(self, screen: str | None = None, include_static: bool = True) -> dict:
@@ -135,7 +150,8 @@ class Bridge:
 
     def op_act(self, action: str, ref: str | None = None, snapshot_id: int | None = None, text: str | None = None,
                index: int | None = None, vk: int | None = None, x: int | None = None, y: int | None = None,
-               double: bool = False, selector: dict | None = None, id: int | None = None) -> dict:
+               double: bool = False, selector: dict | None = None, id: int | None = None,
+               checked: bool | None = None) -> dict:
         s = self._sess()
         fresh = False
         if ref is None:
@@ -145,7 +161,8 @@ class Bridge:
             ref = resolve(s.screens, **selector).ref
             snapshot_id = s.generation
             fresh = True
-        extra = {k: v for k, v in dict(text=text, index=index, vk=vk, x=x, y=y, double=double, id=id).items()
+        extra = {k: v for k, v in dict(text=text, index=index, vk=vk, x=x, y=y, double=double, id=id,
+                                       checked=checked).items()
                  if v is not None}
         return s.act(action, ref, snapshot_id=snapshot_id, fresh=fresh, **extra)
 
@@ -206,15 +223,17 @@ class Bridge:
         raise BridgeError("bad_request", "action must be open|close|faults")
 
     def op_measure(self, action: str, address: str | None = None, search: str | None = None,
-                   seconds: float = 10.0) -> dict:
+                   seconds: float = 10.0, channels: list[str] | None = None) -> dict:
         s = self._sess()
         if action == "channels":
             return flows.amv_channels(s, address, search)
+        if action == "select":
+            return flows.amv_select(s, channels or [])
         if action == "snapshot":
             return flows.amv_snapshot(s)
         if action == "log":
             return flows.measure_log(s, seconds)
-        raise BridgeError("bad_request", "action must be channels|snapshot|log")
+        raise BridgeError("bad_request", "action must be channels|select|snapshot|log")
 
     def op_clear_codes(self, address: str, user_confirmed: bool = False) -> dict:
         return flows.clear_codes(self._sess(), address, user_confirmed)

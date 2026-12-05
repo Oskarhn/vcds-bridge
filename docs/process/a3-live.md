@@ -1,0 +1,185 @@
+# A3: in the car, read-only (running log)
+
+Audi A6 4F (3.2 FSI), HEX-V2 in the OBD port, ignition on and engine running at the start. Every step here was read-only. Nothing was written to a control module and no fault codes were cleared. Each problem below is written down in the order it was found, with the evidence, the root cause, the regression test written before the fix, and the result after the fix. VINs and serial numbers are kept out of this file and the images. Raw data stays in `~/.local/state/vcds-bridge/` on the laptop.
+
+## 1. Port test
+
+`vcds_port_test`: interface found, VBat 13.75 V, VIgn 13.74 V, K-line and CAN OK.
+
+## 2. Auto-Scan through MCP
+
+### 2.1 Unknown dialog after Save
+
+The first full scan finished, but the flow stopped at `approval_required`. After Save, VCDS 26.9.0 opens a modeless **Session Log** window (the saved file, its line count, and the buttons _Done, Close_, _View/Print_ and _Show Location_). Pressing _Done, Close_ opens a dialog titled `VCDS` that asks _"Do you really want to permanently close the session log?"_ with Yes/No. The bridge did not know that dialog, so it failed closed, as it should for any unknown window.
+
+- Search: Ross-Tech documents neither window. The question only concerns the local log file, and no other screen of that shape is known.
+- Fix: two narrow rules in `screens.py`. Title `Session Log` is `session_log` (read). The `session_log_close` rule (navigate) needs exactly that question text, exactly Yes and No, and nothing but static and push controls. A Yes/No dialog with any other text stays `unknown`. `go_main` answers it with **No**, which keeps the log.
+- The Session Log window is modeless: it blocks nothing. `Session.active()` therefore skips it unless it is the only window.
+- Tests: `test_session_log_window_and_its_close_prompt_are_classified_narrowly`, `test_session_log_viewer_after_autoscan_save_does_not_block_navigation`. The simulator now opens the same window after Save.
+
+### 2.2 The VIN reached the agent
+
+The live window title (`Auto-Scan - <VIN>`) and the Session Log file name (`Log-<VIN>-<km>.txt`) both carry the VIN, and `vcds_inspect` returned them as they were. The MCP server now passes every response through `parsers.redact_vins()`, which masks any 17-character ISO 3779 VIN shape anywhere in the output. The local CLI still shows everything.
+
+- Test: `test_vins_are_redacted_everywhere_in_agent_output` (coding values and part numbers stay intact).
+- Live: 6 VIN-shaped strings in the export, **0** in the MCP response.
+
+### 2.3 The export held older scans
+
+`export_matches_screen` compared only the last 200 characters, and the parse counted 33 faults while the screen showed fewer. VCDS appends every Auto-Scan of the same VIN and mileage to **one** file (`Log-<VIN>-<km>.txt`), so the file held this night's earlier scans too.
+
+- Fix: `parsers.last_scan()` keeps only the newest scan, which starts at its `Weekday,DD,Month,YYYY,hh:mm:ss` header. The flow also requires that this scan started after the flow itself (`scan_started_at`). The comparison is now line by line over the whole scan and reports `first_difference_line`.
+- Test: `test_appended_session_log_keeps_only_the_last_scan`, `test_second_autoscan_reports_only_its_own_scan`. The second test fails on the old flow. The simulator now appends the way real VCDS does.
+
+### 2.4 Screen and file differed from line 0
+
+After 2.3 the live comparison said `first_difference_line: 0`. A diff of the two local files showed two causes:
+
+1. The file starts with a 6-line header (date, VCDS version, data version, VIN) that the result list on screen does not show.
+2. VCDS writes the file in the Windows ANSI code page (cp1252), and the bridge read it as UTF-8, so `°C` and `ä` turned into U+FFFD.
+
+- Fix: `_read_ansi()` decodes logs and CSVs as cp1252, and the comparison skips the header (reported as `export_header_lines`).
+- Test: the simulator now writes cp1252 with a degree sign and a header; the repeated-scan test checks that no U+FFFD appears.
+
+![Auto-Scan through MCP, screen and export match](img/41-live-mcp-autoscan-export-matches-screen.png)
+
+Result: 27 modules, 2 unreachable (08 Auto HVAC, 36 Seat Mem. Drvr), all 684 lines on screen identical to the export after its 6 header lines, in 102 s and 74 helper calls. The parking brake (53) has 1 fault.
+
+## 3. Fault codes per module
+
+### 3.1 "Fault Codes" was pressed before VCDS enabled it
+
+`vcds_module(action="faults", address="53")` failed with `not_actionable`. Inspecting the controller screen over time showed all function buttons disabled at first and enabled a few seconds later: VCDS shows the screen before the control module has answered.
+
+- Fix: `open_module` waits until a function button other than _Close Controller_ is enabled.
+- The simulator did not show this, because it accepted clicks on disabled buttons. It now rejects them the same way `vcdshelper.c` does, and it can delay enabling a controller's buttons by a number of helper calls. Pauses are scaled to zero in tests, so a delay in seconds would not do anything.
+- Test: `test_faults_wait_until_the_controller_has_enabled_its_functions`.
+
+### 3.2 An unreachable module killed the helper
+
+Module 08 returned `timeout: helper op 'snapshot' timed out after 10s`. While VCDS retries a module that does not answer, its UI thread is blocked. The helper read every control with `SendMessageTimeout` at 1.5 s each, so one snapshot of about 30 controls could take 45 s. Python then killed the helper and the flow ended.
+
+- Fix (helper 0.5.0): before reading a window, `snapshot` sends one `WM_NULL` with the same 1.5 s limit, once per UI thread. A thread that does not answer, or the first message to time out, puts the rest of that window into a quiet mode: no more messages, so text is empty, and the window is marked `"busy": true`. A blocked VCDS now costs at most about 1.5 s per snapshot.
+- In Python a busy window is screen `busy` with risk `unknown`, and any action on it returns the new error `vcds_busy` ("wait a few seconds, then inspect again"). Nothing is guessed from a window whose text could not be read.
+- First try used a 300 ms probe. Live, that marked almost every snapshot as busy, because VCDS answers messages only now and then while it talks to a module. The probe now uses the 1.5 s limit that a normal message already had.
+- Tests: `test_unreachable_module_while_vcds_is_busy_reports_no_communication`, `test_actions_on_a_busy_vcds_are_refused_not_guessed`.
+
+### 3.3 Waiting for VCDS counted as failure
+
+![VCDS main screen, all buttons greyed while it waits after Select](img/40-live-vcds-busy-after-select.png)
+
+Later in the session every _Select_ left VCDS blocked for exactly 30.2 s (17 busy snapshots in a row) before the Select Control Module screen appeared. The flow waited only 20 s. Checks that ruled out the obvious causes:
+
+| Hypothesis                     | Test                                                    | Result                           |
+| ------------------------------ | ------------------------------------------------------- | -------------------------------- |
+| The new helper causes it       | swapped back the committed helper 0.4.0                 | still blocked (snapshot timeout) |
+| The open Session Log causes it | closed the Session Log (local only), timed Select again | still 30.2 s                     |
+| _Go Back_ is the slow step     | timed _Go Back_ and _Select_ separately                 | _Go Back_ 0.0 s, _Select_ 30.2 s |
+
+A click posted while VCDS is blocked is not lost: it runs when VCDS wakes up. That matters for the "never repeat an `unknown_outcome`" rule.
+
+- Fix: in `Session.wait_for`, time spent with a `busy` screen extends the deadline, up to `BUSY_GRACE` (120 s) extra.
+- Test: `test_time_vcds_spends_busy_does_not_count_against_a_flow_wait` runs on a fake clock (0.5 s per read) and fails on the old code.
+- Live: `module open 01` succeeded after 59 s (30 s Select, about 28 s connecting).
+
+### 3.4 A controller still in "CAN init..." was reported as open
+
+That 01 result was wrong. The controller screen showed `Comm Status: CAN init...` with empty fields, and a moment later VCDS showed _"No Response from Controller!"_. Some function buttons are enabled while the screen still says `init...`.
+
+- Fix: `open_module` also waits until no status text ends in `init...`.
+- Test: `test_controller_still_initialising_is_not_reported_as_open` (the simulator now shows the comm status and can drop a module during init).
+
+### 3.5 Empty fields borrowed the next label
+
+The same screen gave `Component: "Soft. Coding:"`. In `controller_info` the field regex used `\s*`, which also matches a line break, so an empty value took the next label. Values must now be on the same line and may not start with a colon.
+
+- Test: `test_empty_controller_field_does_not_borrow_the_next_label`.
+
+![tests after the A3 fixes](img/42-tests-after-a3-fixes.png)
+
+### 3.6 A failed click left no trace
+
+Module 08 still failed with `not_actionable`, and the event trail did not say which click failed: `Session.act` logged an action only after it had succeeded. Failed actions are now logged as `act_failed`, with the error code and whether the control and its window were enabled. The next run showed the cause at once: `Fault Codes - 02` was clicked while `control_enabled: false`.
+
+### 3.7 A late "No Response" after the controller looked open
+
+For a module that is not there (08 Auto HVAC), VCDS is busy for about 13 s, then shows the controller screen with status `KLine Init Failed`, then *No Response from Controller!*. The controller passed the checks in `open_module` for a moment, and the fault read then pressed a disabled button.
+
+- Fix: every controller function (Fault Codes, Adv. Meas. Values, Coding, Adaptation, Basic Settings, Output Tests) is now pressed through `_press_function`. It waits, busy-aware, until that exact button and its window are enabled, or until a message appears. A message is handled in the same way as in `open_module` (`_raise_for_message`).
+- Test: `test_fault_read_waits_for_its_own_button_and_reports_a_late_no_response`.
+- Live: 08 now returns `no_communication` in 18 s. 53 still reads its fault in 9 s, and Select still takes 0.3 s afterwards.
+
+## 5. Advanced Measuring Values on 53
+
+### 5.1 The channel selector is a second window
+
+![AMV channel selector: 36 channels, 7 checked](img/44-live-amv-53-channel-selector.png)
+
+*Adv. Meas. Values* opens two windows: the AMV screen, which shows only the checked channels, and a selector titled `<- Click for Expand, Selection Save/Load` with a filter box, a checkbox list view (`Info1`, `Info2`, `Loc.`) and a *Clear* button. The bridge did not know the selector, failed closed, and the flow timed out because the selector, not the AMV screen, was on top.
+
+- Ross-Tech ([Advanced Measuring Blocks](https://www.ross-tech.com/vcds/tour/adv-meas-blocks.php)): *Clear* only removes the filter, values are chosen with the checkboxes, and up to 12 can be shown. *Clear DTCs* on the AMV screen is not described there, so it stays `clear_codes` and needs the user's yes.
+- Classification: `amv_selector` (read) needs the exact title, exactly one push button (*Clear*) and only edit, list view, header and static controls.
+- The selector is modeless and always on top. `Session.active()` now skips it, as it does the Session Log viewer. Without that, `go_main` sent `WM_CLOSE` to the selector twelve times while a *No Response from Controller!* message waited under it.
+- Helper 0.6.0: `items` returns a `checked` flag per row for lists with `LVS_EX_CHECKBOXES`, and the new op `check` sets one row's state image with `LVM_SETITEMSTATE` and reads it back. The list view sends `LVN_ITEMCHANGED` to VCDS as a mouse click on the box would.
+- New `vcds_measure(action="select", channels=[...])`: 1 to 12 channels by `Loc.` or name. It unticks first, so the 12-value limit is never hit midway, then reads the whole list back and fails if VCDS did not keep the selection.
+- Long list: 36 rows, 23 visible (`per_page`), all 36 read in index order through `LVM_GETITEMTEXTW`, no duplicates, `complete: true`.
+- Tests: `test_measure_channels_select_snapshot_and_log`, `test_measure_select_refuses_more_than_twelve_and_unknown_channels`, `test_amv_selector_window_is_read_and_its_clear_only_clears_the_filter`, `test_amv_selector_needs_its_exact_shape`, `test_back_from_amv_passes_the_modeless_selector_and_a_no_response_message`. The simulator now builds the AMV screen the way 26.9.0 does.
+
+### 5.2 Live values and VCDS's own CSV
+
+![AMV values on 53](img/43-live-amv-53-values.png)
+
+Seven parking-brake channels were selected in 3.2 s. The snapshot (list-view text, no OCR) and the first row of VCDS's CSV log agree on every value: 13.15 V, *Not Oper.*, 0 °C, 0.000 A on both sides, brake status 0.0 on both sides. The 10 s log gave 44 samples, about 4.4 per second, against the sample rate of 4.2 that VCDS shows.
+
+![snapshot and CSV](img/45-live-amv-53-select-and-log.png)
+
+### 5.3 The untitled Log dialog
+
+The *Log* button opens a dialog **without a title**: *Done, Close*, one *Start/Stop/Resume* button, *Marker*, *Browse*, and the file name. Ross-Tech ([Logging](https://www.ross-tech.com/vcds/tour/logging.php)) describes every one of these as writing a local CSV only. The bridge recognises it by that exact button set and never by the empty title alone.
+
+- Test: `test_untitled_log_dialog_is_recognised_by_its_buttons`.
+
+### 5.4 A reused log file name appends
+
+The same page says that a reused file name gets the new data appended, and VCDS proposes the same name (`LOG-53-02B-03F.CSV`) each time. The flow now reads the name from the dialog, notes the file size before *Start*, and parses only what was added. If the added part has no header, it uses the file's header and only the new rows.
+
+- Test: `test_second_measure_log_reports_only_its_own_samples`. The simulator now appends the way Ross-Tech describes.
+
+### 5.5 The real CSV has a name row and a unit row
+
+The parser took the `STAMP` row as units and the unit row as the first sample, so channel names came out as `Group 2 - Field 0` and sample 0 was empty. In a real ADVMB log the `STAMP` row holds the channel names and the next row holds the units. The parser now detects that, because the unit row has empty time cells, and keeps the group/field id as `field`. The older layout, with units in the `STAMP` row, still parses.
+
+- Test: `test_real_advmb_log_names_units_and_first_sample` on a redacted copy of the live file (`tests/fixtures/amv_log_4f_epb_advmb.csv`; VCID and the unit's software id removed).
+
+## 4. The gateway stopped answering
+
+The first fault read on 53 tonight opened the controller in 2.8 s. From about 01:30 both 53 and 01 answered _No Response from Controller!_, and Select needed 30 s. The owner confirmed that the engine ran the whole time, the gear was in P, and no door was opened.
+
+| Check                           | Result                                                                                                                 |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Restart VCDS (new process)      | Select still 30.2 s, so the VCDS process is ruled out                                                                  |
+| Kernel log for the HEX-V2 (USB) | no disconnect or reset since it was plugged in at 00:46                                                                |
+| Port test, 5 runs in a row      | VBat 13.73-13.80 V, VIgn 13.78-13.86 V, CAN OK every time                                                              |
+| New Auto-Scan                   | `Scan: Auto-detect`, then _Function not supported by the gateway._, `VBatt start/end: 13.8V/0.0V. VIgn 0.0V`, 0 modules |
+
+The adapter has power and its CAN side answers, but the car's gateway no longer answers diagnostic requests.
+
+### 4.1 An empty scan was reported as success
+
+That Auto-Scan came back as `ok: true` with `module_count: 0`. An agent could read that as "a car with no faults". The flow now raises `no_vehicle` with VCDS's own words and the path to the raw file.
+
+- Test: `test_autoscan_where_no_module_answers_is_an_error_not_an_empty_success`. The simulator can now make the gateway go silent with the same lines.
+
+### 4.2 Recovered by unplugging the adapter and restarting the car
+
+The owner unplugged the HEX-V2 from the laptop and from the OBD port, plugged it back in, and switched the car off and on. After that Select took 0.3 s again and every module answered. The fault counts per module then matched the Auto-Scan exactly:
+
+| Module            | Auto-Scan | `vcds_module faults` | Time  |
+| ----------------- | --------- | -------------------- | ----- |
+| 53 Parking Brake  | 1         | 1                    | 10.1 s |
+| 01 Engine         | 4         | 4                    | 11.1 s |
+| 03 ABS Brakes     | 2         | 2                    | 10.5 s |
+| 61 Battery Regul. | 5         | 5                    | 10.0 s |
+| 76 Park Assist    | 5         | 5                    | 9.0 s |
+
+Which of the three steps cleared the fault is not known: all three were done together. The bridge cannot tell an adapter fault from a gateway fault, because the port test only checks the adapter's own power and CAN transceiver. It does now report the state as `no_vehicle` or `no_communication` instead of reporting success.

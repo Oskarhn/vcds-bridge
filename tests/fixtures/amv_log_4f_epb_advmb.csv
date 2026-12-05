@@ -1,0 +1,16 @@
+Saturday,05,December,2026,02:21:08:30335-VCID:REDACTED,VCDS Version: Release 26.9.0 (x64),Data version: 20261117 DS378.1
+4F0 910 801 ,ADVMB,EPB  REDACTED,
+,,G002,F0,G002,F1,G002,F3,G003,F0,G003,F1,G003,F2,G003,F3,G000,F0,G000,F0,G000,F0,G000,F0,G000,F0,
+
+Marker,TIME,Group 2 - Field 0,TIME,Group 2 - Field 1,TIME,Group 2 - Field 3,TIME,Group 3 - Field 0,TIME,Group 3 - Field 1,TIME,Group 3 - Field 2,TIME,Group 3 - Field 3,,,,,,,,,,,
+,STAMP,Internal Battery - Voltage,STAMP,Operating Button,STAMP,Brake Temperature - (Calculated),STAMP,Shut-Off Current - Left (Calculated),STAMP,Shut-Off Current - Right (Calculated),STAMP,Brake Status - (Left),STAMP,Brake Status - (Right),,,,,,,,,,,
+,, V,,,,°C,, A,, A,,,,,,,,,,,,,,,
+,0.07,13.15,0.07,Not Oper.,0.07,0,0.19,0.000,0.19,0.000,0.19,0.0,0.19,0.0,,,,,,,,,,,
+,0.31,13.15,0.31,Not Oper.,0.31,0,0.43,0.000,0.43,0.000,0.43,0.0,0.43,0.0,,,,,,,,,,,
+,0.55,13.25,0.55,Not Oper.,0.55,0,0.67,0.000,0.67,0.000,0.67,0.0,0.67,0.0,,,,,,,,,,,
+,0.78,13.15,0.78,Not Oper.,0.78,0,0.90,0.000,0.90,0.000,0.90,0.0,0.90,0.0,,,,,,,,,,,
+,1.02,13.15,1.02,Not Oper.,1.02,0,1.14,0.000,1.14,0.000,1.14,0.0,1.14,0.0,,,,,,,,,,,
+,1.26,13.15,1.26,Not Oper.,1.26,0,1.38,0.000,1.38,0.000,1.38,0.0,1.38,0.0,,,,,,,,,,,
+,1.51,13.15,1.51,Not Oper.,1.51,0,1.62,0.000,1.62,0.000,1.62,0.0,1.62,0.0,,,,,,,,,,,
+,1.74,13.15,1.74,Not Oper.,1.74,0,1.86,0.000,1.86,0.000,1.86,0.0,1.86,0.0,,,,,,,,,,,
+,1.98,13.15,1.98,Not Oper.,1.98,0,2.10,0.000,2.10,0.000,2.10,0.0,2.10,0.0,,,,,,,,,,,

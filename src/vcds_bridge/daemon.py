@@ -88,11 +88,19 @@ def serve() -> None:
         os.chmod(addr, 0o600)
     stop = threading.Event()
     print(f"vcds-bridge daemon listening on {addr} (backend={bridge.cfg.backend})", file=sys.stderr, flush=True)
+    open_conns: dict[str, int] = {}  # client id -> open connections, to end a lease when its last one closes
+    conns_lock = threading.Lock()
 
     def client_loop(conn):
+        seen: set[str] = set()
         try:
             while True:
                 req = conn.recv()
+                client = req.get("client", "anon")
+                if client not in seen:
+                    seen.add(client)
+                    with conns_lock:
+                        open_conns[client] = open_conns.get(client, 0) + 1
                 if req.get("op") == "shutdown":
                     # Exit even if the requester already hung up.
                     try:
@@ -106,6 +114,12 @@ def serve() -> None:
             pass
         finally:
             conn.close()
+            with conns_lock:
+                for client in seen:
+                    open_conns[client] -= 1
+                    if not open_conns[client]:
+                        del open_conns[client]
+                        bridge.release_lease(client)
 
     def on_term(*_):
         try:
@@ -152,6 +166,13 @@ class DaemonClient:
         raise BridgeError("helper_failed", "daemon did not start", log=str(logfile), log_tail=tail)
 
     def call(self, op: str, **args) -> dict:
+        try:  # the daemon never speaks first, so a readable idle connection means it hung up (EOF)
+            stale = self.conn.poll()
+        except OSError:
+            stale = True
+        if stale:
+            self.conn.close()
+            self.conn = self._connect(autostart=True)
         self.conn.send({"op": op, "args": args, "client": self.client_id})
         return self.conn.recv()
 

@@ -9,6 +9,7 @@ from collections import Counter
 import csv
 import io
 import re
+import time
 
 # ------------------------------------------------------------------ port test
 
@@ -227,11 +228,19 @@ def parse_measure_csv(text: str) -> dict:
         return {"ok": False, "error": "incomplete_data", "message": "no TIME/Marker header row found",
                 "preamble": rows[:10]}
     header = [c.strip() for c in rows[header_idx]]
-    units = None
+    units, labels = None, None
     data_start = header_idx + 1
     if data_start < len(rows) and any(c.strip().upper() == "STAMP" for c in rows[data_start]):
-        units = [c.strip() for c in rows[data_start]]
+        stamp = [c.strip() for c in rows[data_start]]
         data_start += 1
+        nxt = [c.strip() for c in rows[data_start]] if data_start < len(rows) else []
+        stamp_cols = [i for i, c in enumerate(stamp) if c.upper() == "STAMP"]
+        if nxt and any(nxt) and not any(i < len(nxt) and nxt[i] for i in stamp_cols):
+            # Real ADVMB logs: STAMP row = channel names, next row = units (its time cells are empty).
+            labels, units = stamp, nxt
+            data_start += 1
+        else:
+            units = stamp
     # Group-name rows above the header (e.g. "Group A:","'001") are kept as context.
     preamble = [[c for c in r] for r in rows[:header_idx]]
     channels = []
@@ -245,8 +254,9 @@ def parse_measure_csv(text: str) -> dict:
             continue
         if not name:
             continue
-        channels.append({"column": i, "name": name, "unit": units[i] if units and i < len(units) else None,
-                         "time_column": time_col})
+        label = labels[i] if labels and i < len(labels) and labels[i] else None
+        channels.append({"column": i, "name": label or name, "unit": units[i] if units and i < len(units) else None,
+                         "time_column": time_col, **({"field": name} if label else {})})
     samples = []
     for r in rows[data_start:]:
         if not any(c.strip() for c in r):
@@ -265,3 +275,43 @@ def parse_measure_csv(text: str) -> dict:
             "preamble": preamble}
 
 # ------------------------------------------------------------- live values
+
+
+# 17 characters, no I/O/Q, at least one letter and one digit (ISO 3779 VIN shape).
+VIN_RE = re.compile(r"(?<![A-Za-z0-9])(?=[A-HJ-NPR-Z0-9]*[A-HJ-NPR-Z])(?=[A-HJ-NPR-Z0-9]*[0-9])"
+                    r"[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])")
+
+
+def redact_vin(vin: str | None) -> str | None:
+    return f"{vin[:3]}********{vin[-6:-3]}***" if vin and len(vin) == 17 else None
+
+
+def redact_vins(obj):
+    """Mask every VIN in text bound for an agent (window titles and log names carry it too)."""
+    if isinstance(obj, str):
+        return VIN_RE.sub(lambda m: redact_vin(m.group()), obj)
+    if isinstance(obj, dict):
+        return {k: redact_vins(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [redact_vins(v) for v in obj]
+    return obj
+
+
+_SCAN_HEADER_RE = re.compile(r"^[A-Z][a-z]+day,(\d{2}),([A-Z][a-z]+),(\d{4}),(\d{2}):(\d{2}):(\d{2})", re.M)
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December"]
+
+
+def last_scan(text: str) -> str:
+    """VCDS appends each Auto-Scan of the same VIN+km to one file; keep only the newest scan."""
+    heads = list(_SCAN_HEADER_RE.finditer(text))
+    return (text[heads[-1].start():] if heads else text).strip("\n")
+
+
+def scan_started_at(text: str) -> float | None:
+    """Local start time from the scan's header line (VCDS writes English day/month names)."""
+    m = _SCAN_HEADER_RE.search(text)
+    if not m or m.group(2) not in _MONTHS:
+        return None
+    d, mon, y, hh, mm, ss = m.groups()
+    return time.mktime((int(y), _MONTHS.index(mon) + 1, int(d), int(hh), int(mm), int(ss), 0, 0, -1))

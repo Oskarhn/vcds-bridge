@@ -1,0 +1,98 @@
+"""Safety-gate attacks shaped like real VCDS 26.9.0 windows (statics carry IDC_STATIC = -1)."""
+import pytest
+
+from vcds_bridge.errors import BridgeError
+from vcds_bridge.screens import Control, Screen, classify_window
+from vcds_bridge.session import Session
+
+
+def ctl(hwnd, text, kind, cls="Button", id=0, visible=True):
+    return Control(hwnd=hwnd, window=1, cls=cls, text=text, id=id, visible=visible, enabled=True,
+                   rect=[0, 0, 1, 1], kind=kind)
+
+
+def screen(sid, risk, controls, title="VCDS", message=""):
+    return Screen(hwnd=1, title=title, screen_id=sid, risk=risk, owner=0, enabled=True, modal_over=None,
+                  controls=controls, message_text=message)
+
+
+WINDOW = Control(hwnd=1, window=1, cls="#32770", text="VCDS", id=0, visible=True, enabled=True,
+                 rect=[0, 0, 0, 0], kind="window")
+
+
+def refused(s, c, action, **kw):
+    with pytest.raises(BridgeError) as e:
+        Session.guard(None, s, c, action, **kw)
+    return e.value.code == "approval_required"
+
+
+@pytest.mark.parametrize("sid,risk", [("coding", "write"), ("applications", "write"), ("main", "read")])
+def test_command_id_shared_with_statics_is_not_a_control_command(sid, risk):
+    # WM_COMMAND with lParam=0 is a menu/accelerator command; a static's -1 id says nothing about it.
+    s = screen(sid, risk, [ctl(10, "Original coding:", "static", cls="Static", id=-1),
+                           ctl(11, "", "groupbox", id=-1), ctl(12, "Do It!", "push", id=1110)])
+    assert refused(s, s.controls[0], "command", command_id=0xFFFF)
+
+
+def test_command_to_a_clickable_navigation_button_still_works():
+    s = screen("main", "read", [ctl(10, "Options", "push", id=1012), ctl(11, "x", "static", cls="Static", id=-1)])
+    assert Session.guard(None, s, s.controls[0], "command", command_id=1012) == "navigate"
+
+
+def test_close_on_ok_only_confirmation_counts_as_its_ok_button():
+    # MessageBox(MB_OK): WM_CLOSE/Esc returns IDOK, so closing it is pressing OK.
+    msg = screen("message", "navigate", [ctl(10, "Erase all codes in all modules now?", "static", cls="Static"),
+                                         ctl(11, "OK", "push", id=1)],
+                 message="Erase all codes in all modules now?")
+    assert refused(msg, WINDOW, "close")
+    info = screen("message", "navigate", [ctl(10, "Interface not found.", "static", cls="Static"),
+                                          ctl(11, "OK", "push", id=1)], message="Interface not found.")
+    assert Session.guard(None, info, WINDOW, "close") == "navigate"
+
+
+def test_close_on_titled_ok_only_box_classed_as_write_screen_is_refused():
+    # A MessageBox titled "Coding" is classed by its title; WM_CLOSE still means its only button.
+    sid, risk = classify_window("Coding", ["OK"], control_kinds=["static", "push"])
+    s = screen(sid, risk, [ctl(10, "Write new coding?", "static", cls="Static"), ctl(11, "OK", "push", id=1)])
+    assert refused(s, WINDOW, "close")
+
+
+def test_close_with_cancel_stays_navigation_on_write_screens():
+    s = screen("coding", "write", [ctl(10, "Do It!", "push", id=5), ctl(11, "Cancel", "push", id=2)])
+    assert Session.guard(None, s, WINDOW, "close") == "navigate"
+
+
+@pytest.mark.parametrize("kind", ["edit", "combobox", "listbox", "checkbox", "radio", "listview"])
+def test_staging_on_unclassified_windows_fails_closed(kind):
+    s = screen("unknown", "unknown", [ctl(10, "", kind)])
+    assert refused(s, s.controls[0], "set_text" if kind == "edit" else "select")
+
+
+def test_key_counts_hidden_push_buttons_too():
+    s = screen("fault_codes", "read", [ctl(10, "", "edit", cls="Edit"),
+                                       ctl(11, "Clear Codes - 05", "push", visible=False)])
+    with pytest.raises(BridgeError) as e:
+        Session.guard(None, s, s.controls[0], "key")
+    assert e.value.code == "approval_required"
+
+
+def test_set_text_is_only_for_text_fields(make_bridge):
+    b = make_bridge()
+    v = b.handle("inspect", {})
+    main = v["screens"][0]
+    btn = next(c for c in main["controls"] if c["kind"] == "push")
+    r = b.handle("act", {"action": "set_text", "ref": btn["ref"], "text": "Done, Go Back"})
+    assert r["error"] == "unsupported"
+    r = b.handle("act", {"action": "set_text", "ref": f"c{main['hwnd']}", "text": "VCDS: Main Screen"})
+    assert r["error"] == "unsupported"
+
+
+def test_actions_on_a_window_behind_a_modal_are_blocked(make_bridge):
+    b = make_bridge()
+    b.handle("act", {"action": "click", "selector": {"text": "Options", "screen": "main"}})
+    b.handle("act", {"action": "click", "selector": {"text": "Test", "screen": "options"}})
+    v = b.handle("inspect", {})
+    opts = next(s for s in v["screens"] if s["screen"] == "options")
+    for action in ("close", "key"):
+        r = b.handle("act", {"action": action, "ref": f"c{opts['hwnd']}"})
+        assert r["error"] == "modal_blocked", action

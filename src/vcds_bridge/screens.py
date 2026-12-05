@@ -28,6 +28,7 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
         # "Measuring Blocks / Basic Settings" is one window: match write first (mode check in classify_window).
         (r"Basic Settings", "basic_settings", "write"),
         (r"Measuring Blocks", "measuring_blocks", "read"),
+        (r"^Session Log$", "session_log", "read"),  # viewer of the file Auto-Scan Save wrote
         (r"\bLog\b", "log", "read"),
         (r"Advanced Identification|Adv\.?\s*ID", "advanced_id", "read"),
         (r"Readiness", "readiness", "read"),
@@ -98,10 +99,29 @@ def parse_ref(ref: str) -> int:
     return hwnd
 
 
-def classify_window(title: str, control_texts: list[str], *,
-                    control_kinds: list[str] | None = None) -> tuple[str, str]:
+AMV_SELECTOR_TITLE = "<- Click for Expand, Selection Save/Load"
+SESSION_LOG_CLOSE_RE = re.compile(r"^do you really want to permanently close the session log\?$", re.I)
+
+
+def classify_window(title: str, control_texts: list[str], *, control_kinds: list[str] | None = None,
+                    message: str = "") -> tuple[str, str]:
     t = norm(title)
     texts = [norm(x) for x in control_texts]
+    # Untitled measuring-value Log dialog (Ross-Tech: Start/Stop/Resume, Marker, Browse, Done, Close only
+    # write a local CSV). Recognised by its exact button set, never by the empty title alone.
+    labels = {x.lower() for x in texts}
+    if (not t and "done, close" in labels and labels & {"start", "stop", "resume"}
+            and labels <= {"done, close", "start", "stop", "resume", "marker", "browse"}
+            and set(control_kinds or []) <= {"push", "edit", "static", "checkbox"}):
+        return "log", "read"
+    # AMV channel selector (Ross-Tech: [Clear] only removes the filter; checkboxes pick what is shown).
+    if (t == AMV_SELECTOR_TITLE and [x.lower() for x in texts] == ["clear"]
+            and set(control_kinds or []) <= {"edit", "listview", "sysheader32", "push", "static"}):
+        return "amv_selector", "read"
+    # Exactly VCDS's prompt for closing the local session log file, with only Yes/No: no car access.
+    if (SESSION_LOG_CLOSE_RE.match(norm(message)) and sorted(x.lower() for x in texts) == ["no", "yes"]
+            and set(control_kinds or []) <= {"static", "push"}):
+        return "session_log_close", "navigate"
     if any(CLOSE_CONTROLLER_RE.match(x) for x in texts):
         return "controller", "navigate"
     for pat, sid, risk in SCREEN_RULES:
@@ -219,10 +239,9 @@ def control_risk(screen: Screen, c: Control) -> str:
     label = c.label
     if c.kind in ("static", "groupbox", "page"):
         return "read"
-    if c.kind in ("edit", "listbox", "combobox", "tab", "listview"):
-        return "staging" if screen.risk == "write" else "navigate"
-    if c.kind in ("checkbox", "checkbox3", "radio"):
-        return "staging" if screen.risk == "write" else "navigate"
+    if c.kind in ("edit", "listbox", "combobox", "tab", "listview", "checkbox", "checkbox3", "radio"):
+        # Staging fields only stage on known write screens; on an unclassified window we can't tell.
+        return {"write": "staging", "unknown": "write"}.get(screen.risk, "navigate")
     # push buttons
     if CLEAR_CODES.search(label):
         return "clear_codes"

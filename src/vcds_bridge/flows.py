@@ -16,7 +16,7 @@ from pathlib import Path
 from .approval import CHANGE_KINDS, ApprovalBook, ChangePlan
 from .config import pause
 from .errors import BridgeError
-from .parsers import parse_autoscan, parse_faults, parse_measure_csv, parse_port_test
+from .parsers import parse_autoscan, parse_faults, parse_measure_csv, parse_port_test, redact_vin, last_scan, scan_started_at
 from .screens import Screen, norm
 from .session import Session
 
@@ -40,10 +40,6 @@ def addr(a: str | int | None) -> str:
     return f"{n:02X}"
 
 
-def redact_vin(vin: str | None) -> str | None:
-    return f"{vin[:3]}********{vin[-6:-3]}***" if vin and len(vin) == 17 else None
-
-
 # ----------------------------------------------------------------- helpers
 
 def _first_button(s: Screen, labels: list[str]):
@@ -65,7 +61,7 @@ def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False) -> dict:
             raise BridgeError("no_session", "VCDS has no windows")
         if act.screen_id == "main":
             return {"ok": True, "path": path}
-        if act.screen_id == "message":
+        if act.screen_id in ("message", "session_log_close"):  # "No" keeps the session log open
             btn = _first_button(act, ["OK", "Close", "No", "Cancel"])
             if btn is None:
                 raise BridgeError("modal_blocked", "dialog without a safe button", dialog=act.summary())
@@ -115,7 +111,7 @@ def _results_listbox(s: Screen):
     return max(lbs, key=lambda c: (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]))
 
 
-def _read_all_listbox(sess: Session, ref: str, total_hint: int = 0) -> str:
+def _read_all_listbox(sess: Session, ref: str) -> str:
     rows, off = [], 0
     while True:
         page = sess.read_control(ref, off, 400)
@@ -130,7 +126,7 @@ def _screen_text(sess: Session, s: Screen) -> str:
     """Read the main output area of a screen: ListBox (real VCDS) or biggest Edit (sim/older)."""
     lb = _results_listbox(s)
     if lb is not None and lb.extra.get("items", 0) > 0:
-        return _read_all_listbox(sess, lb.ref, lb.extra.get("items", 0))
+        return _read_all_listbox(sess, lb.ref)
     return _big_text(s)
 
 
@@ -199,6 +195,9 @@ def port_test(sess: Session) -> dict:
 
 # ----------------------------------------------------------------- modules
 
+INIT_STATUS = re.compile(r"\binit\.\.\.\s*$", re.I)  # controller comm status while connecting
+
+
 def open_module(sess: Session, address: str) -> dict:
     a = addr(address)
     go_main(sess)
@@ -213,24 +212,50 @@ def open_module(sess: Session, address: str) -> dict:
 
     def opened(s: Session):
         act = s.active()
-        if act and act.screen_id in ("controller", "message"):
+        if act and act.screen_id == "message":
+            return act
+        # VCDS shows the controller screen first ("CAN init..."), enables its functions once the ECU has
+        # answered, and may still give up with "No Response" while initialising.
+        if act and act.screen_id == "controller" and not any(
+                c.kind == "static" and INIT_STATUS.search(c.text) for c in act.controls) and any(
+                c.kind == "push" and c.enabled and not c.label.lower().startswith("close") for c in act.controls):
             return act
         return None
     res = sess.wait_for(opened, 60, what=f"controller {a}", check_current=True)
     if res.screen_id == "message":
-        text = _message_text(res)
-        shot = sess.capture(res.hwnd, name=f"open-{a}-message")
-        _dismiss(sess, res, fresh=True)
-        if NO_ADAPTER.search(text):
-            raise BridgeError("no_adapter", text, screenshot=shot["path"])
-        if NO_RESPONSE.search(text):
-            sess.vehicle = {**sess.vehicle, "last_no_response": a}
-            raise BridgeError("no_communication", text, address=a, screenshot=shot["path"])
-        raise BridgeError("modal_blocked", text, address=a, screenshot=shot["path"])
+        _raise_for_message(sess, res, a)
     info = controller_info(res)
     sess.vehicle = {**sess.vehicle, "state": "connected", "last_module": a}
     sess.current_module = {"address": a, **info}
     return {"ok": True, "address": a, "screen": res.summary(), **info}
+
+
+def _raise_for_message(sess: Session, msg: Screen, a: str) -> None:
+    """VCDS answered opening a module with a message: dismiss it and say what it means."""
+    text = _message_text(msg)
+    shot = sess.capture(msg.hwnd, name=f"open-{a}-message")
+    _dismiss(sess, msg, fresh=True)
+    if NO_ADAPTER.search(text):
+        raise BridgeError("no_adapter", text, screenshot=shot["path"])
+    if NO_RESPONSE.search(text):
+        sess.vehicle = {**sess.vehicle, "last_no_response": a}
+        raise BridgeError("no_communication", text, address=a, screenshot=shot["path"])
+    raise BridgeError("modal_blocked", text, address=a, screenshot=shot["path"])
+
+
+def _press_function(sess: Session, label: str, a: str, settle: float = 0.4) -> None:
+    """Press a controller function once VCDS has enabled it; a late "No Response" wins over the click."""
+    def ready(s: Session):
+        act = s.active()
+        if act and act.screen_id == "message":
+            return act
+        ctl = s.find("controller")
+        btn = ctl and next((c for c in ctl.controls if c.kind == "push" and c.label == label), None)
+        return ctl if btn and btn.enabled and ctl.enabled else None
+    res = sess.wait_for(ready, 30, what=f"'{label}' on controller {a}", check_current=True)
+    if res.screen_id == "message":
+        _raise_for_message(sess, res, a)
+    sess.press(label, screen="controller", settle=settle, fresh=True)
 
 
 def controller_info(s: Screen) -> dict:
@@ -239,7 +264,7 @@ def controller_info(s: Screen) -> dict:
     fields = {}
     for key in ("VAG Number", "Part No", "Component", "Soft. Coding", "Coding", "Shop #", "Extra", "VCID",
                 "Protocol", "Comm Status", "ASAM Dataset", "ROD", "Serial"):
-        m = re.search(re.escape(key) + r"\s*:?\s*([^\n]+)", joined, re.I)
+        m = re.search(re.escape(key) + r"[ \t]*:?[ \t]*([^:\s][^\n]*)", joined, re.I)  # value on the same line only
         if m:
             fields[key] = m.group(1).strip()
     buttons = [c.label for c in s.controls if c.kind == "push" and c.visible]
@@ -252,7 +277,7 @@ def close_module(sess: Session) -> dict:
 
 def _read_faults_on_controller(sess: Session, address: str, freeze_frame: bool = True) -> tuple[str, Path, dict]:
     """From an already-open controller screen, open Fault Codes - 02 and read them."""
-    sess.press("Fault Codes - 02", screen="controller", fresh=True)
+    _press_function(sess, "Fault Codes - 02", address)
     fc = _wait_screen(sess, {"fault_codes"}, 30, "Fault Codes screen")
     if freeze_frame:
         ff = next((c for c in fc.controls if c.kind == "checkbox" and "freeze frame" in c.label.lower()), None)
@@ -278,6 +303,11 @@ def read_faults(sess: Session, address: str, freeze_frame: bool = True) -> dict:
 def _logs_dirs(sess: Session) -> list[Path]:
     d = sess.cfg.vcds_dir()
     return [p for p in ((d / "Logs"), (d / "Scans")) if d and p.exists()] if d else []
+
+
+def _read_ansi(p: Path) -> str:
+    """VCDS writes its logs and CSVs in the Windows ANSI code page (cp1252), e.g. '°C', 'ä'."""
+    return p.read_text(encoding="cp1252", errors="replace")
 
 
 def _new_files(dirs: list[Path], since: float, suffix: str) -> list[Path]:
@@ -363,8 +393,9 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900) ->
     deadline = time.time() + 30
     while time.time() < deadline and export is None:
         for p in reversed(_new_files(dirs, started, ".txt")):
-            t = p.read_text(errors="replace")
-            if END_RE.search(t):
+            t = last_scan(_read_ansi(p))  # the file may hold older scans of this car
+            begun = scan_started_at(t)
+            if END_RE.search(t) and begun is not None and begun >= started - 120:
                 export, text = p, t
                 break
         if export is not None:
@@ -376,15 +407,30 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900) ->
         text = control_text
     run_copy = sess.run_dir / f"autoscan-{int(started)}.txt"
     run_copy.write_text(text or "")
+    (sess.run_dir / f"autoscan-{int(started)}-screen.txt").write_text(control_text)
+    shown = [ln.strip() for ln in control_text.splitlines() if ln.strip()]
+    saved = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    # The export starts with a file header (date, version, VIN) that the result list does not show.
+    head = next((i for i in range(min(12, len(saved))) if shown and saved[i] == shown[0]), 0)
+    body = saved[head:]
+    diff_at = next((i for i, (a, b) in enumerate(zip(shown, body)) if a != b), None)
+    if diff_at is None and len(shown) != len(body):
+        diff_at = min(len(shown), len(body))
     parsed = parse_autoscan(text or "")
     shot = sess.capture(done.hwnd, name="autoscan")
     go_main(sess, fresh=True)
     if parsed["vin"]:
         sess.vehicle = {**sess.vehicle, "state": "connected", "vin": parsed["vin"], "chassis": parsed["chassis"]}
+    if not parsed["module_count"]:
+        # The scan ran but no module answered: say what VCDS said instead of reporting an empty car.
+        said = [ln for ln in body if not ln.startswith(("VIN:", "Scan:", "-"))]
+        raise BridgeError("no_vehicle", " ".join(said[:3]) or "no control module answered the Auto-Scan",
+                          raw_file=str(run_copy), end=parsed["end"], screenshot=shot["path"])
     reach = [m for m in parsed["status_list"] if m["status"] and "cannot be reached" in m["status"].lower()]
     return {"ok": True, "source": source, "export_file": str(export) if export else None, "raw_file": str(run_copy),
-            "control_text_lines": len(control_text.splitlines()), "export_lines": len((text or "").splitlines()),
-            "export_matches_screen": (text or "").strip()[-200:] == control_text.strip()[-200:] if export else None,
+            "export_matches_screen": diff_at is None if export else None,
+            "first_difference_line": diff_at, "screen_lines": len(shown), "export_scan_lines": len(saved),
+            "export_header_lines": head,
             "chassis_selected": chosen, "screenshot": shot["path"], "vin_redacted": redact_vin(parsed["vin"]),
             "chassis": parsed["chassis"], "complete": parsed["complete"], "end": parsed["end"],
             "module_count": parsed["module_count"], "fault_total": parsed["fault_total"],
@@ -404,33 +450,80 @@ def amv_open(sess: Session, address: str) -> Screen:
     if btn is None:
         raise BridgeError("unsupported", "this controller has no Adv. Meas. Values button",
                           functions=[c.label for c in ctl.controls if c.kind == "push"])
-    sess.act("click", btn.ref, settle=1.5, fresh=True)
-    return _wait_screen(sess, {"amv"}, 30, "Advanced Measuring Values")
+    _press_function(sess, btn.label, addr(address), settle=1.5)
+    # The channel selector opens on top of the AMV window, so wait for both to exist, not to be active.
+    return sess.wait_for(lambda s: s.find("amv") if s.find("amv_selector") else None, 30,
+                         what="Advanced Measuring Values and its channel selector")
+
+
+def _selector_list(sess: Session):
+    sel = sess.find("amv_selector")
+    lst = sel and next((c for c in sel.controls if c.kind == "listview" and c.visible), None)
+    if lst is None:
+        raise BridgeError("stale_view", "open the channels first: vcds_measure(action='channels', address=..)")
+    return lst
+
+
+def _read_channels(sess: Session) -> tuple[str, list[dict], dict]:
+    """Every row of the selector, in index order, with its checkbox state (ListView data, not pixels)."""
+    lst = _selector_list(sess)
+    rows, checked, off = [], [], 0
+    while True:
+        page = sess.read_control(lst.ref, off, 200)
+        rows.extend(page["rows"])
+        checked.extend(page.get("checked") or [0] * len(page["rows"]))
+        if page["next_offset"] is None:
+            break
+        off = page["next_offset"]
+    chans = [{"index": i, "name": " ".join(x for x in r[:-1] if x).strip(), "loc": r[-1], "checked": bool(k)}
+             for i, (r, k) in enumerate(zip(rows, checked))]
+    return lst.ref, chans, page
 
 
 def amv_channels(sess: Session, address: str, search: str | None = None) -> dict:
     a = addr(address)
-    scr = amv_open(sess, a)
-    lists = [c for c in scr.controls if c.kind in ("listview", "listbox") and c.visible]
-    if not lists:
-        raise BridgeError("incomplete_data", "no channel list found on the AMV screen",
-                          controls=[(c.kind, c.label) for c in scr.controls][:60])
-    lst = max(lists, key=lambda c: c.extra.get("items", 0))
-    rows, off = [], 0
-    while True:
-        page = sess.read_control(lst.ref, off, 200)
-        rows.extend(page["rows"])
-        if page["next_offset"] is None:
-            break
-        off = page["next_offset"]
-    names = [" | ".join(r) for r in rows]
-    counts = Counter(names)
-    dupes = sorted(n for n, cnt in counts.items() if cnt > 1)
-    hits = [n for n in names if not search or search.lower() in n.lower()]
-    return {"ok": True, "address": a, "list_ref": lst.ref, "source": page["source"],
-            "owner_data": page["owner_data"], "total": len(rows), "declared_total": page["total"],
-            "complete": len(rows) == page["total"], "duplicates": dupes, "channels": hits[:500],
-            "matches": len(hits), "order_check": "rows read in index order 0..n-1"}
+    amv_open(sess, a)
+    ref, chans, page = _read_channels(sess)
+    counts = Counter((c["name"], c["loc"]) for c in chans)
+    dupes = sorted(f"{n} {loc}" for (n, loc), cnt in counts.items() if cnt > 1)
+    hits = [c for c in chans if not search or search.lower() in f"{c['name']} {c['loc']}".lower()]
+    return {"ok": True, "address": a, "list_ref": ref, "source": page["source"],
+            "owner_data": page["owner_data"], "total": len(chans), "declared_total": page["total"],
+            "complete": len(chans) == page["total"], "duplicates": dupes, "channels": hits[:500],
+            "matches": len(hits), "selected": [c["loc"] for c in chans if c["checked"]],
+            "next_step": "Pick up to 12 by loc or name with vcds_measure(action='select', channels=[..])."}
+
+
+AMV_MAX_CHANNELS = 12  # Ross-Tech: up to 12 values can be shown at once
+
+
+def amv_select(sess: Session, channels: list[str]) -> dict:
+    """Make exactly these channels (by loc like '003-1' or by name) the checked ones; read back the state."""
+    if not channels or len(channels) > AMV_MAX_CHANNELS:
+        raise BridgeError("bad_request", f"give 1..{AMV_MAX_CHANNELS} channels")
+    sess.snapshot()
+    ref, chans, _ = _read_channels(sess)
+    want = set()
+    for key in channels:
+        k = key.strip().lower()
+        hit = next((c for c in chans if c["loc"].lower() == k), None) or \
+            next((c for c in chans if c["name"].lower() == k), None)
+        if hit is None:
+            raise BridgeError("not_found", f"no channel {key!r}", options=[f"{c['loc']} {c['name']}" for c in chans][:60])
+        want.add(hit["index"])
+    for c in chans:  # untick first, so the 12-value limit is never hit midway
+        if c["checked"] and c["index"] not in want:
+            sess.act("check", ref, index=c["index"], checked=False, settle=0.2)
+    for c in chans:
+        if not c["checked"] and c["index"] in want:
+            sess.act("check", ref, index=c["index"], checked=True, settle=0.2)
+    sess.snapshot()
+    _, after, _ = _read_channels(sess)
+    selected = [c["loc"] for c in after if c["checked"]]
+    if sorted(c["index"] for c in after if c["checked"]) != sorted(want):
+        raise BridgeError("incomplete_data", "VCDS did not keep the requested selection", selected=selected)
+    return {"ok": True, "selected": selected,
+            "next_step": "Read values with action='snapshot' or record them with action='log'."}
 
 
 def measure_log(sess: Session, seconds: float = 10.0) -> dict:
@@ -441,12 +534,17 @@ def measure_log(sess: Session, seconds: float = 10.0) -> dict:
     dirs = _logs_dirs(sess)
     started = time.time()
     sess.press("Log", screen="amv", settle=1.5, fresh=True)
-    _wait_screen(sess, {"log"}, 15, "Log dialog")
+    dlg = _wait_screen(sess, {"log"}, 15, "Log dialog")
+    # VCDS reuses the default file name and appends to it: remember where this run's data begins.
+    named = next((c.text.strip() for c in dlg.controls if c.kind == "edit" and c.text.strip()), "")
+    target = sess.cfg.vcds_dir() / named.replace("\\", "/") if named and sess.cfg.vcds_dir() else None
+    offset = target.stat().st_size if target and target.is_file() else 0
     sess.press("Start", screen="log", settle=0.5, fresh=True)
     pause(seconds)
     sess.press("Stop", screen="log", settle=1.0, fresh=True)
     sess.press("Done, Close", screen="log", settle=1.0, fresh=True)
-    files = _new_files(dirs, started, ".csv")
+    files = [target] if target and target.is_file() and target.stat().st_size > offset else \
+        _new_files(dirs, started, ".csv")
     if not files:
         raise BridgeError("incomplete_data", "no new CSV log appeared in VCDS\\Logs")
     f = files[-1]
@@ -454,11 +552,21 @@ def measure_log(sess: Session, seconds: float = 10.0) -> dict:
     pause(1.0)
     if f.stat().st_size != size1:
         raise BridgeError("incomplete_data", "log file still growing", file=str(f))
-    text = f.read_text(errors="replace")
+    if f != target:
+        offset = 0
+    whole = f.read_bytes()
+    text = whole[offset:].decode("cp1252", errors="replace")  # VCDS writes ANSI
     copy = sess.run_dir / f.name
     copy.write_text(text)
     parsed = parse_measure_csv(text)
-    return {"source": "log_csv", "export_file": str(f), "raw_file": str(copy), **parsed,
+    if not parsed.get("ok", True) and offset:
+        # Appended rows without their own header: use the file's header, keep only the new rows.
+        before = parse_measure_csv(whole[:offset].decode("cp1252", errors="replace"))
+        full = parse_measure_csv(whole.decode("cp1252", errors="replace"))
+        n0 = before.get("sample_count", 0)
+        parsed = {**full, "samples": full.get("samples", [])[n0:],
+                  "sample_count": full.get("sample_count", 0) - n0}
+    return {"source": "log_csv", "export_file": str(f), "raw_file": str(copy), "file_offset": offset, **parsed,
             "samples": parsed.get("samples", [])[:50], "samples_truncated": parsed.get("sample_count", 0) > 50}
 
 
@@ -630,7 +738,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
     open_module(sess, plan.module)
     if plan.kind == "coding":
         before["controller"] = getattr(sess, "current_module", {})
-        sess.press("Coding - 07", screen="controller", settle=1.5, fresh=True)
+        _press_function(sess, "Coding - 07", plan.module, settle=1.5)
         scr = _wait_screen(sess, {"coding", "long_coding"}, 20, "Coding screen")
         before["coding_screen_text"] = [c.text for c in scr.controls if c.kind == "edit"]
         _set_field(sess, scr.screen_id, str(p["new_coding"]))
@@ -642,7 +750,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         go_main(sess, fresh=True)
         return result
     if plan.kind == "adaptation":
-        sess.press("Adaptation - 10", screen="controller", settle=1.5, fresh=True)
+        _press_function(sess, "Adaptation - 10", plan.module, settle=1.5)
         _wait_screen(sess, {"adaptation"}, 20, "Adaptation screen")
         before["channel"] = _select_item(sess, "adaptation", str(p["channel"]))
         adapt = sess.find("adaptation")
@@ -655,7 +763,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         go_main(sess, fresh=True)
         return result
     if plan.kind == "basic_settings":
-        sess.press("Basic Settings - 04", screen="controller", settle=1.5, fresh=True)
+        _press_function(sess, "Basic Settings - 04", plan.module, settle=1.5)
         _wait_screen(sess, {"basic_settings"}, 20, "Basic Settings screen")
         before["selected"] = _select_item(sess, "basic_settings", str(p["procedure"]))
         sess.press(p.get("start_button", "Go!"), screen="basic_settings", approved=True, settle=2.0, fresh=True)
@@ -663,7 +771,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         go_main(sess, fresh=True)
         return result
     if plan.kind == "output_test":
-        sess.press("Output Tests - 03", screen="controller", settle=1.5, fresh=True)
+        _press_function(sess, "Output Tests - 03", plan.module, settle=1.5)
         _wait_screen(sess, {"output_tests"}, 20, "Output Tests screen")
         if p.get("test"):
             before["selected"] = _select_item(sess, "output_tests", str(p["test"]))

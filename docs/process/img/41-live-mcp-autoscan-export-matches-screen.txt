@@ -1,0 +1,16 @@
+$ /usr/bin/python3 docs/tools/show_autoscan_perf.py
+{
+ "ok": true,
+ "source": "export_file",
+ "complete": true,
+ "module_count": 27,
+ "fault_total": 33,
+ "export_matches_screen": true,
+ "first_difference_line": null,
+ "screen_lines": 684,
+ "export_scan_lines": 690,
+ "export_header_lines": 6,
+ "chassis": "4F (4F0)"
+}
+faults per module: {'01': 4, '03': 2, '07': 2, '15': 3, '19': 2, '37': 2, '42': 2, '46': 3, '4F': 1, '52': 1, '53': 1, '61': 5, '76': 5}
+unreachable: ['08', '36']

@@ -12,6 +12,7 @@ from mcp.server.mcpserver import Image
 
 from .daemon import DaemonClient
 from .errors import BridgeError
+from .parsers import redact_vins
 
 logging.basicConfig(stream=sys.stderr, level=logging.INFO)
 
@@ -53,10 +54,12 @@ def call(op: str, **args) -> dict[str, Any]:
         try:
             if _client is None:
                 _client = DaemonClient(os.environ.get("VCDS_BRIDGE_CLIENT", f"mcp-{os.getpid()}"))
-            return _client.call(op, **{k: v for k, v in args.items() if v is not None})
+            # Agent output leaves this PC: no VIN in it (the local CLI shows everything).
+            return redact_vins(_client.call(op, **{k: v for k, v in args.items() if v is not None}))
         except (EOFError, OSError):
             _client = None
-            return BridgeError("helper_failed", "lost connection to the bridge daemon; call again").to_dict()
+            return BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; the outcome is unknown, "
+                                              "check vcds_status before repeating").to_dict()
         except BridgeError as e:
             return e.to_dict()
 
@@ -85,16 +88,17 @@ def vcds_inspect(screen: str | None = None, include_static: bool = True) -> dict
 
 
 @mcp.tool()
-def vcds_act(action: Literal["click", "set_text", "select", "key", "mouse", "close", "command"],
+def vcds_act(action: Literal["click", "set_text", "select", "check", "key", "mouse", "close", "command"],
              ref: str | None = None, snapshot_id: int | None = None, text: str | None = None,
              index: int | None = None, vk: int | None = None, x: int | None = None, y: int | None = None,
-             double: bool = False, id: int | None = None,
+             double: bool = False, id: int | None = None, checked: bool | None = None,
              selector: dict[str, str] | None = None) -> dict[str, Any]:
-    """Press any button, type into a field, select a tab/list item, send a key or a window-scoped click.
+    """Press any button, type into a field, select a tab/list item, tick a list row (check + index +
+    checked), send a key or a window-scoped click.
     Target by ref from vcds_inspect (with its snapshot_id) or by selector {text, kind, screen, context}.
     Controls with risk 'write' or 'clear_codes' are refused here (approval_required)."""
     return call("act", action=action, ref=ref, snapshot_id=snapshot_id, text=text, index=index, vk=vk, x=x, y=y,
-                double=double or None, id=id, selector=selector)
+                double=double or None, id=id, checked=checked, selector=selector)
 
 
 @mcp.tool()
@@ -140,12 +144,13 @@ def vcds_module(action: Literal["open", "close", "faults"], address: str | None 
 
 
 @mcp.tool()
-def vcds_measure(action: Literal["channels", "snapshot", "log"], address: str | None = None,
-                 search: str | None = None, seconds: float = 10) -> dict[str, Any]:
-    """Advanced Measuring Values. channels: open the module's AMV and list every available channel
-    (searchable, with count/duplicate proof). snapshot: values shown now. log: record selected channels
-    for N seconds through VCDS's own CSV log and parse it."""
-    return call("measure", action=action, address=address, search=search, seconds=seconds)
+def vcds_measure(action: Literal["channels", "select", "snapshot", "log"], address: str | None = None,
+                 search: str | None = None, channels: list[str] | None = None,
+                 seconds: float = 10) -> dict[str, Any]:
+    """Advanced Measuring Values. channels: open the module's AMV and list every channel (loc, name,
+    checked; searchable, with count/duplicate proof). select: show these channels (1-12, by loc or name).
+    snapshot: values shown now. log: record the shown channels for N seconds via VCDS's CSV log."""
+    return call("measure", action=action, address=address, search=search, channels=channels, seconds=seconds)
 
 
 @mcp.tool()

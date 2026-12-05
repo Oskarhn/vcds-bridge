@@ -26,6 +26,8 @@ class W:
         self.hwnd = next(W._ids) * 2
         self.cls, self.text, self.kind = cls, text, kind
         self.enabled, self.visible, self.rect = enabled, visible, list(rect)
+        self.checks = None  # list-view rows with LVS_EX_CHECKBOXES
+        self.on_check = None
         self.checked, self.items, self.on_click = checked, items, on_click
         self.selected = 0 if items else -1
         self.id = ctrl_id or self.hwnd % 5000
@@ -42,6 +44,7 @@ class W:
             d["selected"] = self.selected
         if self.cls == "SysListView32":
             d["items"] = len(self.items or [])
+            d["checkboxes"] = self.checks is not None
             d["owner_data"] = False
             d["columns"] = len(self.items[0]) if self.items else 0
         return d
@@ -54,6 +57,7 @@ class Win:
         self.hwnd = 70000 + next(Win._ids) * 2
         self.title, self.controls, self.owner, self.cls = title, controls, owner, cls
         self.enabled = True
+        self.on_tick = None  # called on every helper call: lets a window change over time
 
 
 def B(text, on_click=None, kind="push", **kw):
@@ -101,6 +105,8 @@ class FakeVcds:
         self.faults = {a: m.get("faults", "No fault code found.") for a, m in scenario["modules"].items()}
         self.commits: list[dict] = []
         self.hung = False
+        self.busy = False  # UI thread not answering window messages (helper reports windows as busy)
+        self.after_push = None  # a second window that opens together with the next screen
         self.push(self.main())
 
     # ------------------------------------------------------------ screens
@@ -113,6 +119,21 @@ class FakeVcds:
         self.windows.insert(0, w)
         return w
 
+    def after_busy(self, calls: int, then, busy: bool = True):
+        """Live 26.9.0: some steps block VCDS's UI thread (e.g. Select waited 30 s for the bus)."""
+        if not calls:
+            return then()
+        left = [calls]
+        self.busy = busy
+        top = self.windows[0]
+
+        def tick():
+            left[0] -= 1
+            if left[0] <= 0:
+                self.busy, top.on_tick = False, None
+                then()
+        top.on_tick = tick
+
     def pop(self, w: Win):
         self.windows.remove(w)
         for x in self.windows:
@@ -122,6 +143,9 @@ class FakeVcds:
     def replace(self, old: Win, new: Win):
         self.windows.remove(old)
         self.windows.insert(0, new)
+        if self.after_push:
+            self.windows.insert(0, self.after_push)
+            self.after_push = None
 
     def message(self, text, owner, buttons=("OK",), on=None):
         m = Win("", [], owner=owner)
@@ -137,7 +161,8 @@ class FakeVcds:
     def main(self):
         w = Win("VCDS:  Main Screen", [])
         w.controls = [
-            B("&Select", lambda: self.replace(w, self.select_screen())),
+            B("&Select", lambda: self.after_busy(self.sc.get("select_busy_calls", 0),
+                                                 lambda: self.replace(w, self.select_screen()))),
             B("A&uto-Scan", lambda: self.replace(w, self.autoscan_screen())),
             B("SRI &Reset"), B("&OBD-II"), B("App&lications"),
             B("O&ptions", lambda: self.push(self.options_screen(w))),
@@ -180,7 +205,22 @@ class FakeVcds:
             if not self.sc["adapter"].get("found"):
                 self.message("Interface not found!", w.hwnd)
             elif self.sc["adapter"].get("vbat", 0) < 9 or not mod or mod.get("no_response"):
-                self.message(f"No Response from Controller {a}\nCheck that ignition is on.", w.hwnd)
+                # Live 26.9.0: the UI thread blocks while VCDS retries the module; the helper sees "busy".
+                self.after_busy(self.sc.get("connect_busy_calls", 0),
+                                lambda: self.message("No Response from Controller!", w.hwnd))
+            elif mod.get("fails_after_open"):
+                # Live 4F, address 08: the controller screen looks open, then "KLine Init Failed" and a message.
+                ctl = self.controller_screen(a, status="KLine Init Failed")
+                for c in ctl.controls:
+                    if c.text.startswith("Fault Codes"):
+                        c.enabled = False
+                self.replace(w, ctl)
+                self.after_busy(3, lambda: self.message("No Response from Controller!", ctl.hwnd), busy=False)
+            elif mod.get("drops_during_init"):
+                # Live 4F: the controller screen shows "CAN init..." with buttons enabled, then gives up.
+                ctl = self.controller_screen(a, status="CAN init...")
+                self.replace(w, ctl)
+                self.after_busy(4, lambda: self.message("No Response from Controller!", ctl.hwnd), busy=False)
             else:
                 self.module = a
                 self.replace(w, self.controller_screen(a))
@@ -188,7 +228,7 @@ class FakeVcds:
                       B("Go &Back", lambda: self.replace(w, self.main()))]
         return w
 
-    def controller_screen(self, a):
+    def controller_screen(self, a, status="CAN"):
         mod = self.sc["modules"][a]
         w = Win("VCDS:  Open Controller", [])
 
@@ -197,12 +237,27 @@ class FakeVcds:
         w.controls = [
             W("Static", f"VAG Number: 8K0 907 801 {a}"), W("Static", f"Component: {mod['name']}"),
             W("Static", f"Soft. Coding: {self.coding[a]}"), W("Static", "Shop #: WSC 00000"),
+            W("Static", "Comm Status"), W("Static", status),
             B("Fault Codes - 02", sub(self.fault_screen)), B("Meas. Blocks - 08"),
             B("Adv. Meas. Values", sub(self.amv_screen)), B("Basic Settings - 04", sub(self.bs_screen)),
             B("Coding - 07", sub(self.coding_screen)), B("Adaptation - 10", sub(self.adapt_screen)),
             B("Output Tests - 03", sub(self.ot_screen)), B("Security Access - 16"), B("Advanced ID - 1A"),
             B("Close Controller, Go Back - 06", lambda: self.replace(w, self.main())),
         ]
+        # Real VCDS shows the controller screen first and enables its functions once the ECU has answered.
+        # Counted in helper calls, not seconds: tests run with pauses scaled to zero.
+        left = [self.sc.get("controller_init_calls", 0)]
+        if left[0]:
+            for c in w.controls:
+                if c.cls == "Button" and not c.text.startswith("Close"):
+                    c.enabled = False
+
+            def tick():
+                left[0] -= 1
+                if left[0] <= 0:
+                    for c in w.controls:
+                        c.enabled = True
+            w.on_tick = tick
         return w
 
     def back(self, w, a):
@@ -225,20 +280,44 @@ class FakeVcds:
         return w
 
     def amv_screen(self, a):
+        """Real 26.9.0: the AMV window shows only the checked channels; a separate selector window
+        ("<- Click for Expand, Selection Save/Load") holds every channel in a checkbox list."""
         w = Win("VCDS:  Advanced Measuring Values", [])
-        rows = [[n, v, u] for n, v, u in self.sc["modules"][a].get("amv", [])]
-        lv = W("SysListView32", "", items=rows)
+        chans = self.sc["modules"][a].get("amv", [])
+        values = W("SysListView32", "", items=[])
+        sel_list = W("SysListView32", "", items=[[n, "", f"{i + 1:03d}-1"] for i, (n, _, _) in enumerate(chans)])
+        sel_list.checks = [False] * len(chans)
+
+        def on_check():
+            values.items = [list(chans[i]) for i, on in enumerate(sel_list.checks) if on]
+        sel_list.on_check = on_check
+        selector = Win("<- Click for Expand, Selection Save/Load",
+                       [W("Edit", ""), sel_list, W("SysHeader32", ""), B("Clear")])
 
         def log():
-            self.push(self.log_screen(w, a, rows))
-        w.controls = [W("Edit", ""), lv, B("Log", log), B("Save"), B("Graph"), B("Done, Go Back", self.back(w, a))]
+            self.push(self.log_screen(w, a, values.items))
+
+        def done():
+            if selector in self.windows:
+                self.windows.remove(selector)
+            self.back(w, a)()
+        w.controls = [B("Done, Go Back", done), values, B("Graph"), B("Log", log), B("Save"), B("Clear DTCs"),
+                      B("Bypass Windows Timers", kind="checkbox")]
+        self.after_push = selector  # opened on top of the AMV window, like VCDS does
         return w
 
     def log_screen(self, amv, a, rows):
-        w = Win("VCDS:  Log", [], owner=amv.hwnd)
-        state = {"start": None}
+        """Real 26.9.0: untitled dialog; one Start/Stop/Resume button; the default file name is reused,
+        and Ross-Tech says new data is then appended to that file."""
+        w = Win("", [], owner=amv.hwnd)
+        name = f"LOG-{a}-002-003.CSV"
+        toggle = B("Start")
 
-        def stop():
+        def press():
+            if toggle.text != "Stop":
+                toggle.text = "Stop"
+                return
+            toggle.text = "Resume"
             names = [r[0] for r in rows]
             lines = [f"{time.strftime('%A,%d,%B,%Y,%H:%M:%S')}:00000,VCDS Version: Release 26.9.0 (x64)",
                      f"Address {a}: {self.sc['modules'][a]['name']}",
@@ -248,9 +327,11 @@ class FakeVcds:
                 for r in rows:
                     cells += [f"{i * 0.2:.2f}", r[1]]
                 lines.append(",".join(cells))
-            (self.dir / "Logs" / f"LOG-{a}-{int(time.time())}.CSV").write_text("\n".join(lines) + "\n")
-        w.controls = [B("Start", lambda: state.update(start=time.time())), B("Stop", stop), B("Marker"),
-                      B("Done, Close", lambda: self.pop(w))]
+            with (self.dir / "Logs" / name).open("a", encoding="cp1252") as f:
+                f.write("\n".join(lines) + "\n")
+        toggle.on_click = press
+        w.controls = [B("Done, Close", lambda: self.pop(w)), toggle, B("Marker"), B("Browse"),
+                      W("Edit", f"Logs\\{name}"), W("Static", "File Name:"), W("Static", "0")]
         return w
 
     def coding_screen(self, a):
@@ -319,15 +400,29 @@ class FakeVcds:
             if self.sc["adapter"].get("vbat", 0) < 9:
                 self.message("No response from Gateway. Check ignition.", w.hwnd)
                 return
-            out.text = self.autoscan_text()
+            out.text = "\n".join(self.autoscan_text().splitlines()[6:])  # the list has no file header
         start_btn.on_click = start
 
         def save():
-            name = f"Scan-{self.sc['vin']}-{time.strftime('%Y%m%d-%H%M')}-{self.sc['mileage']}.txt"
-            (self.dir / "Logs" / name).write_text(out.text)
+            name = f"Log-{self.sc['vin']}-{self.sc['mileage']}.txt"  # real VCDS appends to VIN+km file
+            with (self.dir / "Logs" / name).open("a", encoding="cp1252") as f:  # VCDS writes ANSI
+                f.write("\n".join(self.autoscan_text().splitlines()[:6] + [out.text]) + "\n")
+            self.session_log(name)
         w.controls = [brand, combo, start_btn, B("Stop"), B("Gateway Installation List"), B("Clear all DTCs"), out,
                       B("Copy"), B("Save", save), B("Close", lambda: self.replace(w, self.main()))]
         return w
+
+    def session_log(self, name):
+        """Real 26.9.0: a modeless viewer of the saved file; closing it asks a titled Yes/No question."""
+        log = Win("Session Log", [])
+
+        def done():
+            m = self.message("Do you really want to permanently close the session log?", log.hwnd, ("Yes", "No"),
+                             on=lambda label: self.pop(log) if label == "Yes" else None)
+            m.title = "VCDS"
+        log.controls = [W("Static", f".\\Logs\\{name} 802 Lines"), B("Done, Close", done), B("View/Print"),
+                        B("Show Location")]
+        self.push(log)
 
     def autoscan_text(self) -> str:
         sc = self.sc
@@ -336,6 +431,10 @@ class FakeVcds:
              f"VIN: {sc['vin']}   License Plate: ", f"Mileage: {sc['mileage']}", "", "-" * 80, "",
              f"Chassis Type: {sc['chassis']}", "Scan: " + " ".join(sorted(sc["modules"])), "",
              f"VIN: {sc['vin']}   Mileage: {sc['mileage']}", ""]
+        if sc.get("gateway_silent"):  # live 4F 01:52: the gateway stopped answering diagnostics
+            L += ["Scan: Auto-detect", "Function not supported by the gateway.", f"VIN: {sc['vin']}   ",
+                  "End-----(Elapsed Time: 00:46, VBatt start/end: 13.8V/0.0V. VIgn 0.0V)------"]
+            return "\n".join(L)
         for a, m in sorted(sc["modules"].items()):
             if m.get("no_response"):
                 L.append(f"{a}-{m['name']} -- Status: Cannot be reached 1100")
@@ -347,7 +446,8 @@ class FakeVcds:
             if m.get("no_response"):
                 L += ["Cannot be reached", ""]
                 continue
-            L += [f"   Part No: 8K0 907 801 {a}", f"   Component: {m['name']}", f"   Coding: {self.coding[a]}", ""]
+            L += [f"   Part No: 8K0 907 801 {a}", f"   Component: {m['name']}", f"   Coding: {self.coding[a]}",
+                  "   Temperature: 9.0\u00b0C", ""]
             L += self.faults[a].splitlines() + [""]
         L.append("End----------------------(Elapsed Time: 01:12, VBatt start/end: 12.4V/12.3V)--------")
         return "\n".join(L)
@@ -367,6 +467,9 @@ class FakeVcds:
     def handle(self, op: str, a: dict) -> dict:
         if self.hung and op not in ("ping", "quit"):
             time.sleep(60)
+        for w in list(self.windows):
+            if w.on_tick:
+                w.on_tick()
         if op == "ping":
             return {"ok": True, "version": "sim"}
         if op == "processes":
@@ -380,8 +483,9 @@ class FakeVcds:
         if op == "snapshot":
             return {"ok": True, "windows": [{"hwnd": w.hwnd, "owner": w.owner, "title": w.title, "class": w.cls,
                                              "visible": True, "enabled": w.enabled, "foreground": i == 0,
-                                             "rect": [0, 0, 700, 450],
-                                             "controls": [c.raw(w.hwnd) for c in w.controls]}
+                                             "rect": [0, 0, 700, 450], "busy": self.busy,
+                                             "controls": [{**c.raw(w.hwnd), "text": ""} if self.busy
+                                                          else c.raw(w.hwnd) for c in w.controls]}
                                             for i, w in enumerate(self.windows)]}
         if op == "tree":
             w = self.win(a["hwnd"])
@@ -403,6 +507,8 @@ class FakeVcds:
         if c is None:
             return {"ok": False, "error": "stale_view", "message": "control gone"}
         if op == "click":
+            if not (c.enabled and c.visible):  # as the real helper (vcdshelper.c op_click)
+                return {"ok": False, "error": "not_actionable", "message": "control is hidden or disabled"}
             if c.kind in ("checkbox", "radio"):
                 c.checked = 0 if c.checked else 1
             if c.on_click:
@@ -418,8 +524,22 @@ class FakeVcds:
             items = c.items or []
             off, lim = int(a.get("offset", 0)), int(a.get("limit", 200))
             rows = [r if isinstance(r, list) else [r] for r in items[off:off + lim]]
-            return {"ok": True, "source": "sim", "total": len(items), "rows": rows, "owner_data": False,
-                    "columns": ["Name", "Value", "Unit"] if c.cls == "SysListView32" else None}
+            out = {"ok": True, "source": "sim", "total": len(items), "rows": rows, "owner_data": False,
+                   "columns": ["Name", "Value", "Unit"] if c.cls == "SysListView32" else None}
+            if c.checks is not None:
+                out["columns"] = ["Info1", "Info2", "Loc."]
+                out["checked"] = [int(x) for x in c.checks[off:off + lim]]
+            return out
+        if op == "check":
+            if c.checks is None:
+                return {"ok": False, "error": "unsupported", "message": "list has no checkboxes"}
+            i = int(a.get("index", -1))
+            if not 0 <= i < len(c.checks):
+                return {"ok": False, "error": "bad_request", "message": "index out of range"}
+            c.checks[i] = bool(a.get("checked"))
+            if c.on_check:
+                c.on_check()
+            return {"ok": True, "checked": int(c.checks[i])}
         if op in ("key", "mouse", "command"):
             return {"ok": True, "delivery": "posted"}
         return {"ok": False, "error": "unsupported", "message": op}

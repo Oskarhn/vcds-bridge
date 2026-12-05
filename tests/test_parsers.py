@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from vcds_bridge.parsers import parse_autoscan, parse_faults, parse_measure_csv, parse_port_test
@@ -100,3 +101,80 @@ def test_titled_yes_no_dialog_stays_unknown():
     kinds = ["static", "push", "push"]
     assert classify_window("VCDS", ["Yes", "No"], control_kinds=kinds) == ("unknown", "unknown")
     assert classify_window("VCDS", ["OK", "Cancel"], control_kinds=kinds) == ("message", "navigate")
+
+
+def test_session_log_window_and_its_close_prompt_are_classified_narrowly():
+    from vcds_bridge.screens import classify_window
+    # Real 26.9.0: Auto-Scan Save opens "Session Log"; Done, Close asks this titled Yes/No question.
+    kinds = ["static", "static", "push", "push"]
+    q = "Do you really want to permanently close the session log?"
+    assert classify_window("VCDS", ["Yes", "No"], control_kinds=kinds, message=q) == ("session_log_close", "navigate")
+    assert classify_window("VCDS", ["Yes", "No"], control_kinds=kinds, message="Start basic setting?")[1] == "unknown"
+    assert classify_window("VCDS", ["Yes", "Continue"], control_kinds=kinds, message=q)[1] == "unknown"
+    assert classify_window("VCDS", ["Yes", "No"], control_kinds=kinds + ["edit"], message=q)[1] == "unknown"
+    assert classify_window("Session Log", ["Done, Close", "View/Print", "Show Location"],
+                           control_kinds=["push"] * 3) == ("session_log", "read")
+
+
+def test_vins_are_redacted_everywhere_in_agent_output():
+    from vcds_bridge.parsers import redact_vins
+    vin = "WAUZZZ8K0AA000000"
+    out = redact_vins({"title": f"VCDS:  Auto-Scan - {vin}", "rows": [[f".\\Logs\\Log-{vin}-1km.txt"]], "n": 3,
+                       "coding": "0000172", "part": "8K0907801H", "hex": "0A1B2C3D4E5F60718"})
+    flat = json.dumps(out)
+    assert vin not in flat and "WAU********000***" in flat
+    assert out["coding"] == "0000172" and out["part"] == "8K0907801H" and out["n"] == 3
+
+
+def test_appended_session_log_keeps_only_the_last_scan():
+    # VCDS appends every Auto-Scan of the same VIN+km to one Log file; older scans must not leak in.
+    from vcds_bridge.parsers import last_scan
+    one = (FIX / "autoscan_mqb_synthetic.txt").read_text()
+    old = one.replace("10:12:41", "09:00:00").replace("03 Brakes", "03 OLDBRAKES")
+    both = old + "\n" + one
+    assert last_scan(both) == one.strip("\n")
+    assert last_scan(one) == one.strip("\n")
+    assert parse_autoscan(last_scan(both)) == parse_autoscan(one)
+
+
+def test_empty_controller_field_does_not_borrow_the_next_label():
+    # Live 4F while "CAN init...": labels are separate statics and the values are still empty.
+    from vcds_bridge.flows import controller_info
+    from vcds_bridge.screens import Control, Screen
+    texts = ["VAG Number:", "Component:", "Soft. Coding:", "Shop #:"]
+    ctl = [Control(hwnd=i, window=1, cls="Static", text=t, id=i, visible=True, enabled=True, rect=[0, 0, 1, 1],
+                   kind="static") for i, t in enumerate(texts)]
+    info = controller_info(Screen(1, "x", "controller", "navigate", 0, True, None, ctl))
+    assert info["controller_fields"] == {}
+
+
+def test_amv_selector_needs_its_exact_shape():
+    from vcds_bridge.screens import classify_window
+    t = "<- Click for Expand, Selection Save/Load"
+    kinds = ["edit", "listview", "sysheader32", "push"]
+    assert classify_window(t, ["Clear"], control_kinds=kinds) == ("amv_selector", "read")
+    assert classify_window(t, ["Clear", "Do It!"], control_kinds=kinds + ["push"])[1] == "unknown"
+
+
+def test_untitled_log_dialog_is_recognised_by_its_buttons():
+    # Real 26.9.0 AMV Log dialog has no title; Ross-Tech: every button only writes a local CSV.
+    from vcds_bridge.screens import classify_window
+    kinds = ["push", "push", "push", "push", "edit", "static", "static"]
+    assert classify_window("", ["Done, Close", "Start", "Marker", "Browse"], control_kinds=kinds) == ("log", "read")
+    assert classify_window("", ["Done, Close", "Stop", "Marker", "Browse"], control_kinds=kinds) == ("log", "read")
+    assert classify_window("", ["Done, Close", "Start", "Do It!"], control_kinds=kinds)[1] == "unknown"
+
+
+def test_real_advmb_log_names_units_and_first_sample():
+    # Real 26.9.0 AMV log (4F EPB, redacted): header row, then a STAMP row with the channel names,
+    # then a unit row, then data. The unit row is not a sample.
+    text = (FIX / "amv_log_4f_epb_advmb.csv").read_text(encoding="cp1252")
+    r = parse_measure_csv(text)
+    assert r["ok"]
+    assert r["channel_names"][:2] == ["Internal Battery - Voltage", "Operating Button"]
+    assert [c["unit"] for c in r["channels"][:3]] == ["V", "", "°C"]
+    assert r["channels"][0]["field"] == "Group 2 - Field 0"
+    first = r["samples"][0]["values"]
+    assert first["Internal Battery - Voltage"] == {"raw": "13.15", "value": 13.15, "t": 0.07}
+    assert first["Operating Button"]["raw"] == "Not Oper."
+    assert r["sample_count"] == sum(1 for ln in text.splitlines()[7:] if ln.strip())

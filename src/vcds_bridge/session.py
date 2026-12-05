@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from collections import deque
+import contextlib
 import os
 import shutil
+import signal
 import subprocess
 import time
 import uuid
@@ -27,6 +29,9 @@ from .screens import (
 
 IGNORED_CLASSES = {"ime", "wine ime"}
 RISK_ORDER = ["read", "navigate", "staging", "clear_codes", "write"]
+BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
+MODELESS = ("session_log", "amv_selector")
+CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 
 
 def _worst_risk(risks) -> str:
@@ -78,8 +83,46 @@ class Display:
                 self.proc.kill()
 
 
-def _find_existing_vcds_linux() -> str | None:
-    """If VCDS.EXE is already running under our uid on Linux, return its DISPLAY (or '' if unset).
+def _pid_alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1][0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def _terminate_pid(pid: int, timeout: float) -> None:
+    """SIGTERM a process that is not our child (adopted orphan), SIGKILL it if it lingers."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not _pid_alive(pid):
+            return
+        time.sleep(0.1)
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
+
+
+def _bridge_xvfb_pid(display: str) -> int | None:
+    """Pid of the Xvfb serving `display` if it is one the bridge starts (:90..:139, our uid)."""
+    try:
+        n = int(display.lstrip(":").split(".")[0])
+        if not 90 <= n < 140:
+            return None
+        pid = int(Path(f"/tmp/.X{n}-lock").read_text().strip())
+        proc = Path(f"/proc/{pid}")
+        argv0 = (proc / "cmdline").read_bytes().split(b"\0")[0]
+        if proc.stat().st_uid == os.getuid() and Path(argv0.decode(errors="replace")).name == "Xvfb":
+            return pid
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _find_existing_vcds_linux() -> tuple[int, str] | None:
+    """If VCDS.EXE is already running under our uid on Linux, return its pid and DISPLAY ('' if unset).
 
     Inspecting /proc avoids starting a Wine probe process on :0, which would otherwise bind
     Wine's explorer.exe desktop to :0 and make captures on a private Xvfb come out black.
@@ -98,10 +141,8 @@ def _find_existing_vcds_linux() -> str | None:
             if b"vcds.exe" not in cmdline:
                 continue
             env = (entry / "environ").read_bytes().split(b"\0")
-            for item in env:
-                if item.startswith(b"DISPLAY="):
-                    return item.split(b"=", 1)[1].decode("utf-8", "replace")
-            return ""
+            disp = next((i.split(b"=", 1)[1] for i in env if i.startswith(b"DISPLAY=")), b"")
+            return int(entry.name), disp.decode("utf-8", "replace")
         except OSError:
             continue
     return None
@@ -125,6 +166,8 @@ class Session:
         self.vehicle: dict = {"state": "unknown"}
         self.current_module: dict = {}
         self._supports_snapshot = True
+        self.helper_calls = 0
+        self.adopted: dict[str, int] = {}  # pids of an orphaned VCDS + Xvfb we took over
 
     # ------------------------------------------------------------- lifecycle
     def _helper_argv(self) -> list[str]:
@@ -163,21 +206,8 @@ class Session:
                 return {**info, "attached_existing": True,
                         "note": "VCDS was already open; attached to it instead"}
             self.helper = probe
-        else:
-            existing_disp = _find_existing_vcds_linux()
-            if existing_disp is not None:
-                disp_attach = existing_disp or os.environ.get("DISPLAY") or ":0"
-                self.display = Display(self.cfg, visible=True)
-                self.display.name = disp_attach
-                self._start_helper(disp_attach)
-                running = self.helper.call("processes", name="VCDS.EXE").get("processes", [])
-                if running:
-                    info = self._bind(running[-1]["pid"])
-                    return {**info, "attached_existing": True,
-                            "note": "VCDS was already open (likely from the desktop); attached to it instead"}
-                self.helper.close()
-                self.helper = None
-                self.display = None
+        elif info := self._attach_existing_linux():
+            return info
         self.display = Display(self.cfg, visible)
         disp = self.display.start()
         argv = [exe] if self.cfg.native_windows else [self.cfg.wine, exe]
@@ -187,6 +217,30 @@ class Session:
         self.started_by_us = True
         self._start_helper(disp)
         return self._bind_first(timeout, newest=True)
+
+    def _attach_existing_linux(self) -> dict | None:
+        found = _find_existing_vcds_linux()
+        if found is None:
+            return None
+        vcds_pid, disp = found
+        disp = disp or os.environ.get("DISPLAY") or ":0"
+        self.display = Display(self.cfg, visible=True)
+        self.display.name = disp
+        self._start_helper(disp)
+        running = self.helper.call("processes", name="VCDS.EXE").get("processes", [])
+        if not running:
+            self.helper.close()
+            self.helper, self.display = None, None
+            return None
+        info = self._bind(running[-1]["pid"])
+        # Left on our own Xvfb by a daemon that died: adopt it, so stop() cleans it up.
+        xvfb_pid = _bridge_xvfb_pid(disp)
+        if xvfb_pid:
+            self.adopted = {"vcds": vcds_pid, "xvfb": xvfb_pid}
+            note = "adopted a VCDS left on the bridge's private display; stop will close it"
+        else:
+            note = "VCDS was already open (likely from the desktop); attached to it instead"
+        return {**info, "attached_existing": True, "adopted": bool(xvfb_pid), "note": note}
 
     def attach(self, pid: int | None = None, display: str | None = None, timeout: float = 10) -> dict:
         self._start_helper(display or os.environ.get("DISPLAY"))
@@ -240,6 +294,17 @@ class Session:
                 self.vcds_proc.kill()
         if self.display:
             self.display.stop()
+        for pid in self.adopted.values():  # VCDS first, then its Xvfb
+            _terminate_pid(pid, 10)
+        self.adopted = {}
+
+    def vcds_running(self) -> bool:
+        """Whether the bound VCDS.EXE still exists (the helper can outlive it)."""
+        try:
+            procs = self.call("processes", name="VCDS.EXE").get("processes", [])
+        except BridgeError:
+            return False
+        return any(p["pid"] == self.pid for p in procs)
 
     def log(self, event: str, **data) -> None:
         self.events.append({"t": round(time.time(), 3), "event": event, **data})
@@ -257,6 +322,7 @@ class Session:
     def call(self, op: str, timeout: float = 10, **args) -> dict:
         self.ensure_helper()
         assert self.helper
+        self.helper_calls += 1
         r = self.helper.call(op, timeout=timeout, **args)
         if not r.get("ok"):
             raise BridgeError(r.get("error", "helper_failed"), r.get("message", ""))
@@ -291,10 +357,11 @@ class Session:
             assign_context(controls)
             visible_kinds = [c.kind for c in controls if c.visible and c.kind]
             push_texts = [c.text for c in controls if c.visible and c.kind == "push"]
-            sid, risk = classify_window(w["title"], push_texts, control_kinds=visible_kinds)
-            msg = ""
-            if sid in ("message", "port_test_result"):
-                msg = "\n".join(c.text for c in controls if c.kind == "static" and c.text.strip())
+            statics = "\n".join(c.text for c in controls if c.kind == "static" and c.text.strip())
+            sid, risk = classify_window(w["title"], push_texts, control_kinds=visible_kinds, message=statics)
+            if w.get("busy"):  # UI thread did not answer: control texts are missing, so nothing is known
+                sid, risk = "busy", "unknown"
+            msg = statics if sid in ("message", "port_test_result", "session_log_close") else ""
             modal_over = w["owner"] if (w["owner"] and w["owner"] in disabled) else None
             screens.append(Screen(hwnd=w["hwnd"], title=w["title"], screen_id=sid, risk=risk, owner=w["owner"],
                                   enabled=w["enabled"], modal_over=modal_over, controls=controls, message_text=msg))
@@ -303,9 +370,12 @@ class Session:
         return self
 
     def active(self) -> Screen | None:
-        """Topmost enabled VCDS screen (Z-order from EnumWindows: first is topmost)."""
+        """Topmost enabled VCDS screen (Z-order from EnumWindows: first is topmost).
+
+        Modeless helper windows (Session Log viewer, AMV channel selector) block nothing and stay on top,
+        so they only count when nothing else is open."""
         for s in self.screens:
-            if s.enabled:
+            if s.enabled and s.screen_id not in MODELESS:
                 return s
         return self.screens[0] if self.screens else None
 
@@ -360,7 +430,9 @@ class Session:
         s, c = self.control(ref)
         if old_sig is not None and c.signature() != old_sig:
             raise BridgeError("stale_view", f"{ref} now refers to a different control")
-        if not s.enabled and c.kind != "window":
+        if s.screen_id == "busy":
+            raise BridgeError("vcds_busy", f"'{s.title}' does not answer window messages")
+        if not s.enabled:
             blocker = next((m for m in self.screens if m.modal_over == s.hwnd), None)
             raise BridgeError("modal_blocked", f"'{s.title}' is blocked by a dialog",
                               dialog=blocker.summary() if blocker else None)
@@ -368,21 +440,28 @@ class Session:
 
     def guard(self, s: Screen, c: Control, action: str, approved: bool = False, command_id: int | None = None) -> str:
         risk = control_risk(s, c)
+        buttons = [b for b in s.controls if b.kind == "push"]
         if action == "key":
-            # Enter/Space reach the dialog's default button, so a key counts as its riskiest button.
+            # Enter/Space reach the dialog's default button (even a hidden one): count its riskiest button.
             risk = "write" if s.risk in ("write", "unknown") else _worst_risk(
-                [risk, *(control_risk(s, b) for b in s.controls if b.kind == "push" and b.visible)])
+                [risk, *(control_risk(s, b) for b in buttons)])
         elif action == "mouse" and (s.risk in ("write", "unknown") or c.kind == "window"):
             risk = "write"
         elif action == "command":
-            # WM_COMMAND carries a 16-bit control id; judge every control with that id, unknown fails closed.
+            # Posted with lParam=0, WM_COMMAND is a menu/accelerator command; only a clickable control
+            # with the same id tells us what it does (statics share IDC_STATIC). No match fails closed.
             if command_id is None or not 0 <= command_id <= 0xFFFF:
                 raise BridgeError("bad_request", "command id must be 0..65535")
-            risk = _worst_risk(control_risk(s, b) for b in s.controls if (b.id & 0xFFFF) == command_id)
+            risk = _worst_risk(control_risk(s, b) for b in s.controls
+                               if b.kind in CLICKABLE and (b.id & 0xFFFF) == command_id)
         elif action == "close":
-            # WM_CLOSE acts as Cancel on dialogs; on an unclassified window without Cancel we can't tell.
-            has_cancel = any(b.kind == "push" and b.label.lower() == "cancel" for b in s.controls)
-            risk = "navigate" if s.risk != "unknown" or has_cancel else "write"
+            # WM_CLOSE is Cancel when there is one; a box with a single button (MB_OK) returns that button.
+            if any(b.label.lower() == "cancel" for b in buttons):
+                risk = "navigate"
+            elif len(buttons) == 1:
+                risk = control_risk(s, buttons[0])
+            else:
+                risk = "write" if s.risk == "unknown" else "navigate"
         if risk in ("write", "clear_codes") and not approved:
             msg = ("Clearing fault codes goes through vcds_clear_codes" if risk == "clear_codes"
                    else f"'{c.label or c.cls}' on '{s.title}' can change the car")
@@ -394,25 +473,12 @@ class Session:
         s, c = self.revalidate(ref, snapshot_id, fresh=fresh)
         cmd_id = int(args["id"]) if action == "command" and args.get("id") is not None else None
         risk = self.guard(s, c, action, approved, command_id=cmd_id)
-        if action == "click":
-            if c.kind not in ("push", "checkbox", "checkbox3", "radio"):
-                raise BridgeError("unsupported", f"click is for buttons; {c.ref} is {c.kind}")
-            r = self.call("click", hwnd=c.hwnd)
-        elif action == "set_text":
-            r = self.call("set_text", hwnd=c.hwnd, text=str(args.get("text", "")))
-        elif action == "select":
-            r = self.call("select", hwnd=c.hwnd, index=int(args.get("index", 0)))
-        elif action == "key":
-            r = self.call("key", hwnd=c.hwnd, vk=int(args.get("vk", 13)))
-        elif action == "mouse":
-            r = self.call("mouse", hwnd=c.hwnd, x=int(args.get("x", 0)), y=int(args.get("y", 0)),
-                          double=int(bool(args.get("double"))))
-        elif action == "close":
-            r = self.call("close", hwnd=s.hwnd)
-        elif action == "command":
-            r = self.call("command", hwnd=s.hwnd, id=cmd_id)
-        else:
-            raise BridgeError("bad_request", f"unknown action {action}")
+        try:
+            r = self._send(action, s, c, cmd_id, args)
+        except BridgeError as e:  # failed acts belong in the trail too
+            self.log("act_failed", action=action, ref=ref, text=c.label, screen=s.screen_id, code=e.code,
+                     control_enabled=c.enabled, window_enabled=s.enabled)
+            raise
         self.log("act", action=action, ref=ref, text=c.label, screen=s.screen_id, risk=risk)
         before = s.screen_id
         self._settle(float(args.get("settle", 0.4)))
@@ -420,6 +486,36 @@ class Session:
         return {"ok": True, "action": action, "target": {"ref": c.ref, "text": c.label, "screen": before},
                 "risk": risk, "delivery": r.get("delivery", "sent"), **({"readback": r["readback"]} if "readback" in r else {}),
                 "now_active": act.summary() if act else None, "snapshot_id": self.generation}
+
+    def _send(self, action: str, s: Screen, c: Control, cmd_id: int | None, args: dict) -> dict:
+        if action == "click":
+            if c.kind not in CLICKABLE:
+                raise BridgeError("unsupported", f"click is for buttons; {c.ref} is {c.kind}")
+            return self.call("click", hwnd=c.hwnd)
+        if action == "set_text":
+            if c.kind not in ("edit", "combobox"):  # renaming buttons or windows would fool the classifier
+                raise BridgeError("unsupported", f"set_text is for text fields; {c.ref} is {c.kind}")
+            return self.call("set_text", hwnd=c.hwnd, text=str(args.get("text", "")))
+        if action == "check":  # tick/untick one row of a checkbox list view (AMV channel selector)
+            if c.kind != "listview":
+                raise BridgeError("unsupported", f"check is for list views; {c.ref} is {c.kind}")
+            want = int(bool(args.get("checked", True)))
+            r = self.call("check", hwnd=c.hwnd, index=int(args.get("index", -1)), checked=want)
+            if r.get("checked") != want:
+                raise BridgeError("unknown_outcome", "the row's checkbox did not take the new state", readback=r)
+            return r
+        if action == "select":
+            return self.call("select", hwnd=c.hwnd, index=int(args.get("index", 0)))
+        if action == "key":
+            return self.call("key", hwnd=c.hwnd, vk=int(args.get("vk", 13)))
+        if action == "mouse":
+            return self.call("mouse", hwnd=c.hwnd, x=int(args.get("x", 0)), y=int(args.get("y", 0)),
+                          double=int(bool(args.get("double"))))
+        if action == "close":
+            return self.call("close", hwnd=s.hwnd)
+        if action == "command":
+            return self.call("command", hwnd=s.hwnd, id=cmd_id)
+        raise BridgeError("bad_request", f"unknown action {action}")
 
     def _window_signature(self) -> tuple:
         return tuple((x.hwnd, x.title, x.enabled) for x in self.screens)
@@ -448,14 +544,21 @@ class Session:
         if check_current and self.screens:
             if hit := pred(self):
                 return hit
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        # Time VCDS spends blocked on the car (screen "busy") is not ours to count, up to BUSY_GRACE.
+        start = last = time.time()
+        deadline, cap = start + timeout, start + timeout + BUSY_GRACE
+        while (now := time.time()) < deadline:
             self.snapshot()
             if hit := pred(self):
                 return hit
+            act = self.active()
+            if act and act.screen_id == "busy":
+                deadline = min(deadline + (now - last), cap)
+            last = now
             pause(interval)
         act = self.active()
-        raise BridgeError("timeout", f"waited {timeout}s for {what}", active=act.summary() if act else None)
+        raise BridgeError("timeout", f"waited {round(time.time() - start)}s for {what}",
+                          active=act.summary() if act else None)
 
     # -------------------------------------------------------------- capture
     def capture(self, hwnd: int | None = None, name: str | None = None) -> dict:
@@ -497,6 +600,7 @@ class Session:
             total = r.get("total", 0)
             return {"ref": ref, "source": r.get("source"), "owner_data": r.get("owner_data", False),
                     "columns": r.get("columns"), "total": total, "offset": offset, "rows": rows,
+                    **({"checked": r["checked"]} if "checked" in r else {}),
                     "returned": len(rows), "complete": offset + len(rows) >= total,
                     "next_offset": offset + len(rows) if offset + len(rows) < total else None}
         text = described_text if described_text is not None else self.call("describe", hwnd=hwnd)["control"]["text"]

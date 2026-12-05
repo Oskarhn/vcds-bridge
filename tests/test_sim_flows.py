@@ -1,5 +1,6 @@
 """Bridge logic against the simulated VCDS. These prove the bridge, not a car."""
 import time
+from pathlib import Path
 import copy
 
 from vcds_bridge.sim import DEFAULT_SCENARIO
@@ -87,13 +88,37 @@ def test_no_vehicle_on_autoscan_without_power(make_bridge):
     assert b.handle("autoscan", {})["error"] == "no_vehicle"
 
 
-def test_measure_channels_and_log(make_bridge):
+def test_measure_channels_select_snapshot_and_log(make_bridge):
+    # Real 26.9.0: channels live in a separate selector window with a checkbox list (Info1, Info2, Loc.).
     b = make_bridge()
     ch = b.handle("measure", {"action": "channels", "address": "53"})
-    assert ch["complete"] and ch["total"] == 4 and ch["duplicates"] == []
+    assert ch["ok"], ch
+    assert ch["complete"] and ch["total"] == 4 and ch["duplicates"] == [] and ch["selected"] == []
+    assert ch["channels"][2] == {"index": 2, "name": "Brake pad thickness left", "loc": "003-1", "checked": False}
+    sel = b.handle("measure", {"action": "select", "channels": ["003-1", "Parking brake switch"]})
+    assert sel["ok"] and sel["selected"] == ["003-1", "004-1"], sel
+    snap = b.handle("measure", {"action": "snapshot"})
+    assert [r[0] for r in snap["tables"][0]["rows"]] == ["Brake pad thickness left", "Parking brake switch"]
     log = b.handle("measure", {"action": "log", "seconds": 0.1})
     assert log["ok"] and log["sample_count"] == 5
-    assert "Brake pad thickness left" in log["channel_names"]
+    assert log["channel_names"] == ["Brake pad thickness left", "Parking brake switch"]
+
+
+def test_measure_select_refuses_more_than_twelve_and_unknown_channels(make_bridge):
+    b = make_bridge()
+    b.handle("measure", {"action": "channels", "address": "53"})
+    assert b.handle("measure", {"action": "select", "channels": ["001-1"] * 13})["error"] == "bad_request"
+    assert b.handle("measure", {"action": "select", "channels": ["999-9"]})["error"] == "not_found"
+
+
+def test_amv_selector_window_is_read_and_its_clear_only_clears_the_filter(make_bridge):
+    b = make_bridge()
+    b.handle("measure", {"action": "channels", "address": "53"})
+    v = b.handle("inspect", {})
+    sel = next(s for s in v["screens"] if s["screen"] == "amv_selector")
+    assert sel["risk"] == "read"
+    risks = {c["text"]: c["risk"] for s in v["screens"] for c in s["controls"] if c["kind"] == "push"}
+    assert risks["Clear"] == "navigate" and risks["Clear DTCs"] == "clear_codes"
 
 
 def test_write_buttons_are_blocked_without_approval(make_bridge):
@@ -214,3 +239,146 @@ def test_settle_returns_early_once_the_screen_has_changed(make_bridge, monkeypat
     r = b.session.press("Options", screen="main", settle=5)
     assert r["now_active"]["screen"] == "options"
     assert time.time() - t < 2  # 5 s is a ceiling, not a fixed wait
+
+
+def test_start_replaces_a_session_whose_vcds_died(make_bridge):
+    b = make_bridge()
+    b.vcds.windows.clear()  # VCDS.EXE gone, helper still alive
+    assert b.handle("status", {})["vcds_running"] is False
+    r = b.handle("start", {})
+    assert r["ok"] and not r.get("already_running")
+    assert b.handle("inspect", {})["active_screen"]["screen"] == "main"
+
+
+def test_session_log_viewer_after_autoscan_save_does_not_block_navigation(make_bridge):
+    b = make_bridge()
+    assert b.handle("autoscan", {})["ok"]
+    v = b.handle("inspect", {})
+    assert v["active_screen"]["screen"] == "main"
+    assert any(s["screen"] == "session_log" for s in v["screens"])
+    # someone pressed Done, Close: the bridge answers the prompt with No and keeps the log
+    assert b.handle("act", {"action": "click", "selector": {"text": "Done, Close", "screen": "session_log"}})["ok"]
+    assert b.handle("inspect", {})["active_screen"]["screen"] == "session_log_close"
+    assert b.handle("back", {})["ok"]
+    v = b.handle("inspect", {})
+    assert v["active_screen"]["screen"] == "main" and any(s["screen"] == "session_log" for s in v["screens"])
+    assert b.vcds.commits == []
+
+
+def test_second_autoscan_reports_only_its_own_scan(make_bridge):
+    b = make_bridge()
+    first = b.handle("autoscan", {})
+    b.vcds.faults["53"] = "No fault code found."
+    second = b.handle("autoscan", {})
+    assert second["ok"] and second["export_matches_screen"] is True
+    assert first["modules"]["53"]["fault_count"] == 1 and second["modules"]["53"]["fault_count"] == 0
+    assert second["fault_total"] == 0 and second["screen_lines"] == second["export_scan_lines"] - 5
+    # ANSI export decoded as cp1252, not mangled to U+FFFD
+    assert "\ufffd" not in Path(second["raw_file"]).read_text() and "\u00b0C" in Path(second["raw_file"]).read_text()
+
+
+def test_faults_wait_until_the_controller_has_enabled_its_functions(make_bridge):
+    # Live 4F: the controller screen appears, then its buttons stay disabled for seconds while VCDS connects.
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["controller_init_calls"] = 6
+    b = make_bridge(scenario=sc)
+    r = b.handle("module", {"action": "faults", "address": "53"})
+    assert r["ok"], r
+    assert len(r["faults"]) == 1
+
+
+def test_unreachable_module_while_vcds_is_busy_reports_no_communication(make_bridge):
+    # Live 4F, address 08: VCDS blocks its UI thread for ~10 s retrying, then says "No Response".
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["connect_busy_calls"] = 6
+    sc["modules"]["08"] = {"name": "Auto HVAC", "no_response": True}
+    b = make_bridge(scenario=sc)
+    r = b.handle("module", {"action": "faults", "address": "08"})
+    assert r["error"] == "no_communication", r
+    assert b.handle("inspect", {})["active_screen"]["screen"] == "select_module"  # message answered
+
+
+def test_actions_on_a_busy_vcds_are_refused_not_guessed(make_bridge):
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["connect_busy_calls"] = 50
+    sc["modules"]["08"] = {"name": "Auto HVAC", "no_response": True}
+    b = make_bridge(scenario=sc)
+    assert b.handle("act", {"action": "click", "selector": {"text": "Select"}})["ok"]
+    sel = b.handle("inspect", {})["active_screen"]
+    assert b.handle("act", {"action": "set_text", "text": "08",
+                            "selector": {"kind": "edit", "screen": sel["screen"]}})["ok"]
+    assert b.handle("act", {"action": "click", "selector": {"text": "Go!"}})["ok"]
+    v = b.handle("inspect", {})
+    assert v["active_screen"]["screen"] == "busy" and v["active_screen"]["risk"] == "unknown"
+    ref = next(c["ref"] for s in v["screens"] for c in s["controls"] if c["kind"] == "push")
+    r = b.handle("act", {"action": "click", "ref": ref, "snapshot_id": v["snapshot_id"]})
+    assert r["error"] == "vcds_busy", r
+
+
+def test_time_vcds_spends_busy_does_not_count_against_a_flow_wait(make_bridge, monkeypatch):
+    # Live 4F: Select blocked VCDS for 30.2 s, longer than the 20 s wait for the Select screen.
+    import types
+    from vcds_bridge import session as sess_mod
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["select_busy_calls"] = 80  # about 40 s on the fake clock below
+    b = make_bridge(scenario=sc)
+    clock = [time.time()]
+
+    def tick():  # every clock read is half a second later, as live polling is
+        clock[0] += 0.5
+        return clock[0]
+    monkeypatch.setattr(sess_mod, "time", types.SimpleNamespace(time=tick))
+    r = b.handle("module", {"action": "open", "address": "53"})
+    assert r["ok"], r
+
+
+def test_controller_still_initialising_is_not_reported_as_open(make_bridge):
+    # Live 4F, address 01: "CAN init..." with buttons enabled, then "No Response from Controller!".
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["modules"]["01"]["drops_during_init"] = True
+    b = make_bridge(scenario=sc)
+    r = b.handle("module", {"action": "open", "address": "01"})
+    assert r.get("error") == "no_communication", r
+
+
+def test_autoscan_where_no_module_answers_is_an_error_not_an_empty_success(make_bridge):
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["gateway_silent"] = True
+    b = make_bridge(scenario=sc)
+    r = b.handle("autoscan", {})
+    assert r["error"] == "no_vehicle", r
+    assert "Function not supported by the gateway." in r["message"] and r["raw_file"]
+
+
+def test_fault_read_waits_for_its_own_button_and_reports_a_late_no_response(make_bridge):
+    # Live 4F, address 08: "Fault Codes - 02" was clicked while disabled, then VCDS said "No Response".
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["modules"]["08"] = {"name": "Auto HVAC", "fails_after_open": True}
+    b = make_bridge(scenario=sc)
+    r = b.handle("module", {"action": "faults", "address": "08"})
+    assert r.get("error") == "no_communication", r
+
+
+def test_back_from_amv_passes_the_modeless_selector_and_a_no_response_message(make_bridge):
+    # Live 4F: 53 dropped while AMV was open; "No Response" sat over AMV under the always-on-top selector.
+    b = make_bridge()
+    assert b.handle("measure", {"action": "channels", "address": "53"})["ok"]
+    amv = next(w for w in b.vcds.windows if "Advanced Measuring" in w.title)
+    b.vcds.message("No Response from Controller!", amv.hwnd)
+    b.vcds.windows.insert(0, b.vcds.windows.pop(next(i for i, w in enumerate(b.vcds.windows)
+                                                       if w.title.startswith("<- Click"))))
+    r = b.handle("back", {})
+    assert r["ok"], r
+    assert b.handle("inspect", {})["active_screen"]["screen"] == "main"
+
+
+def test_second_measure_log_reports_only_its_own_samples(make_bridge):
+    # Ross-Tech: a reused log file name gets the new data appended; the bridge must not mix runs.
+    b = make_bridge()
+    b.handle("measure", {"action": "channels", "address": "53"})
+    b.handle("measure", {"action": "select", "channels": ["001-1", "003-1"]})
+    first = b.handle("measure", {"action": "log", "seconds": 0.1})
+    second = b.handle("measure", {"action": "log", "seconds": 0.1})
+    assert first["ok"] and second["ok"], second
+    assert first["export_file"] == second["export_file"]
+    assert second["sample_count"] == 5

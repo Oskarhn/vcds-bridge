@@ -183,3 +183,13 @@ The rules now:
 
 The trade-off is stated in the README: in the default mode the bridge takes the agent's word that the user said yes. Full access cannot be taken that way, because the dialog is on the user's screen and outside the agent's reach.
 
+## 11. Mapping VCDS from the outside
+
+The goal is a bridge that knows every button in VCDS. The first idea was to read the program's own resources. VCDS's license forbids decompiling and reverse engineering it, so that idea was dropped, and the copy made for it was deleted unread. The bridge learns VCDS the way a user does: by opening screens and looking at them.
+
+`toolbox/map_vcds.py` does that without a car. On the first run it found 10 screens and missed most of them. The *Select* screen has seven tabs (Common, Drivetrain, Chassis and so on), and every tab showed the same buttons. The helper switched tabs with `TCM_SETCURFOCUS`. The tab control's selection moved, from 0 to 2, but VCDS never noticed and kept the Common page's buttons. A click on the tab strip switched the page at once. Helper 0.6.1 therefore looks up the tab's own rectangle with `TCM_GETITEMRECT` and clicks its middle, synchronously. After that the map holds 19 views, 475 controls and 130 module buttons across the seven tabs.
+
+The About screen shows the VCDS serial number and who it is registered to. Both are now masked in everything sent to an agent, like the VIN, and the map is kept on the PC.
+
+What needs a car: every module's own screen (Coding, Adaptation, Basic Settings and the rest), Controller Channel Map and History Data. Those last two are classed `unknown` for now, which the guard treats as a write.
+

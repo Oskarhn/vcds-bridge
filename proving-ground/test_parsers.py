@@ -322,3 +322,14 @@ def test_adaptation_read_and_channel_stepping_are_navigation_value_stepping_is_n
                     10: "write"}
     s.controls = [c for c in cs if c.label != "Channel"]  # no Channel box found: stepping stays gated
     assert control_risk(s, cs[2]) == "write"
+
+
+def test_license_serial_and_owner_never_reach_the_agent():
+    # The About screen shows the VCDS serial number and who it is registered to: as private as the VIN.
+    from vcds_bridge.parsers import redact_vins
+    out = redact_vins({"controls": [{"label": "ab12c34-000123-f00baa-0d0e0f-xyzxyz-9876"},
+                                    {"label": "Registered to: Kari Nordmann Oslo, NO DTC Clears: 3"},
+                                    {"label": "Release 26.9.0 x64"}]})
+    labels = [c["label"] for c in out["controls"]]
+    assert "000123" not in labels[0] and "Nordmann" not in labels[1]
+    assert labels[1].startswith("Registered to:") and labels[2] == "Release 26.9.0 x64"

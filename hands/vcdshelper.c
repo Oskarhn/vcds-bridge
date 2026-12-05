@@ -22,7 +22,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define HELPER_VERSION "0.6.0"
+#define HELPER_VERSION "0.6.1"
 #define MSG_TIMEOUT_MS 1500
 
 static DWORD g_pid = 0;
@@ -592,8 +592,20 @@ static void op_select(const char *line) {
     int id = GetDlgCtrlID(h);
     LRESULT r = -1;
     if (!_wcsicmp(cls, L"SysTabControl32")) {
-        /* TCM_SETCURFOCUS sends TCN_SELCHANGING/TCN_SELCHANGE like a user click. */
-        if (!send_to(h, TCM_SETCURFOCUS, idx, 0, &r)) { reply_error("unknown_outcome", "timeout"); return; }
+        /* VCDS swaps the page only on a click: TCM_SETCURFOCUS moves the selection, but VCDS never sees
+           the change under Wine. So click the middle of the tab itself, synchronously. */
+        RECT rc = {0};
+        rmem m = {0};
+        LRESULT found = 0;
+        if (!rmem_open(&m, sizeof rc)) { reply_error("memory", "VirtualAllocEx failed"); return; }
+        send_to(h, TCM_GETITEMRECT, idx, (LPARAM)m.remote, &found);
+        rmem_read(&m, 0, &rc, sizeof rc);
+        rmem_close(&m);
+        if (!found) { reply_error("bad_request", "no tab at that index"); return; }
+        LPARAM pos = MAKELPARAM((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
+        if (!send_to(h, WM_LBUTTONDOWN, MK_LBUTTON, pos, &r) || !send_to(h, WM_LBUTTONUP, 0, pos, &r)) {
+            reply_error("unknown_outcome", "timeout"); return;
+        }
         send_to(h, TCM_GETCURSEL, 0, 0, &r);
     } else if (!_wcsicmp(cls, L"ListBox")) {
         if (!send_to(h, LB_SETCURSEL, idx, 0, &r)) { reply_error("unknown_outcome", "timeout"); return; }

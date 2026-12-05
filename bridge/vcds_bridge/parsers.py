@@ -286,10 +286,14 @@ def redact_vin(vin: str | None) -> str | None:
     return f"{vin[:3]}********{vin[-6:-3]}***" if vin and len(vin) == 17 else None
 
 
+# VCDS's About screen: the license serial and the owner's name and town.
+LICENSE_RE = re.compile(r"(?<![\w-])[a-z0-9]{6,7}(?:-[a-z0-9]{4,6}){5}(?![\w-])|(?<=Registered to:)[^\n]*", re.I)
+
+
 def redact_vins(obj):
-    """Mask every VIN in text bound for an agent (window titles and log names carry it too)."""
+    """Mask every VIN and the VCDS license holder in text bound for an agent (titles and log names carry VINs)."""
     if isinstance(obj, str):
-        return VIN_RE.sub(lambda m: redact_vin(m.group()), obj)
+        return LICENSE_RE.sub(" [redacted]", VIN_RE.sub(lambda m: redact_vin(m.group()), obj))
     if isinstance(obj, dict):
         return {k: redact_vins(v) for k, v in obj.items()}
     if isinstance(obj, list):

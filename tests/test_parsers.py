@@ -192,3 +192,41 @@ def test_set_readiness_on_the_read_only_readiness_screen_is_write():
                  screen_id="readiness", risk="read", owner=0, enabled=True, modal_over=None, controls=[])
     assert control_risk(scr, btn("Set Readiness")) == "write"
     assert control_risk(scr, btn("Save")) == "navigate"
+
+
+def test_unknown_button_on_a_read_screen_fails_closed():
+    # Set Readiness showed the old default (any button on a read screen = navigation) was unsafe.
+    from vcds_bridge.screens import Control, Screen, control_risk
+
+    def risk(screen_id, text, screen_risk="read"):
+        b = Control(hwnd=10, window=1, cls="Button", text=text, id=6, visible=True, enabled=True,
+                    rect=[0, 0, 50, 20], kind="push")
+        s = Screen(hwnd=1, title="t", screen_id=screen_id, risk=screen_risk, owner=0, enabled=True,
+                   modal_over=None, controls=[b])
+        return control_risk(s, b)
+    assert risk("readiness", "Run Script") == "write"
+    assert risk("advanced_id", "Flash") == "write"
+    assert risk("main", "SRI &Reset") == "navigate"  # opens the SRI screen; its commit is gated there
+    for t in ("Save", "Copy", "Graph", "Log", "Up", "Dn", "Go!", "Add to Log", "Marker", "Browse"):
+        assert risk("measuring_blocks", t) == "navigate", t
+    assert risk("autoscan", "Clear") == "navigate" and risk("amv_selector", "Clear") == "navigate"
+    assert risk("advanced_id", "Clear") == "write"
+
+
+def test_generic_obd2_screen_reads_modes_but_mode_4_clears():
+    # Live 26.9.0 "Generic OBD2"; SAE J1979: mode 04 clears DTCs, the other modes VCDS offers only read.
+    from vcds_bridge.screens import Control, Screen, classify_window, control_risk
+    assert classify_window("VCDS Release 26.9.0:  Generic OBD2", ["Mode 1 Read Data", "Done, Go Back"]) == (
+        "obd2", "read")
+
+    def risk(text):
+        b = Control(hwnd=10, window=1, cls="Button", text=text, id=6, visible=True, enabled=True,
+                    rect=[0, 0, 50, 20], kind="push")
+        return control_risk(Screen(hwnd=1, title="t", screen_id="obd2", risk="read", owner=0, enabled=True,
+                                   modal_over=None, controls=[b]), b)
+    for t in ("Mode 1 Read Data", "Mode 1-01 Readiness", "Mode 2 Freeze Frame", "Mode 3 Current DTCs",
+              "Mode 5 O2 Sensors", "Mode 6 Non cont. tests", "Mode 7 Pending DTCs", "Mode 9 Vehicle Info",
+              "Mode A Perm. DTCs"):
+        assert risk(t) == "navigate", t
+    assert risk("Mode 4 Clear DTCs") == "clear_codes"
+    assert risk("Mode 8 Control") == "write"

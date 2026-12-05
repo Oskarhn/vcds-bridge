@@ -212,15 +212,18 @@ class Bridge:
     def op_autoscan(self, chassis: str | None = None, timeout: float = 900) -> dict:
         return flows.autoscan(self._sess(), chassis=chassis, timeout=timeout)
 
-    def op_module(self, action: str, address: str | None = None, freeze_frame: bool = True) -> dict:
+    def op_module(self, action: str, address: str | None = None, freeze_frame: bool = True,
+                  function: str | None = None) -> dict:
         s = self._sess()
+        if action == "read":
+            return flows.module_read(s, address, function or "")
         if action == "open":
             return flows.open_module(s, address)
         if action == "close":
             return flows.close_module(s)
         if action == "faults":
             return flows.read_faults(s, address, freeze_frame=freeze_frame)
-        raise BridgeError("bad_request", "action must be open|close|faults")
+        raise BridgeError("bad_request", "action must be open|close|faults|read")
 
     def op_measure(self, action: str, address: str | None = None, search: str | None = None,
                    seconds: float = 10.0, channels: list[str] | None = None, groups: list | None = None) -> dict:

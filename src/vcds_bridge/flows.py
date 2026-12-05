@@ -22,6 +22,7 @@ from .session import Session
 
 BACK_BUTTONS = ["Done, Go Back", "Close Controller, Go Back - 06", "Close Controller, Go Back", "Go Back",
                 "Done, Close", "Close", "Cancel"]
+FUNCTION_NA = re.compile(r"function not available", re.I)  # live 26.9.0, e.g. Supp. Codes on 01 and 53
 NO_RESPONSE = re.compile(r"no response|not respond|can'?t (find|connect)|cannot be reached|unable to (connect|open)|"
                          r"controller not found|no communication", re.I)
 NO_ADAPTER = re.compile(r"interface\s+not found|failure to communicate|no interface|port (status:)? *(error|not)|hex-?v2 not found", re.I)
@@ -240,6 +241,8 @@ def _raise_for_message(sess: Session, msg: Screen, a: str) -> None:
     if NO_RESPONSE.search(text):
         sess.vehicle = {**sess.vehicle, "last_no_response": a}
         raise BridgeError("no_communication", text, address=a, screenshot=shot["path"])
+    if FUNCTION_NA.search(text):
+        raise BridgeError("unsupported", text, address=a, screenshot=shot["path"])
     raise BridgeError("modal_blocked", text, address=a, screenshot=shot["path"])
 
 
@@ -502,12 +505,68 @@ def _to_controller(sess: Session, a: str) -> None:
             act = sess.active()
             if act and act.screen_id == "controller":
                 return
-            btn = act and act.screen_id != "message" and _first_button(act, ["Done, Go Back"])
+            btn = act and act.screen_id != "message" and _first_button(act, ["Done, Go Back", "Go Back"])
             if not btn:
                 break
             sess.act("click", btn.ref, settle=0.8, fresh=True)
             sess.snapshot()
     open_module(sess, a)
+
+
+# Read-only controller functions: (button, screen id). Each screen's other buttons are gated as usual.
+READ_FUNCTIONS = {"advanced_id": ("Advanced ID - 1A", "advanced_id"),
+                  "readiness": ("Readiness - 15", "readiness"),
+                  "supported_codes": ("Supp. Codes - 18", "supported_codes")}
+
+
+def _label_values(scr: Screen) -> dict:
+    """Pair each label with the static right below it (VCDS puts a label just above its value box).
+
+    Top-down, and a static taken as a value is never a label: a value box also sits just above the
+    next row's label."""
+    st = sorted((c for c in scr.controls if c.kind == "static" and c.visible and c.text.strip()),
+                key=lambda c: (c.rect[1], c.rect[0]))
+    out, used = {}, set()
+    for lab in st:
+        if lab.hwnd in used:
+            continue
+        under = [v for v in st if v is not lab and v.hwnd not in used and 0 <= v.rect[1] - lab.rect[3] <= 12
+                 and v.rect[0] < lab.rect[2] and lab.rect[0] < v.rect[2]]
+        if under:
+            val = min(under, key=lambda v: v.rect[1])
+            used |= {lab.hwnd, val.hwnd}
+            out[lab.text.strip()] = val.text.strip()
+    return out
+
+
+def module_read(sess: Session, address: str, function: str) -> dict:
+    """Open one read-only controller function and return what it shows (control text, no OCR)."""
+    if function not in READ_FUNCTIONS:
+        raise BridgeError("bad_request", f"function must be one of {', '.join(READ_FUNCTIONS)}")
+    label, sid = READ_FUNCTIONS[function]
+    a = addr(address)
+    _to_controller(sess, a)
+    _press_function(sess, label, a, settle=1.0)
+    scr = _wait_screen(sess, {sid, "message"}, 30, label)
+    if scr.screen_id == "message":
+        _raise_for_message(sess, scr, a)
+    values = None
+    if function == "readiness":  # label/value statics, no text area: wait until two snapshots agree
+        last = [None]
+
+        def settled(s: Session):
+            v = _label_values(s.find(sid)) if s.find(sid) else None
+            hit, last[0] = (v if v and v == last[0] else None), v
+            return hit
+        values = sess.wait_for(settled, 30, what="readiness values", check_current=False)
+        text = "\n".join(f"{k} {v}" for k, v in values.items())
+    else:
+        text = _stable_text(sess, sid, 30)
+    raw = sess.run_dir / f"{function}-{a}-{int(time.time())}.txt"
+    raw.write_text(text)
+    lines = text.splitlines()
+    return {"ok": True, "address": a, "function": function, "source": "control_text", "raw_file": str(raw),
+            "total": len(lines), "lines": lines[:300], **({"values": values} if values else {})}
 
 
 MB_ROWS = 3  # group rows in the Measuring Blocks window

@@ -71,7 +71,9 @@ DEFAULT_SCENARIO = {
     "mileage": "123456km-76712miles",
     "chassis": "8K0",
     "modules": {
-        "01": {"name": "Engine", "faults": "No fault code found."},
+        "01": {"name": "Engine", "faults": "No fault code found.",
+               "readiness": {"Readiness Status:": "0010 0001", "Exhaust Gas Recirculation": "Passed",
+                             "Oxygen Sensor(s)": "Failed or Incomplete", "Catalyst Heating": "Passed"}},
         "03": {"name": "ABS Brakes", "faults": "No fault code found.",
                "amv": [["Brake pressure", "0.0", "bar"], ["Vehicle speed", "0", "km/h"]]},
         "53": {"name": "Parking Brake", "faults":
@@ -249,7 +251,9 @@ class FakeVcds:
             B("Fault Codes - 02", sub(self.fault_screen)), B("Meas. Blocks - 08", sub(self.mb_screen)),
             B("Adv. Meas. Values", sub(self.amv_screen)), B("Basic Settings - 04", sub(self.bs_screen)),
             B("Coding - 07", sub(self.coding_screen)), B("Adaptation - 10", sub(self.adapt_screen)),
-            B("Output Tests - 03", sub(self.ot_screen)), B("Security Access - 16"), B("Advanced ID - 1A"),
+            B("Output Tests - 03", sub(self.ot_screen)), B("Security Access - 16"),
+            B("Advanced ID - 1A", sub(self.adv_id_screen)), B("Readiness - 15", sub(self.readiness_screen)),
+            B("Supp. Codes - 18", lambda: self.message("ERROR: Function Not Available", w.hwnd)),
             B("Close Controller, Go Back - 06", lambda: self.replace(w, self.main())),
         ]
         # Real VCDS shows the controller screen first and enables its functions once the ECU has answered.
@@ -370,6 +374,24 @@ class FakeVcds:
                       newv, B("Test"), B("Do It!", doit),
                       B("Done, Go Back", self.back(w, a))]
         newv.rect = [10, 120, 200, 140]
+        return w
+
+    def adv_id_screen(self, a):
+        w = Win(f"VCDS Release 26.9.0: {a}-{self.sc['modules'][a]['name']},  Advanced Identification", [])
+        lines = ["Advanced Identification", "     Revision: C63C0030", "Misc.", "     Hardware number: 4F0 907 801 "]
+        w.controls = [B("Go Back", self.back(w, a)), W("ListBox", "", items=lines, rect=(10, 10, 600, 400)),
+                      B("Copy"), B("Save")]
+        return w
+
+    def readiness_screen(self, a):
+        """Real 26.9.0: each label sits right above its value box; Set Readiness starts a guided script."""
+        w = Win(f"VCDS Release 26.9.0: {a}-Engine,  View Readiness -- 06E-910-559-BKH", [])
+        ctl = [B("Go Back", self.back(w, a)), B("Set Readiness"), B("Save")]
+        for i, (label, value) in enumerate(self.sc["modules"][a].get("readiness", {}).items()):
+            x, y = 33 + 330 * (i % 2), 45 + 38 * (i // 2)
+            ctl += [W("Static", label, rect=(x, y, x + 200, y + 14)),
+                    W("Static", value, rect=(x + 20, y + 16, x + 210, y + 34))]
+        w.controls = ctl
         return w
 
     def mb_screen(self, a):

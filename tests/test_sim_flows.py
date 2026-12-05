@@ -421,3 +421,20 @@ def test_measuring_blocks_validates_groups_and_never_presses_in_basic_settings_m
     r = b.handle("measure", {"action": "blocks", "address": "53", "groups": ["001"]})
     assert r["error"] == "unsupported", r
     assert b.vcds.commits == []
+
+
+def test_module_read_functions(make_bridge):
+    b = make_bridge()
+    r = b.handle("module", {"action": "read", "address": "53", "function": "advanced_id"})
+    assert r["ok"], r
+    assert r["lines"][1].strip() == "Revision: C63C0030" and r["total"] == 4
+    r = b.handle("module", {"action": "read", "address": "01", "function": "readiness"})
+    assert r["ok"], r
+    assert r["values"]["Readiness Status:"] == "0010 0001"
+    assert r["values"] == {"Readiness Status:": "0010 0001", "Exhaust Gas Recirculation": "Passed",
+                           "Oxygen Sensor(s)": "Failed or Incomplete", "Catalyst Heating": "Passed"}
+    r = b.handle("module", {"action": "read", "address": "01", "function": "supported_codes"})
+    assert r["error"] == "unsupported" and "Function Not Available" in r["message"]
+    assert b.handle("inspect", {})["active_screen"]["screen"] == "controller"  # message dismissed
+    assert b.handle("module", {"action": "read", "address": "01", "function": "coding"})["error"] == "bad_request"
+    assert b.vcds.commits == []

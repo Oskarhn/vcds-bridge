@@ -1,0 +1,12 @@
+$ cd ~/Projects/vcds-bridge && for x in '01 readiness' '01 supported_codes'; do set -- $x; vcds-bridge module read $1 --function $2 | python3 -c "import json,sys;d=json.load(sys.stdin);print('module read',sys.argv[1],sys.argv[2],'->',d.get('ok'),d.get('error') or '',d.get('message','') if not d.get('ok') else '');[print('   ',k,'=',v) for k,v in (d.get('values') or {}).items()]" $1 $2; done
+module read 01 readiness -> True  
+    Readiness Status: = 0010 0001
+    Exhaust Gas Recirculation = Passed
+    Secondary Air Injection = Passed
+    Oxygen Sensor Heating = Passed
+    Evaporative Emissions = Passed
+    Oxygen Sensor(s) = Failed or Incomplete
+    Catalyst Heating = Passed
+    Air Conditioning = Passed
+    Catalytic Converter(s) = Failed or Incomplete
+module read 01 supported_codes -> False unsupported ERROR: Function Not Available

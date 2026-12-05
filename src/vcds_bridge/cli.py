@@ -48,9 +48,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("autoscan", help="run, save and parse a full Auto-Scan")
     s.add_argument("--chassis")
     s.add_argument("--timeout", type=float, default=900)
-    s = sub.add_parser("module", help="open | close | faults")
-    s.add_argument("action", choices=["open", "close", "faults"])
+    s = sub.add_parser("module", help="open | close | faults | read (with --function)")
+    s.add_argument("action", choices=["open", "close", "faults", "read"])
     s.add_argument("address", nargs="?")
+    s.add_argument("--function", choices=["advanced_id", "readiness", "supported_codes"])
     s = sub.add_parser("measure", help="channels | select | snapshot | log (AMV) | blocks (Measuring Blocks)")
     s.add_argument("action", choices=["channels", "select", "snapshot", "log", "blocks"])
     s.add_argument("address", nargs="?")
@@ -108,7 +109,7 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
     if c == "autoscan":
         return "autoscan", {"chassis": a.chassis, "timeout": a.timeout}
     if c == "module":
-        return "module", {"action": a.action, "address": a.address}
+        return "module", {"action": a.action, "address": a.address, "function": a.function}
     if c == "measure":
         return "measure", {"action": a.action, "address": a.address, "search": a.search, "seconds": a.seconds,
                            "channels": a.channels, "groups": a.groups}

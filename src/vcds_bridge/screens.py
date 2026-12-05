@@ -36,6 +36,7 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
         (r"Single Reading", "single_reading", "read"),
         (r"Installation List", "installation_list", "read"),
         (r"Controller Channels Map|Control Module Map", "channels_map", "read"),
+        (r"Generic OBD-?2|Generic OBD-II", "obd2", "read"),
         (r"About", "about", "read"),
         (r"Long Coding Helper", "long_coding", "write"),
         (r"Coding|Recode Module", "coding", "write"),
@@ -74,6 +75,15 @@ READ_TOOLS = re.compile(r"^(gateway installation list|controller channels? map|h
 ALWAYS_WRITE = re.compile(
     r"switch to basic settings|^do it!?$|^transfer|^save coding|^start output|^next output|"
     r"^activate|^reset|^test$|^on/off|^apply$|^set readiness", re.I)
+
+# Push buttons that only open a screen, read, or write a local file on VCDS's read screens (seen live on
+# 26.9.0 or described by Ross-Tech). Any other button is treated as a commit: fail closed.
+READ_SCREEN_BUTTONS = re.compile(
+    r"^(select|auto-?scan|sri reset|obd-?ii|applications|options|go!?|up|dn|graph|log|add to log|marker|"
+    r"browse|start|stop|resume|save( codes)?|view/print|display freeze frame data|show location)$", re.I)
+# SAE J1979 modes VCDS offers that only read (mode 04 clears and is caught by CLEAR_CODES; 08 controls).
+OBD_READ_MODES = re.compile(r"^mode (1|1-01|2|3|5|6|7|9|a)\b", re.I)
+CLEAR_VIEW_SCREENS = ("autoscan", "amv_selector")  # Ross-Tech: [Clear] there only empties the view/filter
 
 # Words in a dialog that make its OK/Yes a commit.
 CONFIRM_WORDS = re.compile(
@@ -256,9 +266,13 @@ def control_risk(screen: Screen, c: Control) -> str:
         return "write"
     if screen.screen_id == "controller" and OPEN_FUNCTION_BUTTONS.match(label):
         return "navigate"
-    if screen.risk in ("read", "navigate", "config"):
+    if screen.risk in ("read", "navigate", "config") and (
+            READ_SCREEN_BUTTONS.match(label) or (label.lower() == "clear" and screen.screen_id in CLEAR_VIEW_SCREENS)
+            or (screen.screen_id == "options" and label.lower() in ("test", "apply"))  # port test, local settings
+            or (screen.screen_id == "session_log_close" and label.lower() in ("yes", "no"))  # local log file
+            or (screen.screen_id == "obd2" and OBD_READ_MODES.match(label))):
         return "navigate"
-    return "write"  # push buttons on write or unknown screens are commits
+    return "write"  # any other push button, and every one on write or unknown screens, is a commit
 
 
 def resolve(screens: list[Screen], *, text: str | None = None, cls: str | None = None,

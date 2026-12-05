@@ -226,3 +226,43 @@ An automated security review of commit `ffcf68f` flagged the clean-up of a VCDS 
 The session now takes a pidfd (`os.pidfd_open`) at adoption and signals through it (`signal.pidfd_send_signal`), waiting on the pidfd itself. A pidfd always refers to the process it was opened for. The reviewer also suggested adopting only the pid the helper bound to, but that does not apply: the helper reports a Wine (Windows) pid, and `/proc` gives the Linux pid.
 
 - Test: `test_adopted_process_that_already_exited_is_never_signalled_by_pid`. Commit `061a8e7`.
+
+## 8. Set Readiness was clickable: read screens now fail closed
+
+![Readiness on 01, Set Readiness gated](img/48-live-readiness-01-set-readiness-gated.png)
+
+The Readiness screen on 01 is read-only, but it has a **Set Readiness** button. Ross-Tech ([Readiness](https://www.ross-tech.com/vcds/tour/readiness.php)) describes it as the start of a guided readiness script for the engine, not a display. The bridge rated it `navigate`, so any client could have clicked it without approval. It was not clicked.
+
+The cause was a default in `control_risk`: any push button on a read screen counted as navigation. Two changes:
+
+1. *Set Readiness* is always `write` (`test_set_readiness_on_the_read_only_readiness_screen_is_write`). Live: the click is refused with `approval_required` and no window opens.
+2. Read screens now fail closed. A push button there is `navigate` only if it is on an explicit list of buttons seen live or described by Ross-Tech as navigation, reading or a local file. *Clear* is allowed only on Auto-Scan and the AMV selector. *Test* and *Apply* are allowed only on Options. *Yes* and *No* are allowed only on the Session Log close prompt. Everything else is `write` (`test_unknown_button_on_a_read_screen_fails_closed`).
+
+Live check with the stricter rule. These flows still work:
+
+- back
+- faults on 53
+- Measuring Blocks
+- AMV channels, select and snapshot
+
+On the Main, Auto-Scan, Options and Applications screens the button risks are as expected. *Restore Defaults* and *Config* on Options are now `write`. They are probably local settings, but they are unclassified, and handling unclassified buttons is the gate's job.
+
+`set_text` on a control that is not a text field is now rejected before the gate, so the error says `unsupported` instead of `approval_required`.
+
+## 9. Read functions
+
+| Function | Where | Result | How it is read |
+|---|---|---|---|
+| Advanced Identification | 53 | 21 lines, complete | list box (`LB_GETTEXT`); `vcds_module(action="read", function="advanced_id")`, 10 s |
+| Readiness (VAG) | 01 | 9 label/value pairs, equal to the screen | label above value box, paired by position; 7.7 s |
+| Supported Codes | 53, 01 | *ERROR: Function Not Available* on both | message mapped to `unsupported` (was `modal_blocked`) |
+| Generic OBD-II, Mode 3 | 7E8 | *No fault code found.* | list box |
+| Generic OBD-II, Mode 1-01 | 7E8 | MIL off, 0 DTCs, monitors | list box |
+| Gateway Installation List | Applications → Auto-Scan | 29 modules; 08 and 36 *Cannot be reached*; the 13 *Malfunction* modules are exactly the 13 with fault codes in the Auto-Scan | list box |
+| Controller Channel Map | Applications → *Maps* | not run | the window stays `unknown`, so all its controls are `write` |
+
+- **Readiness pairing.** A value box also sits right above the next row's label, so the first live run paired *Passed* with *Catalytic Converter(s)*. Pairing now runs top-down and never uses a value as a label. The test compares the whole result.
+- **Generic OBD-II.** The window *Generic OBD2* was unclassified, so all of its buttons were `write`. It is now `obd2` (read). SAE J1979 modes 1, 1-01, 2, 3, 5, 6, 7, 9 and A are allowed. Mode 4 (clear) stays `clear_codes`, and any other mode, such as 8 (control), is `write` (`test_generic_obd2_screen_reads_modes_but_mode_4_clears`).
+- **Maps.** The *Maps* window holds *Restore Adaptations* and a login-code field next to the read options, so one *Go* can read or write depending on the checkboxes. It stays fully gated. Running a read-only map needs a change plan approved on the desktop.
+
+![module read](img/49-live-read-functions.png)

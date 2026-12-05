@@ -470,6 +470,8 @@ class Session:
     def act(self, action: str, ref: str, snapshot_id: int | None = None, approved: bool = False,
             fresh: bool = False, **args) -> dict:
         s, c = self.revalidate(ref, snapshot_id, fresh=fresh)
+        if action == "set_text" and c.kind not in ("edit", "combobox"):  # renaming buttons or windows would
+            raise BridgeError("unsupported", f"set_text is for text fields; {c.ref} is {c.kind}")  # fool the classifier
         cmd_id = int(args["id"]) if action == "command" and args.get("id") is not None else None
         risk = self.guard(s, c, action, approved, command_id=cmd_id)
         try:
@@ -492,8 +494,6 @@ class Session:
                 raise BridgeError("unsupported", f"click is for buttons; {c.ref} is {c.kind}")
             return self.call("click", hwnd=c.hwnd)
         if action == "set_text":
-            if c.kind not in ("edit", "combobox"):  # renaming buttons or windows would fool the classifier
-                raise BridgeError("unsupported", f"set_text is for text fields; {c.ref} is {c.kind}")
             return self.call("set_text", hwnd=c.hwnd, text=str(args.get("text", "")))
         if action == "check":  # tick/untick one row of a checkbox list view (AMV channel selector)
             if c.kind != "listview":

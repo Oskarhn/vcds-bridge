@@ -230,3 +230,36 @@ def test_generic_obd2_screen_reads_modes_but_mode_4_clears():
         assert risk(t) == "navigate", t
     assert risk("Mode 4 Clear DTCs") == "clear_codes"
     assert risk("Mode 8 Control") == "write"
+
+
+def test_information_and_local_save_windows_keep_their_ok():
+    # Regression from failing read screens closed: Port Test (live, titled) and the Auto-Scan save dialog
+    # (live mapping 0c55bfc, local file only) are dismissed with OK by the flows.
+    from vcds_bridge.screens import Control, Screen, control_risk
+    for sid in ("port_test_result", "save_dialog"):
+        b = Control(hwnd=10, window=1, cls="Button", text="OK", id=1, visible=True, enabled=True,
+                    rect=[0, 0, 50, 20], kind="push")
+        s = Screen(hwnd=1, title="t", screen_id=sid, risk="read", owner=0, enabled=True, modal_over=None,
+                   controls=[b])
+        assert control_risk(s, b) == "navigate", sid
+
+
+def test_ok_is_navigation_only_on_exactly_shaped_information_windows():
+    # Security review: an unanchored title rule plus a by-id OK exception could wave through a commit OK.
+    from vcds_bridge.screens import Control, Screen, classify_window, control_risk
+    assert classify_window("VCDS Release 26.9.0:  Port Test", ["OK"], control_kinds=["static", "push"])[0] == \
+        "port_test_result"
+    assert classify_window("Coding: Run Port Test", ["OK"], control_kinds=["static", "push"])[0] != "port_test_result"
+    assert classify_window("About to reset adaptation", ["OK"], control_kinds=["static", "push"])[0] != "about"
+
+    def ok_risk(sid, extra=(), message="Port Status: OK"):
+        ctl = [Control(hwnd=10 + i, window=1, cls="Button", text=t, id=1 + i, visible=True, enabled=True,
+                       rect=[0, 0, 50, 20], kind=k) for i, (t, k) in enumerate([("OK", "push"), *extra])]
+        s = Screen(hwnd=1, title="t", screen_id=sid, risk="read", owner=0, enabled=True, modal_over=None,
+                   controls=ctl, message_text=message)
+        return control_risk(s, ctl[0])
+    assert ok_risk("port_test_result") == "navigate"
+    assert ok_risk("port_test_result", [("Reset", "push")]) == "write"  # extra button: not a plain box
+    assert ok_risk("port_test_result", [("", "combobox")]) == "write"
+    assert ok_risk("port_test_result", message="Write new coding?") == "write"
+    assert ok_risk("about") == "write"

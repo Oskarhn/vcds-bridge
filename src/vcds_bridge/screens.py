@@ -19,7 +19,7 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
     (re.compile(pat, re.I), sid, risk) for pat, sid, risk in [
         (r"Main Screen", "main", "read"),
         (r"Program Options", "options", "config"),
-        (r"Port Test$", "port_test_result", "read"),  # result window when an interface answers
+        (r"^VCDS( Release [\d.]+)?:\s+Port Test$", "port_test_result", "read"),  # result when an interface answers
         (r"Enter Vehicle Data", "save_dialog", "read"),  # Auto-Scan Save dialog (local file only)
         (r"Select Control Module", "select_module", "navigate"),
         (r"Auto-?Scan", "autoscan", "read"),
@@ -37,7 +37,7 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
         (r"Installation List", "installation_list", "read"),
         (r"Controller Channels Map|Control Module Map", "channels_map", "read"),
         (r"Generic OBD-?2|Generic OBD-II", "obd2", "read"),
-        (r"About", "about", "read"),
+        (r"^About VCDS$|^VCDS( Release [\d.]+)?:\s+About$", "about", "read"),
         (r"Long Coding Helper", "long_coding", "write"),
         (r"Coding|Recode Module", "coding", "write"),
         (r"Adaptation", "adaptation", "write"),
@@ -88,8 +88,17 @@ SCREEN_BUTTONS = {
     "autoscan": {"clear"}, "amv_selector": {"clear"},  # Ross-Tech: [Clear] only empties the view/filter
     "options": {"test", "apply"},  # port test, local settings
     "session_log_close": {"yes", "no"},  # closes or keeps the local log file
-    "port_test_result": {"ok"}, "about": {"ok"},  # information windows
+    "port_test_result": {"ok"},  # information window (see plain_box below)
+    "save_dialog": {"ok"},  # Auto-Scan "Enter Vehicle Data": names the local log file
 }
+PLAIN_BOX_SCREENS = ("port_test_result", "save_dialog")  # their OK counts only on an exactly plain box
+
+
+def plain_box(screen: "Screen") -> bool:
+    """Only OK/Cancel, static/edit/push controls, and no commit words in the message."""
+    return (all(c.kind in ("static", "edit", "push", "groupbox") for c in screen.controls)
+            and {c.label.lower() for c in screen.controls if c.kind == "push"} <= {"ok", "cancel"}
+            and not CONFIRM_WORDS.search(screen.message_text or ""))
 
 # Words in a dialog that make its OK/Yes a commit.
 CONFIRM_WORDS = re.compile(
@@ -273,7 +282,9 @@ def control_risk(screen: Screen, c: Control) -> str:
     if screen.screen_id == "controller" and OPEN_FUNCTION_BUTTONS.match(label):
         return "navigate"
     if screen.risk in ("read", "navigate", "config") and (
-            READ_SCREEN_BUTTONS.match(label) or label.lower() in SCREEN_BUTTONS.get(screen.screen_id, ())
+            READ_SCREEN_BUTTONS.match(label)
+            or (label.lower() in SCREEN_BUTTONS.get(screen.screen_id, ())
+                and (screen.screen_id not in PLAIN_BOX_SCREENS or plain_box(screen)))
             or (screen.screen_id == "obd2" and OBD_READ_MODES.match(label))):
         return "navigate"
     return "write"  # any other push button, and every one on write or unknown screens, is a commit

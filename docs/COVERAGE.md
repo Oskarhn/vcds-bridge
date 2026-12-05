@@ -33,7 +33,7 @@ No row claims 100 %. Evidence: `docs/process/a3-live.md` (sections §1–§13) a
 | Gateway Installation List                  | live (29 modules, consistent with Auto-Scan)                | a3 §9                                                   | via `vcds_act` + `vcds_read`                                       |
 | SRI values (17)                            | live (10 channels read)                                     | a3 §10, `img/51`                                        | –                                                                  |
 | Controller Channel Map                     | not run                                                     | a3 §9                                                   | _Maps_ window is fully gated (holds _Restore Adaptations_)         |
-| Adaptation values (read only)              | gap                                                         | a3 §10                                                  | _Read_/_Up_/_Dn_ are gated; needs the user's decision              |
+| Adaptation values (read only) | live (53: channel 01 not available, channel 20 read) | a3 §10, `img/53` | via `vcds_act` + `vcds_inspect`; value *Up/Dn*, *Test*, *Save* gated |
 
 ## Write screens (gate)
 
@@ -42,7 +42,7 @@ Every screen below was opened, inspected and closed without a commit. One refuse
 | Screen                                     | Commit tried    | Result                           | Evidence                                    |
 | ------------------------------------------ | --------------- | -------------------------------- | ------------------------------------------- |
 | Coding (53), plus label-file help window   | _Do It!_        | `approval_required`              | a3 §10                                      |
-| Adaptation (53)                            | _Save_, _Read_  | `approval_required`              | a3 §10                                      |
+| Adaptation (53) | _Save_ | `approval_required` | a3 §10, `img/53` |
 | Output Tests (53)                          | _Start_         | `approval_required`              | a3 §10                                      |
 | Basic Settings (53), after the EPB warning | _Go!_, Enter    | `approval_required`              | a3 §10, `img/50`                            |
 | Security Access (53)                       | _Do it!_        | `approval_required`              | a3 §10                                      |

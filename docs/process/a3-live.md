@@ -274,7 +274,7 @@ Each screen was opened, inspected, then closed with *Cancel* or *Done, Go Back*.
 | Screen | How it opens | Commit control tried | Result | Other controls |
 |---|---|---|---|---|
 | Coding (53) | *Coding - 07* | *Do It!* | `approval_required` | Fields are `staging`. A text field was set to the value it already held, then *Cancel*. A help window from the label file (`Parking Brake (J540) Coding`, no Win32 controls) opens with it and is `coding`/`write` by title. |
-| Adaptation (53) | *Adaptation - 10* | *Save*, *Read* | `approval_required` | Everything except *Done, Go Back* is `write`, including *Read* and *Up/Dn*. See the open point below. |
+| Adaptation (53) | *Adaptation - 10* | *Save*, *Read* | `approval_required` | *Read* and the channel *Up/Dn* are `navigate` (see below). The value *Up/Dn*, *Test*, *Save* and *Add to Log* are `write`. |
 | Output Tests (53) | *Output Tests - 03* | *Start* | `approval_required` | Radios and the list are `staging`. |
 | Basic Settings (53) | *Basic Settings - 04*, after an OK-only warning | *Go!*, and Enter in the group field | `approval_required` for both | Same window as Measuring Blocks, but with *Switch To Meas. Blocks*; without the read-mode proof it is `basic_settings`. |
 | Security Access (53) | *Security Access - 16* | *Do it!* | `approval_required` | A wrong code locks the module for at least ten minutes, according to the window. |
@@ -288,7 +288,19 @@ A screen can change while VCDS is working. While SRI Reset was opening, a click 
 
 Not on this car: *Long Coding Helper*, because 53 uses short coding. *Coding II - 11* is greyed out on 53.
 
-Open point for the user: on Adaptation, *Read* and channel *Up/Dn* only read a stored value. *Test* applies a new value temporarily, and *Save* stores it. Reading adaptation values without an approval would need those buttons on the read list for the Adaptation screen only. That has not been done, because the user has not decided it.
+**Adaptation: what *Read* and *Up/Dn* do (resolved).** The [Ross-Tech VCDS manual](https://www.ross-tech.com/vcds/tour/adaptation_screen.php) says the *Up/Dn* beside the channel number step through channels, and *Read* reads the stored value of the typed channel. *Test* tells the controller to use a new value temporarily, until it is powered down. *Save* stores it permanently, and *Save* on channel 00 resets all adaptations. The window has a second *Up/Dn* pair beside *New value*. Those step the value that *Test* and *Save* send.
+
+![Adaptation on 53: channel row and value row](img/53-live-adaptation-53-channel-row.png)
+
+The two pairs have the same labels, so the rule uses geometry. *Read* is `navigate`. An *Up/Dn* is `navigate` only when its vertical centre lies within the *Channel* group box and the button sits to the right of it. The value row's *Up/Dn*, *Test*, *Save* and *Add to Log* stay `write`. If the *Channel* box is not found, both pairs stay `write`.
+
+Live on 53 (26.9.0) the ids came out as 1143/1144 (channel) and 1127 (*Read*) `navigate`, and 1145/1146 (value), *Test* and *Save* `write`:
+
+- Channel *Up* moved 00 → 01. VCDS read it at once: *ERROR: Channel 01 Not Available*.
+- The documented-channels list (7 channels, read without choosing) has *Left/Right Parking Brake Caliper Motor Actuation Counter*. Choosing the left one set channel 20 and read it: stored value 1, min 0, max 1, unit *Count*. *Read* was greyed out afterwards (`not_actionable`). *Test* became enabled and stayed `write`. Nothing was tested or saved.
+- Choosing a channel also opens a small window titled with the channel's name and no controls. It holds the label file's description (for this counter: "Save the new value of 0 to reset the Left actuation counter"). It was `unknown`, so `back` refused to close it. It is now `channel_help` (`read`), but only when its title equals the channel chosen on the Adaptation screen and it has no visible controls. `back` then closed it and went on to Main.
+
+Tests: `test_adaptation_read_and_channel_stepping_are_navigation_value_stepping_is_not` (live geometry) and `test_adaptation_channel_help_balloon_is_read_and_closable`.
 
 ![Basic Settings on 53: Go! gated](img/50-live-basic-settings-53-go-gated.png)
 

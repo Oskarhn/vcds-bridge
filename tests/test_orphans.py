@@ -65,3 +65,23 @@ def test_adopted_process_that_already_exited_is_never_signalled_by_pid(monkeypat
     xvfb.kill()
     xvfb.wait()
     assert vcds.pid not in sent
+
+
+def test_adaptation_channel_help_balloon_is_read_and_closable(monkeypatch, tmp_path):
+    # Live 26.9.0: choosing a documented channel pops a window titled with the channel's name and no
+    # controls (the label file's description). It is information only, so `back` may close it.
+    s = Session(Config(runs_dir=str(tmp_path)), helper=Helper())
+    name = "Left Parking Brake Caliper Motor Actuation Counter"
+    adapt = {"hwnd": 2, "title": "VCDS Release 26.9.0: 53-Parking Brake,  Adaptation", "class": "#32770",
+             "visible": True, "enabled": True, "owner": 0,
+             "controls": [{"hwnd": 20, "class": "ComboBox", "text": name, "id": 1415, "visible": True,
+                           "enabled": True, "rect": [23, 39, 691, 60]}]}
+    balloon = {"hwnd": 1, "title": name, "class": "tooltips_class32", "visible": True, "enabled": True,
+               "owner": 0, "controls": []}
+    monkeypatch.setattr(s, "_fetch_windows_with_controls", lambda: [balloon, adapt])
+    top = s.snapshot().screens[0]
+    assert (top.screen_id, top.risk) == ("channel_help", "read")
+    ok = {"hwnd": 30, "class": "Button", "text": "OK", "id": 1, "visible": True, "enabled": True}
+    for other in ({**balloon, "title": "Reset adaptations?"}, {**balloon, "controls": [ok]}):
+        monkeypatch.setattr(s, "_fetch_windows_with_controls", lambda w=other: [w, adapt])
+        assert s.snapshot().screens[0].screen_id != "channel_help"

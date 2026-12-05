@@ -298,3 +298,27 @@ def test_live_autoscan_save_dialog_is_recognised_only_by_its_exact_shape():
                            message=msg + "\nWrite coding:")[0] != "save_dialog"
     assert classify_window("VCDS: Coding - Enter Vehicle Data", ["OK", "Browse"], control_kinds=SAVE_KINDS,
                            message=msg)[0] != "save_dialog"
+
+
+def test_adaptation_read_and_channel_stepping_are_navigation_value_stepping_is_not():
+    # Ross-Tech VCDS manual (Adaptation): Up/Dn beside Channel and Read only choose and read a channel's
+    # stored value; Up/Dn beside New value stage a value, which Test/Save then send. Geometry from the
+    # live 53 Adaptation window on 26.9.0.
+    from vcds_bridge.screens import Control, Screen, control_risk
+
+    def ctl(kind, text, rect, i):
+        return Control(hwnd=100 + i, window=1, cls="Button", text=text, id=i, visible=True, enabled=True,
+                       rect=list(rect), kind=kind)
+    cs = [ctl("groupbox", "Channel", (17, 135, 148, 178), 1), ctl("groupbox", "New value", (17, 218, 148, 262), 2),
+          ctl("push", "Up", (151, 140, 194, 158), 3), ctl("push", "Dn", (151, 160, 194, 178), 4),
+          ctl("push", "Read", (213, 145, 312, 170), 5),
+          ctl("push", "Up", (151, 222, 194, 240), 6), ctl("push", "Dn", (151, 243, 194, 261), 7),
+          ctl("push", "Test", (71, 310, 210, 337), 8), ctl("push", "Save", (287, 310, 426, 337), 9),
+          ctl("push", "Add to Log", (503, 143, 642, 170), 10)]
+    s = Screen(hwnd=1, title="VCDS Release 26.9.0: 53-Parking Brake,  Adaptation", screen_id="adaptation",
+               risk="write", owner=0, enabled=True, modal_over=None, controls=cs)
+    risk = {c.id: control_risk(s, c) for c in cs if c.kind == "push"}
+    assert risk == {3: "navigate", 4: "navigate", 5: "navigate", 6: "write", 7: "write", 8: "write", 9: "write",
+                    10: "write"}
+    s.controls = [c for c in cs if c.label != "Channel"]  # no Channel box found: stepping stays gated
+    assert control_risk(s, cs[2]) == "write"

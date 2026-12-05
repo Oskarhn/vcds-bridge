@@ -294,7 +294,20 @@ def control_risk(screen: Screen, c: Control) -> str:
                 and (screen.screen_id not in PLAIN_BOX_SCREENS or plain_box(screen)))
             or (screen.screen_id == "obd2" and OBD_READ_MODES.match(label))):
         return "navigate"
+    if screen.screen_id == "adaptation" and adaptation_reads(screen, c):
+        return "navigate"
     return "write"  # any other push button, and every one on write or unknown screens, is a commit
+
+
+def adaptation_reads(screen: Screen, c: Control) -> bool:
+    """Adaptation (Ross-Tech manual): Read, and the Up/Dn on the Channel row, only pick and read a channel.
+    The Up/Dn on the New value row stage a value for Test/Save, so they stay write."""
+    label = c.label.lower()
+    if label == "read":
+        return True
+    box = next((g for g in screen.controls if g.kind == "groupbox" and g.label.lower() == "channel"), None)
+    cy = (c.rect[1] + c.rect[3]) / 2
+    return label in ("up", "dn") and box is not None and box.rect[1] <= cy <= box.rect[3] and c.rect[0] >= box.rect[2]
 
 
 def resolve(screens: list[Screen], *, text: str | None = None, cls: str | None = None,

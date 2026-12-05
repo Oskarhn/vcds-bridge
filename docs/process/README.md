@@ -47,7 +47,7 @@ Each agent client starts its own MCP process over stdio, so a shared daemon owns
 
 ## 4. Safety model
 
-Every control gets a risk from its screen and label: `read`, `navigate`, `staging`, `clear_codes` or `write`. Push buttons on Basic Settings, Coding, Adaptation, Output Tests, Security Access, SRI and Applications count as commits. So do key presses and window clicks on those screens. A low-level `click` on any of them returns `approval_required`.
+Every control gets a risk from its screen and label: `read`, `navigate`, `staging`, `clear_codes` or `write`. Push buttons on Basic Settings, Coding, Adaptation, Output Tests, Security Access, SRI and Applications count as commits. So do key presses and window clicks on those screens. A low-level `click` on any of them returns `approval_required`. The one exception is Adaptation's *Read* and channel *Up/Dn*, which only choose and read a channel ([a3-live.md](a3-live.md) §10).
 
 State changes go through `vcds_change`:
 
@@ -117,6 +117,7 @@ Bugs found in the car and fixed with a regression test first:
 | E2E run 2 | The agent read the VIN off a screenshot | MCP screenshots return the local path only |
 | Simulator check | `clear_codes` would have taken its own Fault Codes window for a strange dialog | the owned window is excluded; the simulator now keeps the controller window open |
 | E2E run 4 | `measure snapshot` naming 03 could read the AMV still open on 53 | `measure` with an address opens that module's AMV |
+| Adaptation live | *Read* and channel *Up/Dn* were gated although they only read; the channel description window could not be closed | geometry rule for the channel row; exact-shape `channel_help` window |
 
 Part B measured where the time and tokens go and cut the two biggest costs:
 

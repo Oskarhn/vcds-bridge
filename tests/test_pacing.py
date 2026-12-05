@@ -43,10 +43,9 @@ def test_measuring_and_adaptation_reads_wait_on_vcds(make_bridge, clock):
     assert clock(lambda: b.handle("measure", {"action": "log", "address": "53", "seconds": 2})) < 3.0
 
 
-def test_a_screen_still_filling_is_not_cut_short(make_bridge, clock, monkeypatch):
+def test_a_screen_still_filling_is_not_cut_short(clock):
     # Text that keeps changing is never returned early, and an incomplete fault list waits the full quiet time.
     from vcds_bridge import flows
-    b = make_bridge()
     texts = iter(["1 Fault Found:", "1 Fault Found:\n01316 - ABS Control Module", *["1 Fault Found:\n01316 - ABS Control Module"] * 50])
     t0 = time.time()
     assert flows._quiet_text(lambda: next(texts), 30, "faults", complete=flows._faults_whole).endswith("Module")

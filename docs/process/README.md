@@ -149,7 +149,7 @@ The changes:
 
 The same sequence now takes 6.2 s. `tests/test_pacing.py` keeps it there on a virtual clock. It also checks that text which keeps changing is never cut short, and that a fault list without status lines waits the full 2 s.
 
-A second pass covered the reads the first sequence left out. A click on the same window (*Go!* in Measuring Blocks, a channel tick in AMV, *Read* or a channel pick in Adaptation, *Stop* in the log dialog) changes no window, so its settle always ran to the end. On the simulator:
+A second pass covered the reads the first sequence left out. Some clicks leave the set of windows as it was: *Go!* in Measuring Blocks, a channel tick in AMV, *Read* or a channel pick in Adaptation, *Stop* in the log dialog. Their settle had nothing to end it early, so it always ran its full length. On the simulator:
 
 | Read | Before | After |
 | --- | --- | --- |
@@ -158,7 +158,7 @@ A second pass covered the reads the first sequence left out. A click on the same
 | AMV, select 7 channels | 0.8 s | 0.2 s |
 | AMV log, on top of its 2 s | 2.7 s | 0.8 s |
 
-The helper posts clicks, so they return before VCDS has acted on them. Measuring Blocks therefore waits for each row's *Go!* to turn grey, VCDS's own sign that it took the group, before it types the next one. AMV ticks needed no pause, because the helper sends them and reads each row back. The log is ready once the CSV file's size has held still for 0.5 s, not after two fixed 1 s pauses. Write flows kept their pauses; none of them has run against the car yet.
+The helper posts clicks, so they return before VCDS has acted on them. Measuring Blocks therefore waits for each row's *Go!* to turn grey, VCDS's own sign that it took the group, before it types the next one. AMV ticks needed no pause: the helper sends them synchronously and reads each row back. The log is ready once the CSV file's size has held still for 0.5 s, not after two fixed 1 s pauses. Write flows kept their pauses; none of them has run against the car yet.
 
 Not yet checked in the car: whether 0.4 s is enough after a complete fault list on a module that sends its freeze frames late. If it is not, the reads will be incomplete, and `complete` in the fault result is the first place to look. This is on the list for the next car session.
 

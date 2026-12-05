@@ -519,7 +519,7 @@ def _read_channels(sess: Session) -> tuple[str, list[dict], dict]:
             break
         off = page["next_offset"]
     chans = [{"index": i, "name": " ".join(x for x in r[:-1] if x).strip(), "loc": r[-1], "checked": bool(k)}
-             for i, (r, k) in enumerate(zip(rows, checked))]
+             for i, (r, k) in enumerate(zip(rows, checked, strict=True))]
     return lst.ref, chans, page
 
 

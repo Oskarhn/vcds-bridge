@@ -35,10 +35,14 @@ Electro-mechanical parking brake (Ross-Tech wiki): address 53 'Parking Brake' on
 address 03 'ABS Brakes' on MQB cars (Audi A3 8V, Q3 newer, VW Golf VII 5G and other MQB). Confirm from the
 Auto-Scan module list before choosing.
 
-Safety: anything that can change the car (Basic Settings, Coding, Adaptation, Output Tests, SRI reset, raw
-clicks on commit buttons) goes through vcds_change prepare -> show the plan to the user -> execute; the user
-approves locally in a desktop dialog. Clearing fault codes: ask the user in chat first; if they agree (or
-gave standing permission in this conversation) call vcds_clear_codes with user_confirmed=true.
+Permissions: at the start of the session, before anything that writes, ask the user once:
+- Clearing fault codes: may you clear them for the rest of this session when it helps the diagnosis
+  (standing permission), or must you ask every time? Either way, read and report the codes first (clearing
+  erases the freeze frames) and say which module you clear and why.
+- Changes (Basic Settings, Coding, Adaptation, Output Tests, SRI reset): may you prepare and run them when
+  needed, or must you ask in chat every time?
+Follow the answer for the whole session. It never replaces the desktop dialog: each change goes through
+vcds_change prepare -> show the plan -> execute, and the user approves each change locally.
 Errors carry 'error' and 'next_step'. Never repeat an action that returned unknown_outcome; inspect first.
 """
 
@@ -165,15 +169,14 @@ def vcds_measure(action: Literal["channels", "select", "snapshot", "log", "block
 
 @mcp.tool()
 def vcds_clear_codes(address: str, user_confirmed: bool = False) -> dict[str, Any]:
-    """Clear fault codes in one module. Ask the user in chat first; pass user_confirmed=true only after
-    they agreed. Reads codes before and after."""
+    """Clear fault codes in one module. user_confirmed=true only after the user agreed in chat to this clear,
+    or gave standing permission for the session. Reads codes before and after."""
     return call("clear_codes", address=address, user_confirmed=user_confirmed)
 
 
 @mcp.tool()
 def vcds_change(action: Literal["prepare", "execute"],
-                kind: Literal["basic_settings", "coding", "long_coding", "adaptation", "output_test",
-                              "service_reset", "raw_click"] | None = None,
+                kind: Literal["basic_settings", "coding", "adaptation", "output_test", "raw_click"] | None = None,
                 module: str | None = None, params: dict[str, Any] | None = None, expected_effect: str = "",
                 preconditions: list[str] | None = None, plan_id: str | None = None) -> dict[str, Any]:
     """Operations that can change the car. prepare returns a plan (vehicle session, module, exact VCDS

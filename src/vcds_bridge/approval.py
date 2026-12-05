@@ -23,10 +23,8 @@ from .errors import BridgeError
 CHANGE_KINDS = {
     "basic_settings": "Basic Settings - 04",
     "coding": "Coding - 07",
-    "long_coding": "Long Coding Helper",
     "adaptation": "Adaptation - 10",
     "output_test": "Output Tests - 03",
-    "service_reset": "Service Reminder Interval Reset",
     "raw_click": "Press one VCDS button that can change the car",
 }
 
@@ -111,7 +109,6 @@ class ApprovalBook:
             raise BridgeError("bad_request", "scripted approvals are only allowed with the simulated backend")
         self.approver = approver
         self.plans: dict[str, ChangePlan] = {}
-        self.used_digests: set[str] = set()
 
     def add(self, plan: ChangePlan) -> ChangePlan:
         self.plans[plan.plan_id] = plan
@@ -126,8 +123,6 @@ class ApprovalBook:
         """Check the plan still matches reality, then ask the user. Raises unless approved."""
         if plan.state != "prepared":
             raise BridgeError("approval_invalidated", f"plan {plan.plan_id} is {plan.state}; prepare a new one")
-        if plan.digest() in self.used_digests:
-            raise BridgeError("approval_invalidated", "this exact approval was already used")
         if plan.digest() != plan.shown_digest:
             plan.state = "invalidated"
             raise BridgeError("approval_invalidated", "plan was modified after it was shown")
@@ -141,5 +136,4 @@ class ApprovalBook:
         if not ok:
             plan.state = "denied"
             raise BridgeError("approval_denied", "the user denied the operation", plan_id=plan.plan_id)
-        plan.state = "approved"
-        self.used_digests.add(plan.digest())
+        plan.state = "approved"  # consumed: execute moves it on, and only "prepared" can be approved

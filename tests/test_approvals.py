@@ -103,7 +103,7 @@ def test_scripted_approver_refused_for_real_backend():
 
 def test_prepare_rejects_unimplemented_kind_and_missing_params(make_bridge):
     b = make_bridge(answers=[True])
-    assert b.handle("change", {"action": "prepare", "kind": "service_reset", "module": "17"})["error"] == "unsupported"
+    assert b.handle("change", {"action": "prepare", "kind": "service_reset", "module": "17"})["error"] == "bad_request"
     assert b.handle("change", {"action": "prepare", "kind": "coding", "module": "53", "params": {}})["error"] == "bad_request"
     assert b.book.approver.asked == []
 
@@ -149,3 +149,14 @@ def test_clear_flow_only_confirms_the_clear_codes_prompt():
     assert not _is_clear_dialog(dlg("Clear codes?", ["Yes", "No"], owner=6), 5)
     assert not _is_clear_dialog(dlg("Clear codes?", ["Yes", "Continue"]), 5)
     assert not _is_clear_dialog(dlg("Clear codes?", ["Yes", "No"], extra_kind="edit"), 5)
+
+
+def test_a_new_plan_for_the_same_change_gets_its_own_approval(make_bridge):
+    # Each plan is approved once; repeating the same change (e.g. a function test) needs a new plan and a
+    # new "yes" in the dialog, and must not be refused just because the parameters are equal.
+    b = make_bridge(answers=[True, True])
+    for _ in range(2):
+        b.handle("module", {"action": "open", "address": "53"})  # same vehicle identity both times
+        plan = prepare(b, "output_test", {"test": "Parking brake motor left", "run_seconds": 0})
+        assert b.handle("change", {"action": "execute", "plan_id": plan["plan_id"]})["ok"]
+    assert len(b.vcds.commits) == 2 and len(b.book.approver.asked) == 2

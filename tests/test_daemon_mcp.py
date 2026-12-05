@@ -181,3 +181,20 @@ def test_mcp_screenshot_never_sends_pixels(monkeypatch, tmp_path):
     r = mcp_server.vcds_screenshot()
     assert isinstance(r, dict) and r["path"] == str(png) and "image" not in str(type(r)).lower()
     assert "vcds_inspect" in r["note"]
+
+
+def test_instructions_make_the_agent_ask_for_its_permissions_once():
+    # The user decides per session: standing permission to clear codes / prepare changes, or ask every time.
+    # The desktop dialog stays per change whatever the answer.
+    from vcds_bridge import mcp_server
+    text = mcp_server.INSTRUCTIONS.lower()
+    assert "start of the session" in text and "every time" in text
+    assert "desktop dialog" in text and "each change" in text
+    assert "standing permission" in mcp_server.vcds_clear_codes.__doc__
+
+
+def test_change_schema_offers_only_implemented_kinds():
+    import typing
+    from vcds_bridge import flows, mcp_server
+    kinds = set(typing.get_args(typing.get_args(typing.get_type_hints(mcp_server.vcds_change)["kind"])[0]))
+    assert kinds == set(flows.REQUIRED_PARAMS)

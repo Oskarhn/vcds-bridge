@@ -466,7 +466,7 @@ def _selector_list(sess: Session):
     sel = sess.find("amv_selector")
     lst = sel and next((c for c in sel.controls if c.kind == "listview" and c.visible), None)
     if lst is None:
-        raise BridgeError("stale_view", "open the channels first: vcds_measure(action='channels', address=..)")
+        raise BridgeError("bad_request", "AMV is not open: give address= (the module) and the bridge opens it")
     return lst
 
 
@@ -774,7 +774,7 @@ def measure_log(sess: Session, seconds: float = 10.0) -> dict:
     """Log the currently selected AMV channels via Log -> Start/Stop; parse the CSV VCDS writes."""
     sess.snapshot()
     if sess.find("amv") is None:
-        raise BridgeError("stale_view", "open Advanced Measuring Values and select channels first")
+        raise BridgeError("bad_request", "AMV is not open: give address= (the module) and the bridge opens it")
     dirs = _logs_dirs(sess)
     started = time.time()
     sess.press("Log", screen="amv", settle=1.5, fresh=True)
@@ -819,7 +819,7 @@ def amv_snapshot(sess: Session) -> dict:
     sess.snapshot()
     scr = sess.find("amv")
     if scr is None:
-        raise BridgeError("stale_view", "AMV screen is not open")
+        raise BridgeError("bad_request", "AMV is not open: give address= (the module) and the bridge opens it")
     out = []
     for c in scr.controls:
         if c.kind == "listview" and c.visible:
@@ -903,8 +903,6 @@ def build_plan(sess: Session, kind: str, module: str | None, params: dict, expec
                preconditions: list[str]) -> ChangePlan:
     if kind not in CHANGE_KINDS:
         raise BridgeError("bad_request", f"kind must be one of {sorted(CHANGE_KINDS)}")
-    if kind not in REQUIRED_PARAMS:
-        raise BridgeError("unsupported", f"{kind} has no automated flow yet; inspect the screen and use raw_click with approval")
     missing = [k for k in REQUIRED_PARAMS[kind] if k not in params]
     if missing:
         raise BridgeError("bad_request", f"{kind} requires params: {', '.join(missing)}")

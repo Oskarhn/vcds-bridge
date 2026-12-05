@@ -10,6 +10,7 @@ import json
 import os
 import platform
 import shlex
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,7 +38,6 @@ _default_runtime_dir()
 
 def pause(seconds: float) -> None:
     """Sleep scaled by VCDS_BRIDGE_PACE (tests on the simulator use 0)."""
-    import time
     if seconds > 0 and PACE > 0:
         time.sleep(seconds * PACE)
 

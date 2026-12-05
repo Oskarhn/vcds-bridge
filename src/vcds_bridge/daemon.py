@@ -86,7 +86,6 @@ def serve() -> None:
     listener = Listener(addr, authkey=authkey())
     if platform.system() != "Windows":
         os.chmod(addr, 0o600)
-    stop = threading.Event()
     print(f"vcds-bridge daemon listening on {addr} (backend={bridge.cfg.backend})", file=sys.stderr, flush=True)
     open_conns: dict[str, int] = {}  # client id -> open connections, to end a lease when its last one closes
     conns_lock = threading.Lock()
@@ -128,7 +127,7 @@ def serve() -> None:
         finally:
             os._exit(0)
     signal.signal(signal.SIGTERM, on_term)
-    while not stop.is_set():
+    while True:
         try:
             conn = listener.accept()
         except Exception as e:  # authentication failure etc.: keep serving

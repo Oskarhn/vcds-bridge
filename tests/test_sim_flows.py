@@ -506,3 +506,11 @@ def test_adaptation_read_lists_and_reads_channels_without_writing(make_bridge):
     assert rd(channel="Rear wiper")["error"] == "not_found"
     assert rd(channel="999")["error"] == "bad_request"
     assert b.vcds.commits == [] and b.book.approver.asked == []
+
+
+def test_measure_without_address_and_without_amv_asks_for_the_address(make_bridge):
+    # stale_view told the agent to re-inspect, which cannot help; the fix is to name the module.
+    b = make_bridge()
+    for action in ("select", "snapshot", "log"):
+        r = b.handle("measure", {"action": action, "channels": ["001-1"], "seconds": 0.1})
+        assert r["error"] == "bad_request" and "address" in r["message"], r

@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from collections import deque
-import contextlib
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -83,26 +83,24 @@ class Display:
                 self.proc.kill()
 
 
-def _pid_alive(pid: int) -> bool:
+def _pidfd(pid: int) -> int | None:
+    """A handle on this exact process, taken at adoption: unlike a pid it can never point at a reused number."""
     try:
-        return Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1][0] != "Z"
-    except (OSError, IndexError):
-        return False
+        return os.pidfd_open(pid)
+    except (ProcessLookupError, OSError):
+        return None
 
 
-def _terminate_pid(pid: int, timeout: float) -> None:
-    """SIGTERM a process that is not our child (adopted orphan), SIGKILL it if it lingers."""
+def _terminate_pidfd(fd: int, timeout: float) -> None:
+    """SIGTERM an adopted process (not our child) through its pidfd, SIGKILL it if it lingers."""
     try:
-        os.kill(pid, signal.SIGTERM)
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        if not select.select([fd], [], [], timeout)[0]:  # a pidfd turns readable when the process exits
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
     except ProcessLookupError:
-        return
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if not _pid_alive(pid):
-            return
-        time.sleep(0.1)
-    with contextlib.suppress(ProcessLookupError):
-        os.kill(pid, signal.SIGKILL)
+        pass  # already gone
+    finally:
+        os.close(fd)
 
 
 def _bridge_xvfb_pid(display: str) -> int | None:
@@ -167,7 +165,7 @@ class Session:
         self.current_module: dict = {}
         self._supports_snapshot = True
         self.helper_calls = 0
-        self.adopted: dict[str, int] = {}  # pids of an orphaned VCDS + Xvfb we took over
+        self.adopted: dict[str, int] = {}  # pidfds of an orphaned VCDS + Xvfb we took over
 
     # ------------------------------------------------------------- lifecycle
     def _helper_argv(self) -> list[str]:
@@ -236,7 +234,8 @@ class Session:
         # Left on our own Xvfb by a daemon that died: adopt it, so stop() cleans it up.
         xvfb_pid = _bridge_xvfb_pid(disp)
         if xvfb_pid:
-            self.adopted = {"vcds": vcds_pid, "xvfb": xvfb_pid}
+            self.adopted = {k: fd for k, fd in (("vcds", _pidfd(vcds_pid)), ("xvfb", _pidfd(xvfb_pid)))
+                            if fd is not None}
             note = "adopted a VCDS left on the bridge's private display; stop will close it"
         else:
             note = "VCDS was already open (likely from the desktop); attached to it instead"
@@ -294,8 +293,8 @@ class Session:
                 self.vcds_proc.kill()
         if self.display:
             self.display.stop()
-        for pid in self.adopted.values():  # VCDS first, then its Xvfb
-            _terminate_pid(pid, 10)
+        for fd in self.adopted.values():  # VCDS first, then its Xvfb
+            _terminate_pidfd(fd, 10)
         self.adopted = {}
 
     def vcds_running(self) -> bool:

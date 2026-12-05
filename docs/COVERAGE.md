@@ -1,54 +1,66 @@
 # Coverage matrix
 
-Scope of this matrix: **VCDS 26.9.0 (x64), Wine 11.22 runtime, Fedora 45, HEX-V2 (CB 0.4713.4, FW 0.258)**. Results on other versions are not covered by this matrix.
+Scope: **VCDS 26.9.0 (x64), Wine 11.22, Fedora 45, HEX-V2 (CB 0.4713.4, FW 0.258), Audi A6 C6 (4F) 3.2 FSI**. Other versions and cars are not covered.
 
 Status words:
 
-- **live**: done by the bridge against real VCDS, with the evidence named.
+- **live**: the bridge did it against real VCDS and the car (ignition on, engine running, parked). Evidence is named.
 - **live, no car**: real VCDS, but no ECU was involved.
-- **simulated**: run against `sim.py`, which proves the bridge's logic and not VCDS or a car.
-- **fixture**: parser checked against a sanitized or hand-written file.
-- **not verified**: code exists, but nothing has exercised it yet.
+- **simulated**: run against `sim.py`. That proves the bridge's logic, not VCDS or a car.
+- **fixture**: parser checked against a redacted real file or a hand-written one.
+- **not verified**: code exists, but nothing has exercised it.
 - **gap**: no working path yet.
 
-No row is 100 %. The "100 %" label is only allowed for a bounded matrix that was actually tested.
+No row claims 100 %. Evidence: `docs/process/a3-live.md` (sections §1–§11) and `docs/process/img/40-51`.
 
-## Screens and controls
+## Read functions
 
-| Screen                                                                 | Control / table                                                                    | Method                                             | Status                                                 | Evidence                                                | Limits                                                                |
-| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------- | --------------------------------------------------------------------- |
-| Main Screen                                                            | 8 push buttons, 6 group boxes, statics                                             | Win32 tree, `BM_CLICK` posted                      | live, no car                                           | `img/11-live-inspect-main.png`, `screens/*.json`        | duplicate "Auto-Scan" text resolved by kind                           |
-| Program Options                                                        | port radios (USB read), Test, Save/Apply/Cancel, tabs                              | Win32, `BM_GETCHECK`, `TCM_GETITEMW` cross-process | live, no car                                           | `img/12-live-port-test-no-adapter.png`                  | Save writes VCDS config (local, risk `config`)                        |
-| Port test dialog                                                       | message text                                                                       | `WM_GETTEXT` of statics                            | live, no car (with and without HEX-V2)                         | `12-live-port-test-no-adapter-dialog.png`               | with an interface answering, the result is a separate "Port Test" window, not a message box                      |
-| Select Control Module                                                  | 7 tabs, module buttons, Direct Entry + Go!                                         | Win32                                              | live, no car (opened, mapped)                          | `screens/select.json`                                   | opening a module needs the car                                        |
-| Auto-Scan                                                              | brand + chassis combo (312), Start/Stop, checkboxes, results, Save, Clear all DTCs | Win32, `CB_GETLBTEXT`                              | live, no car (opened, mapped)                          | `screens/auto-scan.json`                                | scan run needs the car                                                |
-| Applications                                                           | 16 buttons                                                                         | Win32                                              | live, no car (opened, mapped)                          | `screens/applications.json`                             | Transport Mode, Erase All DTCs, SFD and debug uploads are gated       |
-| SRI Reset                                                              | –                                                                                  | –                                                  | live, no car: only "Failure to communicate (-99)" seen | `screens/sri-reset.json`                                | gap: real SRI screen not seen yet                                     |
-| OBD-II                                                                 | –                                                                                  | –                                                  | not verified                                           |                                                         |                                                                       |
-| Open Controller                                                        | function buttons, controller info                                                  | Win32                                              | simulated                                              | `tests/test_sim_flows.py`                               | not verified                                                          |
-| Fault Codes                                                            | text area, freeze frame checkbox, Clear Codes - 05                                 | `WM_GETTEXT`, parser                               | simulated + fixture                                    | `test_read_faults_with_freeze_frame`, `test_parsers.py` | not verified                                                          |
-| Adv. Meas. Values                                                      | channel list, values, Log                                                          | `LVM_GETITEMTEXTW` cross-process, CSV log          | simulated + fixture                                    | `test_measure_channels_and_log`                         | not verified; list type on the real screen unknown (`LVS_OWNERDATA`?) |
-| Log dialog                                                             | Start/Stop/Done, CSV in `Logs\`                                                    | file export                                        | simulated + fixture                                    | `amv_log_synthetic.csv`                                 | not verified                                                          |
-| Basic Settings                                                         | procedure list, Go!                                                                | approval-gated flow                                | simulated                                              | `test_approvals.py`                                     | vehicle integration untested                                          |
-| Coding / Long Coding                                                   | coding field, Do It!                                                               | approval-gated, read-back verify                   | simulated                                              | `test_coding_is_verified_by_reading_back`               | vehicle integration untested                                          |
-| Adaptation                                                             | channel combo, new value, Do It!                                                   | approval-gated                                     | simulated                                              | `test_approvals.py`                                     | vehicle integration untested                                          |
-| Output Tests                                                           | test list, Start/Stop                                                              | approval-gated                                     | simulated                                              | `test_approvals.py`                                     | vehicle integration untested                                          |
-| Security Access, Advanced ID, Readiness, Meas. Blocks, Supported Codes | –                                                                                  | generic inspect/act                                | not verified                                           |                                                         |                                                                       |
-| Controller Channels Map                                                | Applications button                                                                | generic inspect/act (read tool)                    | not verified                                           |                                                         | needs the car                                                         |
+| Function                                   | Status                                                      | Evidence                                                | Limits                                                             |
+| ------------------------------------------ | ----------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------ |
+| Port test (adapter vs. car power)          | live                                                        | a3 §1, §11; `test_port_test_separates_adapter_from_car` | –                                                                  |
+| Auto-Scan, saved export equals the screen  | live (27 modules, 33 faults, 102 s)                         | a3 §2, `img/41`                                         | export appended per VIN+km; only this run's scan is used           |
+| Fault codes with status and freeze frame   | live (53, 01, 03, 61, 76)                                   | a3 §3; counts equal Auto-Scan                           | waits for enabled functions and finished CAN init                  |
+| Unreachable module, VCDS busy, bus down    | live                                                        | a3 §3–§4, `img/40`                                      | `vcds_busy`, `no_communication`, `no_vehicle`                      |
+| AMV: channel list longer than the screen   | live (36 rows, 23 visible, complete, no duplicates)         | a3 §5.1, `img/44`                                       | –                                                                  |
+| AMV: select 1–12 channels                  | live (7 on 53, 3.2 s)                                       | a3 §5.1                                                 | checkbox state read back                                           |
+| AMV: snapshot of values                    | live                                                        | a3 §5.2, `img/43`, `img/45`                             | list-view text, no OCR                                             |
+| AMV: CSV log, compared with VCDS's own CSV | live (44 samples in 10 s, first row equals snapshot)        | a3 §5.2–§5.5; fixture `amv_log_4f_epb_advmb.csv`        | appended files are cut at this run's offset                        |
+| Measuring Blocks, 1–3 groups               | live (53, groups 1–3 equal AMV)                             | a3 §6, `img/46-47`                                      | presses only with read-mode proof; reopens per call                |
+| Advanced Identification                    | live (53, 21 lines)                                         | a3 §9                                                   | –                                                                  |
+| Readiness (VAG)                            | live (01, 9 pairs)                                          | a3 §9, `img/48-49`                                      | _Set Readiness_ gated                                              |
+| Supported Codes                            | live: _Function Not Available_ on 53 and 01 → `unsupported` | a3 §9                                                   | no module on this car offers it                                    |
+| Generic OBD-II, modes 3 and 1-01           | live (7E8)                                                  | a3 §9                                                   | other read modes allowed but not run; via `vcds_act` + `vcds_read` |
+| Gateway Installation List                  | live (29 modules, consistent with Auto-Scan)                | a3 §9                                                   | via `vcds_act` + `vcds_read`                                       |
+| SRI values (17)                            | live (10 channels read)                                     | a3 §10, `img/51`                                        | –                                                                  |
+| Controller Channel Map                     | not run                                                     | a3 §9                                                   | _Maps_ window is fully gated (holds _Restore Adaptations_)         |
+| Adaptation values (read only)              | gap                                                         | a3 §10                                                  | _Read_/_Up_/_Dn_ are gated; needs the user's decision              |
+
+## Write screens (gate)
+
+Every screen below was opened, inspected and closed without a commit. One refused commit click was made on each.
+
+| Screen                                     | Commit tried    | Result                           | Evidence                                    |
+| ------------------------------------------ | --------------- | -------------------------------- | ------------------------------------------- |
+| Coding (53), plus label-file help window   | _Do It!_        | `approval_required`              | a3 §10                                      |
+| Adaptation (53)                            | _Save_, _Read_  | `approval_required`              | a3 §10                                      |
+| Output Tests (53)                          | _Start_         | `approval_required`              | a3 §10                                      |
+| Basic Settings (53), after the EPB warning | _Go!_, Enter    | `approval_required`              | a3 §10, `img/50`                            |
+| Security Access (53)                       | _Do it!_        | `approval_required`              | a3 §10                                      |
+| SRI Reset (17)                             | _Perform SRI_   | `approval_required`              | a3 §10, `img/51`                            |
+| Readiness (01)                             | _Set Readiness_ | `approval_required`              | a3 §8, `img/48`                             |
+| Applications, Maps, Options                | none clicked    | classified `write` where unknown | a3 §8–§10                                   |
+| Approved change, end to end                | –               | simulated only                   | `test_approvals.py`; no car change was made |
 
 ## Cross-cutting behaviour
 
-| Behaviour                                                                    | Status                                                     | Evidence                                                        |
-| ---------------------------------------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------- |
-| Adapter found vs. car answers kept apart                                     | live, no car (both branches: not found, and HEX-V2 found with VBat 0.01 V) | `12-live-port-test-*`, `test_port_test_real_dialog_without_car` |
-| Modal blocks its owner, `modal_blocked`                                      | live (port test) + simulated                               | `test_modal_blocked_owner_and_is_handled`                       |
-| Stale refs refused (`stale_view`)                                            | simulated                                                  | `test_stale_ref_is_rejected`                                    |
-| Ambiguous selector (`ambiguous_control`)                                     | simulated + live main screen                               | `test_ambiguous_selector_is_reported`, CLI test                 |
-| Write gate on click/key/mouse                                                | simulated                                                  | `test_write_buttons_are_blocked_without_approval`               |
-| Approval: deny, missing, changed state/params, reuse, success (4 categories) | simulated                                                  | `test_approvals.py` (19 tests)                                  |
-| Two clients, one session (lease)                                             | simulated through the real daemon                          | `test_two_clients_share_one_session_with_lease`                 |
-| Lost daemon connection                                                       | real daemon                                                | `test_lost_daemon_connection_is_reported`                       |
-| Helper hang means `unknown_outcome`, no retry, restart                       | simulated                                                  | `test_helper_hang_gives_unknown_outcome_and_recovers`           |
-| Installed CLI                                                                | real daemon, sim backend                                   | `test_installed_cli_roundtrip`                                  |
-| MCP `initialize` / `tools/list` / `tools/call` over stdio                    | SDK client: sim backend, and live against real VCDS with the HEX-V2 (port test)                                    | `test_mcp_stdio_initialize_list_call`                           |
-| MCP registered in Claude Code, Codex, Antigravity                            | live config, `list` shows enabled                          | build log step 6                                                |
+| Behaviour                                                           | Status                     | Evidence                                                         |
+| ------------------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------- |
+| Unknown button on a read screen is `write` (fail closed)            | live + simulated           | a3 §8; `test_unknown_button_on_a_read_screen_fails_closed`       |
+| Read mode of the shared MB/BS window proven only by its toggle      | live                       | a3 §6, §10                                                       |
+| VIN redacted in every MCP result                                    | live (0 leaks)             | a3 §2                                                            |
+| Busy VCDS: helper probe, busy-aware waits                           | live                       | a3 §3; helper 0.5.0+                                             |
+| Modeless windows (Session Log, AMV selector) never block navigation | live + simulated           | a3 §2, §5.1                                                      |
+| Adopted VCDS/Xvfb signalled through pidfd                           | simulated (real processes) | a3 §7; `test_orphans.py`                                         |
+| Lease, approvals, stale refs, `unknown_outcome`                     | simulated                  | `test_approvals.py`, `test_gate_attacks.py`, `test_sim_flows.py` |
+| MCP over stdio from a real agent (Claude Code, `claude -p`)         | live                       | a3 §11                                                           |
+| MCP registered in Claude Code, Codex, Antigravity                   | live config                | build log step 6                                                 |

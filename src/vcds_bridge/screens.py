@@ -20,7 +20,7 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
         (r"Main Screen", "main", "read"),
         (r"Program Options", "options", "config"),
         (r"^VCDS( Release [\d.]+)?:\s+Port Test$", "port_test_result", "read"),  # result when an interface answers
-        (r"Enter Vehicle Data", "save_dialog", "read"),  # Auto-Scan Save dialog (local file only)
+        (r"^Enter Vehicle Data$", "save_dialog", "read"),  # Auto-Scan Save dialog (local file only)
         (r"Select Control Module", "select_module", "navigate"),
         (r"Auto-?Scan", "autoscan", "read"),
         (r"Fault Codes?", "fault_codes", "read"),
@@ -89,16 +89,15 @@ SCREEN_BUTTONS = {
     "options": {"test", "apply"},  # port test, local settings
     "session_log_close": {"yes", "no"},  # closes or keeps the local log file
     "port_test_result": {"ok"},  # information window (see plain_box below)
-    "save_dialog": {"ok"},  # Auto-Scan "Enter Vehicle Data": names the local log file
 }
-PLAIN_BOX_SCREENS = ("port_test_result", "save_dialog")  # their OK counts only on an exactly plain box
+PLAIN_BOX_SCREENS = ("port_test_result",)  # their OK counts only on an exactly plain box
 
 
 def plain_box(screen: "Screen") -> bool:
     """Only OK/Cancel, static/edit/push controls, and no commit words in the message."""
     return (all(c.kind in ("static", "edit", "push", "groupbox") for c in screen.controls)
             and {c.label.lower() for c in screen.controls if c.kind == "push"} <= {"ok", "cancel"}
-            and not CONFIRM_WORDS.search(screen.message_text or ""))
+            and not CONFIRM_WORDS.search(" ".join(c.text for c in screen.controls if c.kind == "static")))
 
 # Words in a dialog that make its OK/Yes a commit.
 CONFIRM_WORDS = re.compile(

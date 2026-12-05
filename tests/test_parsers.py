@@ -236,7 +236,7 @@ def test_information_and_local_save_windows_keep_their_ok():
     # Regression from failing read screens closed: Port Test (live, titled) and the Auto-Scan save dialog
     # (live mapping 0c55bfc, local file only) are dismissed with OK by the flows.
     from vcds_bridge.screens import Control, Screen, control_risk
-    for sid in ("port_test_result", "save_dialog"):
+    for sid in ("port_test_result",):
         b = Control(hwnd=10, window=1, cls="Button", text="OK", id=1, visible=True, enabled=True,
                     rect=[0, 0, 50, 20], kind="push")
         s = Screen(hwnd=1, title="t", screen_id=sid, risk="read", owner=0, enabled=True, modal_over=None,
@@ -252,14 +252,32 @@ def test_ok_is_navigation_only_on_exactly_shaped_information_windows():
     assert classify_window("Coding: Run Port Test", ["OK"], control_kinds=["static", "push"])[0] != "port_test_result"
     assert classify_window("About to reset adaptation", ["OK"], control_kinds=["static", "push"])[0] != "about"
 
-    def ok_risk(sid, extra=(), message="Port Status: OK"):
+    def ok_risk(sid, extra=()):
         ctl = [Control(hwnd=10 + i, window=1, cls="Button", text=t, id=1 + i, visible=True, enabled=True,
                        rect=[0, 0, 50, 20], kind=k) for i, (t, k) in enumerate([("OK", "push"), *extra])]
         s = Screen(hwnd=1, title="t", screen_id=sid, risk="read", owner=0, enabled=True, modal_over=None,
-                   controls=ctl, message_text=message)
+                   controls=ctl)
         return control_risk(s, ctl[0])
     assert ok_risk("port_test_result") == "navigate"
     assert ok_risk("port_test_result", [("Reset", "push")]) == "write"  # extra button: not a plain box
     assert ok_risk("port_test_result", [("", "combobox")]) == "write"
-    assert ok_risk("port_test_result", message="Write new coding?") == "write"
     assert ok_risk("about") == "write"
+
+
+def test_save_dialog_ok_stays_gated_and_plain_box_reads_the_statics():
+    # Security review: no live record of the save dialog's controls, so its OK has no exception; and the
+    # commit-word check must use the window's own statics, not a message field that may be empty.
+    from vcds_bridge.screens import Control, Screen, classify_window, control_risk
+    assert classify_window("Coding: Enter Vehicle Data", ["OK"], control_kinds=["static", "push"])[0] != "save_dialog"
+
+    def ok_risk(sid, statics):
+        ctl = [Control(hwnd=10, window=1, cls="Button", text="OK", id=1, visible=True, enabled=True,
+                       rect=[0, 0, 50, 20], kind="push")]
+        ctl += [Control(hwnd=20 + i, window=1, cls="Static", text=t, id=-1, visible=True, enabled=True,
+                        rect=[0, 0, 50, 20], kind="static") for i, t in enumerate(statics)]
+        s = Screen(hwnd=1, title="t", screen_id=sid, risk="read", owner=0, enabled=True, modal_over=None,
+                   controls=ctl, message_text="")
+        return control_risk(s, ctl[0])
+    assert ok_risk("save_dialog", ["VIN:", "Mileage:"]) == "write"
+    assert ok_risk("port_test_result", ["Port Status: OK"]) == "navigate"
+    assert ok_risk("port_test_result", ["Reset coding now?"]) == "write"

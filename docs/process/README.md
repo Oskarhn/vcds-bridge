@@ -129,3 +129,32 @@ Part B measured where the time and tokens go and cut the two biggest costs:
 | `vcds_inspect` with a function screen open | 15 760 chars | 2 276 chars |
 
 From the agent's side the four E2E runs took 29–129 s, 4–12 tool calls and $0.07–0.21. Tool results were 2.3k–4.7k tokens. Most of the cost is the agent's own context (34k–38k tokens of cache writes for the system prompt and tool list) and its answer (1.8k–3.6k tokens).
+
+## 9. Review pass: waiting on the car, not on the bridge
+
+Every line of code was read again with one question in mind: when a read is slow, is the car slow, or is the bridge? To measure only the bridge, the simulator ran with real pacing (`VCDS_BRIDGE_PACE=1`). The simulator answers at once, so whatever time a sequence still takes is time the bridge adds. The sequence was start, port test, Auto-Scan, faults on 53 twice, Advanced ID, AMV channels, Measuring Blocks and an adaptation read. It took 15.9 s, and a profile of every sleep showed where:
+
+| Where | Before | Why |
+| --- | --- | --- |
+| Reading a screen VCDS fills (faults, Advanced ID) | 6.3 s | three equal reads 0.7 s apart, so at least 2.1 s after the text was done |
+| Port test result | 1.5 s | three equal reads 0.5 s apart |
+| Settling after clicks | 7.5 s | at least 0.2 s per click; up to 1.5 s when a click opens no new window (Auto-Scan *Start*, *Go!*), even though a wait for the next screen follows anyway |
+| Waits for a screen | 0.5 s | first look only after the full interval |
+
+The changes:
+
+- A screen VCDS fills is read every 0.2 s until it holds still. When the content proves it is whole, 0.4 s of quiet is enough. For faults, that means the "N Faults Found" count matches the faults listed and each has a status line. For the port test, it means CAN and VBat are tested. For Advanced ID, it means VCDS's closing *VCDS Info* block is there; the order comes from a live read on 53. Content that proves nothing still gets 2 s.
+- A click that a wait for the next screen follows no longer settles first. A click that does change the windows settles in two 0.05 s polls.
+- `wait_for` polls after 0.1 s and backs off to its interval, so a screen that appears fast is seen fast. The Auto-Scan end check runs every second instead of every 2 s.
+
+The same sequence now takes 6.2 s. `tests/test_pacing.py` keeps it there on a virtual clock. It also checks that text which keeps changing is never cut short, and that a fault list without status lines waits the full 2 s.
+
+Not yet checked in the car: whether 0.4 s is enough after a complete fault list on a module that sends its freeze frames late. If it is not, the reads will be incomplete, and `complete` in the fault result is the first place to look. This is on the list for the next car session.
+
+Other findings from the review, all fixed:
+
+- `ApprovalBook` kept every approved digest for good, so the same change could never be approved again, not even with a new plan and a new click in the dialog. Each plan is now single-use on its own.
+- The agent instructions now ask the user once, at the start, whether the agent may clear fault codes and prepare changes for the whole session, or must ask every time. The desktop dialog stays per change.
+- `vcds_change` no longer offers `long_coding` and `service_reset`, which had no flow behind them and only returned `unsupported`.
+- Dead code removed: the `windows`/`tree` snapshot fallback (helper 0.4 and later always has `snapshot`), the unreachable `plan_get` op, a loose rule for untitled message boxes that no caller could reach, and an unused stop event in the daemon.
+- `measure` without an address and with no AMV open now returns `bad_request` with the fix ("give address="), not `stale_view`.

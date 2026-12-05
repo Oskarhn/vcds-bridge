@@ -70,4 +70,6 @@ Every screen below was opened, inspected and closed without a commit. One refuse
 | `measure` with an address opens that module's AMV, never another's | live + simulated | a3 §11; `test_measure_select_and_snapshot_open_the_named_module` |
 | Repeat reads on the open module do not reconnect | live A/B (35.0 s → 16.3 s, 133 → 70 calls) | a3 §13; `test_repeat_reads_on_the_open_module_do_not_reconnect` |
 | Parking-brake diagnosis by a real agent, read-only | live (4 runs) | a3 §11, `img/52` |
+| Reads wait on VCDS's content, not on fixed pauses (bridge-added time 15.9 s → 6.2 s) | simulated (virtual clock) | build log step 9; `test_pacing.py`; not yet timed in the car |
+| Agent asks once per session what it may do on its own; desktop dialog stays per change | MCP instructions | build log step 9; `test_instructions_make_the_agent_ask_for_its_permissions_once` |
 | MCP registered in Claude Code, Codex, Antigravity                   | live config                | build log step 6                                                 |

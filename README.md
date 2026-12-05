@@ -4,7 +4,7 @@ Let an AI agent drive the real Ross-Tech VCDS. The bridge reads the program's ow
 
 With the car connected and the ignition on, you type "find out what's wrong with my parking brake" in a normal agent chat. The agent starts VCDS, checks the adapter and the car, runs an Auto-Scan, picks the modules that matter for that chassis, reads fault codes with freeze frames and live values, and reports what the data supports and what it cannot decide. It asks you for physical help when a test needs it. Anything that can change the car goes through an approval dialog on your desktop.
 
-> **Status:** verified on Fedora 45 with VCDS 26.9.0 under Wine 11.22 and a HEX-V2 adapter (without a car). Main screen, Options, port test, Select Control Module, Auto-Scan and Applications have been exercised live; module screens and vehicle changes are verified against the simulator and are pending a live test in a real car. [`docs/COVERAGE.md`](docs/COVERAGE.md) has the exact matrix, and [`docs/process/`](docs/process/README.md) has the build log with screenshots.
+> **Status:** tested on Fedora 45 with VCDS 26.9.0 under Wine 11.22, a HEX-V2 adapter and an Audi A6 (4F). Every read function in the table below has run against the car, and a real agent diagnosed the parking brake on its own. Nothing has been written to the car yet: vehicle changes and clearing fault codes are tested on the simulator only. [`docs/COVERAGE.md`](docs/COVERAGE.md) has the exact matrix, and [`docs/process/`](docs/process/README.md) has the build log with screenshots.
 
 ![VCDS Main Screen captured by vcds-bridge](docs/process/img/01-main-screen-xvfb.png)
 
@@ -26,6 +26,7 @@ terminal ───────────────────────�
 
 - **Helper (`helper/vcdshelper.c`):** a small Windows program running next to VCDS. It lists windows and controls with class, ID, text, state and position. It presses buttons, sets text, selects tabs and list items, reads list views and combo boxes page by page, and captures one window to PNG. It only binds to a `VCDS.EXE` process.
 - **Daemon:** owns the single VCDS window and the HEX-V2. Agent clients each start their own MCP process, so without one owner they would fight over the adapter. One client at a time holds a lease for actions, and everyone can read.
+- **Pacing:** the bridge waits for what VCDS shows, not for fixed delays. A screen that VCDS fills while it talks to the car is read until it holds still, and once its content proves it is complete (the fault count matches the faults listed, for example) a short check is enough. Most of the time a read takes is the time the car needs to answer.
 - **Results:** come from VCDS's own exports where they exist. The Auto-Scan text is saved to `Logs\` and checked against the run, and measuring-value logs come from VCDS's CSV export. Otherwise the values come from control text. Screenshots are for looking only. No value is ever read off an image.
 
 ## Install
@@ -94,11 +95,11 @@ Check with `claude mcp get vcds-bridge`, `codex mcp list` or `agy mcp list`.
 
 ### In an AI agent chat
 
-Plug the HEX-V2 into the car's OBD port and turn the ignition on (engine off), then ask in plain language:
+Plug the HEX-V2 into the car's OBD port and turn the ignition on (engine off), then ask in plain language. At the start the agent asks you once what it may do on its own this session: clear fault codes when it helps, and prepare changes, or ask you each time. Your answer never replaces the desktop dialog for a change.
 
 - *"Check that VCDS sees the adapter and the car."* → the agent runs `vcds_session(action="start")` and `vcds_port_test`, separating adapter detection from OBD power (`VBat`/`Vign`).
 - *"Find out what is wrong with my parking brake."* → the agent runs `vcds_autoscan`, checks whether this platform puts EPB in address `53` or `03` (MQB), reads detailed faults with freeze frames (`vcds_module`), and inspects live measuring values (`vcds_measure`).
-- *"Clear the fault codes in module 53."* → the agent asks you to confirm in chat before calling `vcds_clear_codes(address="53", user_confirmed=true)`, then reads the codes again.
+- *"Clear the fault codes in module 53."* → unless you gave it standing permission, the agent asks you in chat first. It reads and reports the codes, calls `vcds_clear_codes(address="53", user_confirmed=true)` and reads them again.
 - *"Put the rear brakes into service mode for pad change."* → the agent calls `vcds_change(action="prepare", ...)`, shows you the exact plan in chat, and only executes after you click **Approve** in the local desktop dialog.
 
 ### From the terminal (JSON CLI)
@@ -121,14 +122,14 @@ See [`examples/cli-read-only-diagnosis.sh`](examples/cli-read-only-diagnosis.sh)
 | `vcds_status`      | `status`                                            | session, adapter (last port test), vehicle state, lease                                 |
 | `vcds_session`     | `start [--visible] [--attach]`, `stop`              | start VCDS hidden (or visible, or attach to one you opened)                             |
 | `vcds_inspect`     | `inspect`                                           | every window and control with `ref`, kind, text, state, context and risk                |
-| `vcds_act`         | `act click/set_text/select/key/mouse/close/command` | any button, field, tab or list on the current screen                                    |
+| `vcds_act`         | `act click/set_text/select/check/key/mouse/close/command` | any button, field, tab or list on the current screen                                    |
 | `vcds_read`        | `read REF`, `artifact PATH`                         | page through lists, tables, text and saved exports                                      |
-| `vcds_screenshot`  | `screenshot`                                        | PNG of one VCDS window                                                                  |
+| `vcds_screenshot`  | `screenshot`                                        | PNG of one VCDS window, saved locally; the agent gets the path, not the picture          |
 | `vcds_port_test`   | `port-test`                                         | adapter found vs. car power (VBat, Vign, K-line, CAN)                                   |
 | `vcds_autoscan`    | `autoscan`                                          | full scan, saved and parsed                                                             |
-| `vcds_module`      | `module open/close/faults ADDR`                     | open a module, read faults with status and freeze frame                                 |
-| `vcds_measure`     | `measure channels/snapshot/log`                     | Advanced Measuring Values: the channel list, current values and the CSV log             |
-| `vcds_clear_codes` | `clear-codes ADDR --user-confirmed`                 | clear codes after the user said yes in chat                                             |
+| `vcds_module`      | `module open/close/faults/read ADDR`                 | faults with status and freeze frame; read Advanced ID, Readiness, Supported Codes or adaptation channel values |
+| `vcds_measure`     | `measure channels/select/snapshot/log/blocks`       | Advanced Measuring Values (channel list, 1–12 shown, values, CSV log) and classic Measuring Blocks |
+| `vcds_clear_codes` | `clear-codes ADDR --user-confirmed`                 | clear codes once the user agreed in chat, or gave standing permission for the session   |
 | `vcds_change`      | `change prepare/execute`                            | Basic Settings, Coding, Adaptation, Output Tests and other commits, with local approval |
 
 Errors carry a code and a concrete next step: `no_vehicle`, `no_adapter`, `no_communication`, `stale_view`, `ambiguous_control`, `modal_blocked`, `incomplete_data`, `unknown_outcome`, `approval_required`, `approval_denied`, `approval_invalidated`, `session_busy`. A command that timed out with an unknown effect is never repeated automatically.
@@ -137,14 +138,15 @@ Errors carry a code and a concrete next step: `no_vehicle`, `no_adapter`, `no_co
 
 - Every control is classed as `read`, `navigate`, `staging`, `clear_codes` or `write`, from its screen and label. A commit button (`Do It!`, `Go!` in Basic Settings, `Start` in Output Tests, Transport Mode, ...) cannot be pressed through `vcds_act`. Neither can the keystroke or `WM_COMMAND` that would trigger it. Enter in a dialog presses its default button, so a key counts as the riskiest button on that screen.
 - `vcds_change prepare` returns the plan: vehicle session, redacted VIN, module, part number, exact VCDS function, parameters, expected effect and preconditions. `execute` checks that nothing changed, then shows a **zenity dialog on your desktop**. Only a click there approves, once. It saves the "before" data and verifies by reading back.
-- Fault codes: the agent asks in chat first, and `vcds_clear_codes` requires `user_confirmed=true`. It reads the codes before and after.
+- Fault codes: `vcds_clear_codes` requires `user_confirmed=true`, which the agent may pass only after you agreed in chat, either to this clear or once for the whole session. It reads the codes before and after.
+- Changes need the desktop dialog every time. A standing permission in chat lets the agent prepare a change without asking first; it cannot approve one.
 - Limits: this protects against an agent that only has the MCP tools, and against mistakes. An agent that can also run arbitrary shell commands on your machine can do anything you can. Do not give such an agent unattended access to a car.
 - VIN, measurements and logs stay local in `~/.local/state/vcds-bridge/runs/`. Test fixtures in this repo are sanitized.
 
 ## Tests
 
 ```bash
-uv run pytest            # 57 tests: parsers, simulator flows, approvals, daemon, installed CLI, MCP stdio
+uv run pytest            # parsers, safety gate, simulator flows, pacing, approvals, daemon, installed CLI, MCP stdio
 examples/agent-e2e-sim.sh examples/scenarios/a3-8v-mqb-epb03-fault.json /tmp/run   # real agent, simulated car
 ```
 

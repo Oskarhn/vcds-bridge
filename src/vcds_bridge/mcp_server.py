@@ -25,8 +25,9 @@ Typical diagnosis:
    whether the car side is powered. Adapter found does not mean the ECUs answer.
 3. vcds_autoscan: saves and parses a full scan (chassis, installed modules, faults). This decides which
    modules exist; never assume.
-4. vcds_module(action="faults", address=..) for detail with status and freeze frame; vcds_measure for live
-   values (channels -> select in the screen -> snapshot/log).
+4. vcds_module(action="faults", address=..) for detail with status and freeze frame; action="read" for
+   Advanced ID, Readiness or adaptation channel values; vcds_measure for live values (channels -> select ->
+   snapshot/log).
 5. Report: per finding the module, code or channel, the value that supports it, and what VCDS data cannot
    decide (mechanical state, wiring under load, etc.). Ask the user for physical checks when needed.
 

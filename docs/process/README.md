@@ -95,3 +95,36 @@ A full line-by-line review before the first car test caught and fixed several is
 - **Titled message boxes:** real VCDS dialogs like `VCDS: Interface Check` carry a non-empty title. `classify_window()` now recognizes standard Win32 message boxes (only statics and standard dialog buttons) while keeping unknown dialogs with inputs fail-closed.
 - **Wine fonts and capture reliability:** unpacking Fedora's Wine font packages (including `marlett.ttf` and `tahoma.ttf`) into the local runtime and enabling ClearType (`scripts/fix-wine-fonts.sh`) fixed jagged text and missing window buttons. Checking `/proc` on Linux before probing avoids starting Wine's desktop on `:0`, which previously caused black Xvfb captures.
 - **Single-round-trip snapshots and flow efficiency:** adding a `snapshot` op to `vcdshelper.exe` (v0.4.0) and removing duplicate snapshots/re-opens cut helper IPC round-trips by 72–85% across all diagnostic flows without altering any safety gate.
+
+## 8. In the car (A3), and the optimisation pass (Part B)
+
+The full log of the in-car work is in [a3-live.md](a3-live.md), with screenshots `img/40`–`img/52`. All of it was read-only. The car stood in Park with the engine running, and nothing on it was changed. [COVERAGE.md](../COVERAGE.md) lists every function with its status and evidence.
+
+What it covers:
+
+- Port test, Auto-Scan, fault codes on five modules, AMV with the long-list proof and VCDS's own CSV as reference, Measuring Blocks, Advanced ID, Readiness, OBD-II, Gateway list and SRI values.
+- Seven write screens opened, read and closed. A commit click was refused on each one.
+- A real agent diagnosing the parking brake through MCP, four times. Each run turned up something to fix.
+
+Bugs found in the car and fixed with a regression test first:
+
+| Found by | Problem | Fix |
+|---|---|---|
+| AMV live | The channel selector is a separate modeless window, so `back` looped on it | modeless windows are skipped when looking for the active screen |
+| AMV log | VCDS appends to the same CSV, so a second log mixed in the first run's samples | only the bytes after this run's start offset are parsed |
+| Readiness | *Set Readiness* was clickable as navigation | read screens fail closed: only allowlisted buttons count as navigation |
+| E2E run 1 | The Port Test *OK* was gated after that change | exact-shape information windows only (`plain_box`) |
+| E2E run 2 | The agent read the VIN off a screenshot | MCP screenshots return the local path only |
+| Simulator check | `clear_codes` would have taken its own Fault Codes window for a strange dialog | the owned window is excluded; the simulator now keeps the controller window open |
+| E2E run 4 | `measure snapshot` naming 03 could read the AMV still open on 53 | `measure` with an address opens that module's AMV |
+
+Part B measured where the time and tokens go and cut the two biggest costs:
+
+| Measure | Before | After |
+|---|---:|---:|
+| Five reads on module 53 (2× faults, 2× channels, 1× blocks), time | 35.0 s | 16.3 s |
+| Same, helper round-trips | 133 | 70 |
+| Second `measure channels` on 53 | 6 983 ms | 85 ms |
+| `vcds_inspect` with a function screen open | 15 760 chars | 2 276 chars |
+
+From the agent's side the four E2E runs took 29–129 s, 4–12 tool calls and $0.07–0.21. Tool results were 2.3k–4.7k tokens. Most of the cost is the agent's own context (34k–38k tokens of cache writes for the system prompt and tool list) and its answer (1.8k–3.6k tokens).

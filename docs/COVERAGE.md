@@ -11,7 +11,7 @@ Status words:
 - **not verified**: code exists, but nothing has exercised it.
 - **gap**: no working path yet.
 
-No row claims 100 %. Evidence: `docs/process/a3-live.md` (sections §1–§11) and `docs/process/img/40-51`.
+No row claims 100 %. Evidence: `docs/process/a3-live.md` (sections §1–§13) and `docs/process/img/40-52`.
 
 ## Read functions
 
@@ -50,6 +50,7 @@ Every screen below was opened, inspected and closed without a commit. One refuse
 | Readiness (01)                             | _Set Readiness_ | `approval_required`              | a3 §8, `img/48`                             |
 | Applications, Maps, Options                | none clicked    | classified `write` where unknown | a3 §8–§10                                   |
 | Approved change, end to end                | –               | simulated only                   | `test_approvals.py`; no car change was made |
+| Clear codes                                | –               | simulated only (never run live)  | `test_clear_codes_needs_user_confirmation`; a3 §12 |
 
 ## Cross-cutting behaviour
 
@@ -63,4 +64,10 @@ Every screen below was opened, inspected and closed without a commit. One refuse
 | Adopted VCDS/Xvfb signalled through pidfd                           | simulated (real processes) | a3 §7; `test_orphans.py`                                         |
 | Lease, approvals, stale refs, `unknown_outcome`                     | simulated                  | `test_approvals.py`, `test_gate_attacks.py`, `test_sim_flows.py` |
 | MCP over stdio from a real agent (Claude Code, `claude -p`)         | live                       | a3 §11                                                           |
+| Auto-Scan save dialog (*Enter Vehicle Data*) recognised by exact shape | live | a3 §11; `test_live_autoscan_save_dialog_is_recognised_only_by_its_exact_shape` |
+| MCP screenshots return the local path only (pixels can show the VIN) | simulated + live E2E | a3 §11; `test_mcp_screenshot_never_sends_pixels` |
+| `inspect` omits controls of windows blocked under the active one | live (15.8k → 2.3k chars) | a3 §11; `test_inspect_lists_blocked_windows_without_their_controls` |
+| `measure` with an address opens that module's AMV, never another's | live + simulated | a3 §11; `test_measure_select_and_snapshot_open_the_named_module` |
+| Repeat reads on the open module do not reconnect | live A/B (35.0 s → 16.3 s, 133 → 70 calls) | a3 §13; `test_repeat_reads_on_the_open_module_do_not_reconnect` |
+| Parking-brake diagnosis by a real agent, read-only | live (4 runs) | a3 §11, `img/52` |
 | MCP registered in Claude Code, Codex, Antigravity                   | live config                | build log step 6                                                 |

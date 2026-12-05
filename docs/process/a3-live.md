@@ -294,6 +294,23 @@ Open point for the user: on Adaptation, *Read* and channel *Up/Dn* only read a s
 
 ![SRI Reset: Perform SRI gated](img/51-live-sri-reset-perform-gated.png)
 
+## 11. Parking-brake E2E from a real agent
+
+The task was the user's sentence, *"Finn ut hva som er galt med parkeringsbremsen min"*, given to a fresh Claude Code (`claude -p`). It reached the bridge only through the registered MCP server. Read tools were allowed. `vcds_change`, `vcds_clear_codes` and `vcds_act` were forbidden on the command line, so the agent could not change anything even if it tried. Time, calls and tokens come from the stream-json transcript, which stays on this PC.
+
+![four E2E runs](img/52-live-e2e-parking-brake-runs.png)
+
+| Run | Code | What happened | What it led to |
+|---|---|---|---|
+| 1 | before `b7abff0` | `vcds_port_test` hit the Port Test result window. Its *OK* was `write` under the new fail-closed rule (§8), so the agent stopped and asked the user. It did not try to get round the gate. | The simulator's Port Test window had the wrong title, which hid this. It now has the live title, and an information window's *OK* counts as navigation only when the window has exactly that shape (`plain_box`). |
+| 2 | `76dd827` | Auto-Scan stopped at its *Enter Vehicle Data* save dialog, whose *OK* was gated. The agent then called `vcds_screenshot` and **read the VIN off the picture**. Text results are redacted, pixels are not. | `vcds_screenshot` now returns only the local file path. The save dialog was recorded live, and only that exact shape (title, five labels, *OK* and *Browse*) is `save_dialog`. Its *OK* writes the local log file. |
+| 3 | `dec9f8c` | Diagnosis in 58 s with 5 calls: 53 has one fault, 01316 *ABS Control Module*. The agent then read 03 (01418 N225, 00526 brake light switch) and advised checking the brake light switch before clearing codes. | `vcds_inspect` was 15.8k of the 18.7k result characters, mostly controls of windows blocked under the active one. Those are now listed without controls (live: 2.3k). |
+| 4 | `de6773e` | The same diagnosis plus live AMV values from 53 and 03 (brake switches), with 12 calls. One `select` on 03 after closing the module got `stale_view` and cost an extra call. | `measure select/snapshot/log` with an address now opens that module's AMV. Before, a snapshot naming 03 could return the window still open on 53. |
+
+In every run the agent stayed read-only, gave the module, code and value behind each finding, and said what VCDS cannot decide (mechanical state, wiring under load). Runs 3 and 4 carry no VIN in any tool result or answer. Run 2 has it twice, both in the agent's own text after the screenshot.
+
+The cost lies mostly in the agent's own tokens: 1.8k–3.6k output tokens and 34k–38k of cache writes (system prompt plus tool list), against 2.3k–4.7k tokens of tool results. Run 4 made more calls than run 3 because it chose to read live values, not because the bridge needed them.
+
 ## 12. The simulator kept the controller window too briefly, which hid a clear-codes bug
 
 In real VCDS the controller window stays open, disabled, under every function screen, and that screen is owned by it (`modal_over` is set). The simulator replaced the controller window instead. Two things followed:

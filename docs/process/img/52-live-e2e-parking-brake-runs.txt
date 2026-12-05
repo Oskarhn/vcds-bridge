@@ -1,0 +1,6 @@
+$ uv run python e2e/table.py e2e
+run       s calls result chars out tok cache wr    USD  outcome
+1        29     5        17307    1816    33986  0.166  stopped: Port Test OK gated
+2       129     4        15449    1994     8708  0.066  stopped: save dialog OK gated
+3        58     5        18719    2981    38117  0.195  diagnosis: 53 01316 -> ABS 03
+4        82    12         9271    3586    35451  0.213  diagnosis + live values 53/03

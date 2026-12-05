@@ -18,7 +18,7 @@ from .errors import BridgeError
 from .screens import parse_ref, resolve
 from .session import Session
 
-READ_ONLY_OPS = {"status", "inspect", "read", "screenshot", "events", "artifact", "lease", "plan_get",
+READ_ONLY_OPS = {"status", "inspect", "read", "screenshot", "events", "artifact", "lease",
                  "accessibility"}
 LEASE_TTL = 120.0
 
@@ -260,9 +260,6 @@ class Bridge:
         if action == "execute":
             return flows.execute_plan(s, self.book, self.book.get(plan_id))
         raise BridgeError("bad_request", "action must be prepare|execute")
-
-    def op_plan_get(self, plan_id: str) -> dict:
-        return {"plan": self.book.get(plan_id).public()}
 
     def op_artifact(self, path: str, offset: int = 0, limit: int = 200) -> dict:
         p = Path(path).resolve()

@@ -215,21 +215,6 @@ def test_invalid_inputs_return_structured_errors(make_bridge, tmp_path):
     assert b.handle("artifact", {"path": str(tmp_path / "runs" / "missing.txt")})["error"] == "not_found"
 
 
-def test_snapshot_falls_back_to_windows_and_tree(make_bridge):
-    b = make_bridge()
-    orig = b.session.helper.call
-
-    def no_snapshot(op, timeout=10.0, **args):
-        if op == "snapshot":
-            return {"ok": False, "error": "bad_request", "message": "unknown op"}
-        return orig(op, timeout=timeout, **args)
-
-    b.session.helper.call = no_snapshot
-    v = b.handle("inspect", {})
-    assert v["ok"] and v["active_screen"]["screen"] == "main"
-    assert b.session._supports_snapshot is False
-
-
 def test_settle_returns_early_once_the_screen_has_changed(make_bridge, monkeypatch):
     from vcds_bridge import config
     monkeypatch.setattr(config, "PACE", 1.0)
@@ -428,7 +413,8 @@ def test_module_read_functions(make_bridge):
     b = make_bridge()
     r = b.handle("module", {"action": "read", "address": "53", "function": "advanced_id"})
     assert r["ok"], r
-    assert r["lines"][1].strip() == "Revision: C63C0030" and r["total"] == 4
+    assert r["lines"][1].strip() == "Revision: C63C0030" and r["total"] == 7
+    assert r["lines"][-1].strip().startswith("Labels:")  # read to VCDS's own closing block
     r = b.handle("module", {"action": "read", "address": "01", "function": "readiness"})
     assert r["ok"], r
     assert r["values"]["Readiness Status:"] == "0010 0001"

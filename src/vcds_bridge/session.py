@@ -163,7 +163,6 @@ class Session:
         self.adapter: dict | None = None
         self.vehicle: dict = {"state": "unknown"}
         self.current_module: dict = {}
-        self._supports_snapshot = True
         self.helper_calls = 0
         self.adopted: dict[str, int] = {}  # pidfds of an orphaned VCDS + Xvfb we took over
 
@@ -329,21 +328,7 @@ class Session:
 
     # -------------------------------------------------------------- snapshot
     def _fetch_windows_with_controls(self) -> list[dict]:
-        if self._supports_snapshot:
-            try:
-                return self.call("snapshot")["windows"]
-            except BridgeError as e:
-                if e.code != "bad_request":
-                    raise
-                self._supports_snapshot = False
-        wins = self.call("windows")["windows"]
-        out = []
-        for w in wins:
-            if not w["visible"] or w["class"].lower() in IGNORED_CLASSES:
-                continue
-            tree = self.call("tree", hwnd=w["hwnd"])
-            out.append({**w, "controls": tree["controls"]})
-        return out
+        return self.call("snapshot")["windows"]  # every window with its controls in one round trip (helper 0.4+)
 
     def snapshot(self) -> "Session":
         wins = self._fetch_windows_with_controls()
@@ -537,7 +522,7 @@ class Session:
         start, prev = self._window_signature(), None
         deadline = time.time() + limit * config.PACE
         while True:
-            pause(0.1)
+            pause(0.05)
             self.snapshot()
             sig = self._window_signature()
             if (sig != start and sig == prev) or time.time() >= deadline:
@@ -559,6 +544,7 @@ class Session:
         # Time VCDS spends blocked on the car (screen "busy") is not ours to count, up to BUSY_GRACE.
         start = last = time.time()
         deadline, cap = start + timeout, start + timeout + BUSY_GRACE
+        step = min(0.1, interval)  # quick first looks, then back off to `interval`
         while (now := time.time()) < deadline:
             self.snapshot()
             if hit := pred(self):
@@ -567,7 +553,8 @@ class Session:
             if act and act.screen_id == "busy":
                 deadline = min(deadline + (now - last), cap)
             last = now
-            pause(interval)
+            pause(step)
+            step = min(step * 1.5, interval)
         act = self.active()
         raise BridgeError("timeout", f"waited {round(time.time() - start)}s for {what}",
                           active=act.summary() if act else None)

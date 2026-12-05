@@ -439,7 +439,8 @@ class FakeVcds:
 
     def adv_id_screen(self, a):
         w = Win(f"VCDS Release 26.9.0: {a}-{self.sc['modules'][a]['name']},  Advanced Identification", [])
-        lines = ["Advanced Identification", "     Revision: C63C0030", "Misc.", "     Hardware number: 4F0 907 801 "]
+        lines = ["Advanced Identification", "     Revision: C63C0030", "Misc.", "     Hardware number: 4F0 907 801 ",
+                 "VCDS Info:", "     VCID: 00000000000000000000-0000", "     Labels: 4F0-910-801.clb"]  # live order
         w.controls = [B("Go Back", self.back(w, a)), W("ListBox", "", items=lines, rect=(10, 10, 600, 400)),
                       B("Copy"), B("Save")]
         return w

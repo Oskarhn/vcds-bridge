@@ -13,6 +13,7 @@ import re
 import time
 from pathlib import Path
 
+from . import config
 from .approval import CHANGE_KINDS, ApprovalBook, ChangePlan
 from .config import pause
 from .errors import BridgeError
@@ -131,26 +132,60 @@ def _screen_text(sess: Session, s: Screen) -> str:
     return _big_text(s)
 
 
-def _stable_text(sess: Session, screen_id: str, timeout: float, done=None, *, check_current: bool = True) -> str:
-    """Wait until the main results area on the screen stops changing (or `done` matches)."""
-    last, same, deadline = None, 0, time.time() + timeout
-    first = check_current and bool(sess.screens)
-    while time.time() < deadline:
-        if not first:
+POLL = 0.2  # s between reads while VCDS fills a screen
+
+
+def _quiet_text(read, timeout: float, what: str, *, complete=None, quiet: float = 2.0, sure: float = 0.4,
+                partial_ok: bool = False) -> str:
+    """Read until the text has held still for `quiet` s, or for `sure` s once complete(text) says it is whole.
+
+    VCDS fills these screens while it talks to the car, so the car sets the pace; the bridge only adds
+    the short confirmation that nothing more is coming."""
+    last, since, deadline = None, time.time(), time.time() + timeout
+    while True:
+        txt, now = read(), time.time()
+        if txt != last or not txt:
+            last, since = txt, now
+        elif now - since >= (sure if complete and complete(txt) else quiet) * config.PACE:
+            return txt
+        if now >= deadline:
+            if partial_ok and last:
+                return last
+            raise BridgeError("incomplete_data", f"{what} did not settle in {timeout}s", partial=last)
+        pause(POLL)
+
+
+def _stable_text(sess: Session, screen_id: str, timeout: float, complete=None) -> str:
+    """Wait until the main results area on the screen stops changing."""
+    first = [bool(sess.screens)]
+
+    def read() -> str:
+        if not first[0]:
             sess.snapshot()
-        first = False
+        first[0] = False
         s = sess.find(screen_id)
         if s is None:
             raise BridgeError("stale_view", f"{screen_id} screen closed while reading")
-        txt = _screen_text(sess, s)
-        if done and done(txt):
-            return txt
-        same = same + 1 if txt == last and txt else 0
-        if same >= 3 and not done:
-            return txt
-        last = txt
-        pause(0.7)
-    raise BridgeError("incomplete_data", f"{screen_id} text did not settle in {timeout}s", partial=last)
+        return _screen_text(sess, s)
+    return _quiet_text(read, timeout, f"{screen_id} text", complete=complete)
+
+
+def _faults_whole(text: str) -> bool:
+    """VCDS's "N Faults Found" matches the faults listed, each with its status line, or no faults at all."""
+    p = parse_faults(text)
+    return p["no_faults_reported"] or (p["declared_count"] is not None and p["complete"]
+                                       and all(f["status"] for f in p["faults"]))
+
+
+def _advanced_id_whole(text: str) -> bool:
+    """Live 26.9.0: VCDS ends the read with its own "VCDS Info:" block, whose last line names the labels."""
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    return "VCDS Info:" in lines and lines[-1].startswith("Labels:")
+
+
+def _port_test_whole(text: str) -> bool:
+    r = parse_port_test(text)
+    return r["vbat_v"] is not None and bool(r["can"]) and "testing" not in r["can"].lower()
 
 
 # ---------------------------------------------------------------- port test
@@ -167,13 +202,15 @@ def port_test(sess: Session) -> dict:
     msg = sess.wait_for(lambda s: next((x for x in s.screens
                                         if x.screen_id in ("message", "port_test_result")), None), 45,
                         what="port test result", check_current=True)
-    text, same, deadline = _message_text(msg), 0, time.time() + 20
-    while msg.screen_id == "port_test_result" and same < 3 and time.time() < deadline:
-        pause(0.5)
-        sess.snapshot()
-        msg = sess.find("port_test_result") or msg
-        now = _message_text(msg)
-        same, text = (same + 1 if now == text else 0), now
+    text = _message_text(msg)
+    if msg.screen_id == "port_test_result":
+        def read() -> str:
+            nonlocal msg
+            sess.snapshot()
+            msg = sess.find("port_test_result") or msg
+            return _message_text(msg)
+        # Without a car, CAN stays "Testing": then the text holding still is the end.
+        text = _quiet_text(read, 20, "port test", complete=_port_test_whole, quiet=1.5, partial_ok=True)
     shot = sess.capture(msg.hwnd, name="port-test")
     result = parse_port_test(text)
     _dismiss(sess, msg, fresh=True)
@@ -209,7 +246,7 @@ def open_module(sess: Session, address: str) -> dict:
         raise BridgeError("ambiguous_control", f"expected one Direct Entry field, found {len(edits)}",
                           candidates=[{"ref": c.ref, "context": c.context, "text": c.text} for c in edits])
     sess.act("set_text", edits[0].ref, text=a, fresh=True)
-    sess.press("Go!", screen="select_module", settle=1.0, fresh=True)
+    sess.press("Go!", screen="select_module", settle=0, fresh=True)  # the wait below is the real condition
 
     def opened(s: Session):
         act = s.active()
@@ -285,8 +322,8 @@ def _read_faults_on_controller(sess: Session, address: str, freeze_frame: bool =
     if freeze_frame:
         ff = next((c for c in fc.controls if c.kind == "checkbox" and "freeze frame" in c.label.lower()), None)
         if ff and ff.checked == 0 and ff.enabled:
-            sess.act("click", ff.ref, settle=1.0, fresh=True)
-    text = _stable_text(sess, "fault_codes", 60)
+            sess.act("click", ff.ref, settle=0, fresh=True)
+    text = _stable_text(sess, "fault_codes", 60, complete=_faults_whole)
     raw = sess.run_dir / f"faults-{addr(address)}-{int(time.time())}.txt"
     raw.write_text(text)
     return text, raw, parse_faults(text)
@@ -348,7 +385,7 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900) ->
             sess.act("select", combo.ref, index=idx, fresh=True)
             chosen = labels[idx]
     started = time.time()
-    sess.press("Start", screen="autoscan", settle=1.0, fresh=True)
+    sess.press("Start", screen="autoscan", settle=0, fresh=True)
 
     def finished(s: Session):
         scr = s.find("autoscan")
@@ -374,7 +411,7 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900) ->
         if END_RE.search(txt) and start_btn and start_btn.enabled:
             return scr
         return None
-    done = sess.wait_for(finished, timeout, interval=2.0, what="Auto-Scan to finish", check_current=True)
+    done = sess.wait_for(finished, timeout, interval=1.0, what="Auto-Scan to finish", check_current=True)
     if done.screen_id == "message":
         text = _message_text(done)
         shot = sess.capture(done.hwnd, name="autoscan-message")
@@ -402,7 +439,7 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900) ->
                 break
         if export is not None:
             break
-        pause(0.5)
+        pause(POLL)
     source = "export_file"
     if export is None:
         source = "control_text"
@@ -646,7 +683,7 @@ def module_read(sess: Session, address: str, function: str) -> dict:
         values = sess.wait_for(settled, 30, what="readiness values", check_current=False)
         text = "\n".join(f"{k} {v}" for k, v in values.items())
     else:
-        text = _stable_text(sess, sid, 30)
+        text = _stable_text(sess, sid, 30, complete=_advanced_id_whole if function == "advanced_id" else None)
     raw = sess.run_dir / f"{function}-{a}-{int(time.time())}.txt"
     raw.write_text(text)
     lines = text.splitlines()

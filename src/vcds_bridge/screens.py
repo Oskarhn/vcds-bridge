@@ -163,12 +163,9 @@ def classify_window(title: str, control_texts: list[str], *, control_kinds: list
                 return "measuring_blocks", "read"
             return sid, risk
     low_texts = [x.lower() for x in texts if x]
-    if control_kinds is not None:
-        # Standard Win32 MessageBox (titled or untitled): only Statics and standard dialog buttons.
-        if (control_kinds and all(k in ("static", "push") for k in control_kinds)
-                and low_texts and all(x in MESSAGE_BUTTONS for x in low_texts)):
-            return "message", "navigate"
-    elif not t and any(x in ("ok", "yes", "no") for x in low_texts):
+    # Standard Win32 MessageBox (titled or untitled): only Statics and standard dialog buttons.
+    if (control_kinds and all(k in ("static", "push") for k in control_kinds)
+            and low_texts and all(x in MESSAGE_BUTTONS for x in low_texts)):
         return "message", "navigate"
     return "unknown", "unknown"
 

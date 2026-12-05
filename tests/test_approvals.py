@@ -38,7 +38,7 @@ def test_missing_approval_blocks_direct_commit(make_bridge, kind):
     label = {"coding": "Coding - 07", "adaptation": "Adaptation - 10", "basic_settings": "Basic Settings - 04",
              "output_test": "Output Tests - 03"}[kind]
     assert b.handle("act", {"action": "click", "selector": {"text": label}})["ok"]
-    commit = {"coding": "Do It!", "adaptation": "Do It!", "basic_settings": "Go!", "output_test": "Start"}[kind]
+    commit = {"coding": "Do It!", "adaptation": "Save", "basic_settings": "Go!", "output_test": "Start"}[kind]
     r = b.handle("act", {"action": "click", "selector": {"text": commit, "kind": "push"}})
     assert r["error"] == "approval_required"
     assert b.vcds.commits == []

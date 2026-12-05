@@ -139,11 +139,15 @@ def vcds_autoscan(chassis: str | None = None, timeout: float = 900) -> dict[str,
 @mcp.tool()
 def vcds_module(action: Literal["open", "close", "faults", "read"], address: str | None = None,
                 freeze_frame: bool = True,
-                function: Literal["advanced_id", "readiness", "supported_codes"] | None = None) -> dict[str, Any]:
+                function: Literal["advanced_id", "readiness", "supported_codes", "adaptation"] | None = None,
+                channel: str | None = None) -> dict[str, Any]:
     """Open a control module by hex address (e.g. '53'), read its fault codes with status and freeze frame,
-    read one read-only function (action='read' + function), or close it. no_communication means the module
-    did not answer; unsupported means VCDS says the function is not available on it."""
-    return call("module", action=action, address=address, freeze_frame=freeze_frame, function=function)
+    read one read-only function (action='read' + function), or close it. function='adaptation' lists the
+    documented adaptation channels, or with channel (a listed name or a number) reads that channel's stored
+    value, unit and allowed min/max; it never tests or saves. no_communication means the module did not
+    answer; unsupported means VCDS says the function is not available on it."""
+    return call("module", action=action, address=address, freeze_frame=freeze_frame, function=function,
+                channel=channel)
 
 
 @mcp.tool()

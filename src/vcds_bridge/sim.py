@@ -28,6 +28,7 @@ class W:
         self.enabled, self.visible, self.rect = enabled, visible, list(rect)
         self.checks = None  # list-view rows with LVS_EX_CHECKBOXES
         self.on_check = None
+        self.on_select = None  # real VCDS acts on CBN_SELCHANGE (Adaptation reads the chosen channel)
         self.checked, self.items, self.on_click = checked, items, on_click
         self.selected = 0 if items else -1
         self.id = ctrl_id or self.hwnd % 5000
@@ -93,7 +94,7 @@ DEFAULT_SCENARIO = {
                           "003": ["", [["0.000 A", "Shut-Off Current", "Left (Calculated)"],
                                        ["0.000 A", "Shut-Off Current", "Right (Calculated)"],
                                        ["0.0", "Brake Status", "(Left)"], ["0.0", "Brake Status", "(Right)"]]]},
-               "coding": "0000172", "adaptation": {"Service mode": "off"},
+               "coding": "0000172", "adaptation": {"Service mode": "off", "Left Parking Brake Caliper Motor Actuation Counter": "1"},
                "basic_settings": ["Open for pad change", "Close after pad change"],
                "output_tests": ["Parking brake motor left", "Parking brake motor right"]},
         "17": {"name": "Instruments", "faults": "No fault code found."},
@@ -366,22 +367,74 @@ class FakeVcds:
                       B("Long Coding Helper"), B("Cancel", self.back(w, a))]
         return w
 
-    def adapt_screen(self, a):
-        w = Win("VCDS:  Adaptation", [])
-        names = list(self.adapt[a]) or ["(none)"]
-        combo = W("ComboBox", "", items=names)
-        newv = W("Edit", "")
+    ADAPT_NUMBERS = {"Service mode": 1, "Left Parking Brake Caliper Motor Actuation Counter": 20}
 
-        def doit():
-            ch = names[combo.selected]
-            self.commits.append({"op": "adaptation", "address": a, "channel": ch, "value": newv.text})
-            self.adapt[a][ch] = newv.text
+    def adapt_screen(self, a):
+        """Shaped like the live 26.9.0 window on 53 (see docs/process/img/53-live-adaptation-53-channel-row.png)."""
+        w = Win(f"VCDS Release 26.9.0: {a}-{self.sc['modules'][a]['name']},  Adaptation", [])
+        names = list(self.adapt[a])
+        by_no = {self.ADAPT_NUMBERS.get(n, 30 + i): n for i, n in enumerate(names)}
+        combo = W("ComboBox", "Documented adaptation channels can be selected here", rect=(23, 39, 691, 60),
+                  items=["Documented adaptation channels can be selected here", *names], ctrl_id=1415)
+        chan = W("Edit", "00", rect=(29, 149, 137, 170), ctrl_id=1135)
+        info = [W("Static", "", rect=(23 + 180 * i, 70, 153 + 180 * i, 94), ctrl_id=1131 + i) for i in range(4)]
+        stored = W("Static", "", rect=(29, 195, 137, 212), ctrl_id=1136)
+        unit = W("Static", "", rect=(151, 195, 200, 212), ctrl_id=1225)
+        newv = W("Edit", "", rect=(29, 232, 137, 255), enabled=False, ctrl_id=1047)
+        testv = W("Static", "", rect=(29, 278, 137, 296), ctrl_id=1137)
+        test, save = B("Test", enabled=False, rect=(71, 310, 210, 337)), B("Save", enabled=False, rect=(287, 310, 426, 337))
+
+        def read():
+            n = by_no.get(int(chan.text or 0))
+            if n is None:
+                for box, t in zip(info, ["ERROR:", f"Channel {int(chan.text or 0):02d}", "Not", "Available"]):
+                    box.text = t
+                stored.text = unit.text = newv.text = ""
+                newv.enabled = test.enabled = save.enabled = False
+                return
+            for box, t in zip(info, ["Min. Value", "0", "Max. Value", "1"]):
+                box.text = t
+            stored.text = newv.text = self.adapt[a][n]
+            unit.text = "Count" if "Counter" in n else ""
+            newv.enabled = test.enabled = True
+
+        def step(d):
+            def go():
+                chan.text = f"{max(0, int(chan.text or 0) + d):02d}"
+                read()
+            return go
+
+        def chosen():
+            if combo.selected <= 0:
+                return
+            n = names[combo.selected - 1]
+            combo.text = n
+            chan.text = f"{next(k for k, v in by_no.items() if v == n):02d}"
+            read()
+            # The label file's description of the channel: no controls, and (live) the Adaptation window
+            # stays enabled under it, so it is inserted without disabling its owner.
+            self.windows.insert(0, Win(n, [], owner=w.hwnd))
+
+        def tested():
+            testv.text = newv.text
+            save.enabled = True
+
+        def saved():
+            n = by_no[int(chan.text)]
+            self.commits.append({"op": "adaptation", "address": a, "channel": n, "value": newv.text})
+            self.adapt[a][n] = newv.text
             self.message("Adaptation saved.", w.hwnd)
-        w.controls = [combo, W("Static", "Stored value: " + str(list(self.adapt[a].values())[:1])),
-                      W("Button", "New value", kind="groupbox", rect=(0, 100, 300, 200)),
-                      newv, B("Test"), B("Do It!", doit),
-                      B("Done, Go Back", self.back(w, a))]
-        newv.rect = [10, 120, 200, 140]
+        combo.on_select = chosen
+        test.on_click, save.on_click = tested, saved
+        w.controls = [combo, *info,
+                      W("Button", "Channel", kind="groupbox", rect=(17, 135, 148, 178)), chan,
+                      B("Up", step(1), rect=(151, 140, 194, 158)), B("Dn", step(-1), rect=(151, 160, 194, 178)),
+                      B("Read", read, rect=(213, 145, 312, 170)), B("Add to Log", rect=(503, 143, 642, 170)),
+                      W("Button", "Stored value", kind="groupbox", rect=(17, 182, 148, 215)), stored, unit,
+                      W("Button", "New value", kind="groupbox", rect=(17, 218, 148, 262)), newv,
+                      B("Up", rect=(151, 222, 194, 240), enabled=False), B("Dn", rect=(151, 243, 194, 261), enabled=False),
+                      W("Button", "Test value", kind="groupbox", rect=(17, 265, 148, 300)), testv,
+                      test, save, B("Done, Go Back", self.back(w, a), rect=(503, 310, 642, 337))]
         return w
 
     def adv_id_screen(self, a):
@@ -588,6 +641,8 @@ class FakeVcds:
             return {"ok": True, "readback": c.text}
         if op == "select":
             c.selected = int(a.get("index", 0))
+            if c.on_select:
+                c.on_select()
             return {"ok": True, "selected": c.selected}
         if op == "items":
             items = c.items or []

@@ -302,6 +302,12 @@ Live on 53 (26.9.0) the ids came out as 1143/1144 (channel) and 1127 (*Read*) `n
 
 Tests: `test_adaptation_read_and_channel_stepping_are_navigation_value_stepping_is_not` (live geometry) and `test_adaptation_channel_help_balloon_is_read_and_closable`.
 
+**Read tool.** `vcds_module(action="read", function="adaptation", address=…)` lists the documented channels. With `channel=` (a listed name or a number 0–255) it reads one channel: stored value, unit, and the min/max VCDS allows for a new value, or `available: false` with VCDS's message. It opens the window fresh each time, so it starts at channel 00 with empty values and an old value cannot pass for a new one. It touches only the channel list, the channel field and *Read*, closes the description window, and goes back to the open controller. The simulator's Adaptation window now has the live layout. `test_adaptation_read_lists_and_reads_channels_without_writing` checks the tool, including that nothing is committed and no approval is asked for. Live check pending.
+
+The same layout showed that the approved-change flow for Adaptation pressed *Do It!*, which this window does not have, so it would have failed on the car. It now presses *Test* and then *Save*, the order the Ross-Tech manual gives, and only inside an approved plan. That flow has not been run on a car.
+
+**What channels 20/21 mean (open).** VCDS's own description: the counter "increases each time the parking brake is operated" and is reset by saving 0. Both read 1, with min 0 and max 1. The Ross-Tech wiki pages for the A6 (4F) and A8 (4E) parking brake, and the generic EPB tech tip, do not mention these channels (read 2026-12-05). The A8 page documents only channel 006, pad thickness. None of the 36 AMV channels on 53 is a counter. So 0–1 may be only the range for a new value (0 = reset), with the stored value being the real count, or the channel may be a flag. A read-only test settles it: read 20/21, operate the parking brake once, read again.
+
 ![Basic Settings on 53: Go! gated](img/50-live-basic-settings-53-go-gated.png)
 
 ![SRI Reset: Perform SRI gated](img/51-live-sri-reset-perform-gated.png)

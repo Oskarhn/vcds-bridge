@@ -213,8 +213,10 @@ class Bridge:
         return flows.autoscan(self._sess(), chassis=chassis, timeout=timeout)
 
     def op_module(self, action: str, address: str | None = None, freeze_frame: bool = True,
-                  function: str | None = None) -> dict:
+                  function: str | None = None, channel: str | None = None) -> dict:
         s = self._sess()
+        if action == "read" and function == "adaptation":
+            return flows.adaptation_read(s, address, channel)
         if action == "read":
             return flows.module_read(s, address, function or "")
         if action == "open":

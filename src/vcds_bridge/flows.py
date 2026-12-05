@@ -542,6 +542,88 @@ def _label_values(scr: Screen) -> dict:
     return out
 
 
+ADAPT_PLACEHOLDER = re.compile(r"^documented adaptation channels", re.I)
+
+
+def _adaptation_values(scr: Screen) -> dict:
+    """What the Adaptation window shows for the current channel (live 26.9.0 layout, control text only)."""
+    by_ctx = {c.context: c.text.strip() for c in scr.controls if c.kind in ("static", "edit") and c.context}
+    texts = [c.text.strip() for c in sorted(scr.controls, key=lambda c: (c.rect[1], c.rect[0]))
+             if c.kind == "static" and c.visible and not c.context and c.text.strip()]
+    if texts and texts[0].upper().startswith("ERROR"):
+        return {"channel": by_ctx.get("Channel"), "available": False, "message": " ".join(texts)}
+    out = {"channel": by_ctx.get("Channel"), "available": True, "stored_value": by_ctx.get("Stored value"),
+           "min": None, "max": None}
+    rest, i = [], 0
+    while i < len(texts):
+        key = {"min. value": "min", "max. value": "max"}.get(texts[i].lower())
+        if key and i + 1 < len(texts):
+            out[key], i = texts[i + 1], i + 2
+        else:
+            rest.append(texts[i])
+            i += 1
+    out["unit"] = rest[0] if rest and len(set(rest)) == 1 else None  # VCDS repeats the unit per value box
+    if len(set(rest)) > 1:
+        out["other_text"] = rest
+    return out
+
+
+def adaptation_read(sess: Session, address: str, channel: str | None = None) -> dict:
+    """List the documented adaptation channels, or read one (by name or number) without writing.
+
+    Uses only the channel list, the channel field and Read (Ross-Tech manual: they pick and read a
+    channel). The window is opened fresh each time, so it starts at channel 00 with empty values."""
+    a = addr(address)
+    number = None
+    if channel is not None and channel.strip().isdigit():
+        if not 0 <= int(channel) <= 255:
+            raise BridgeError("bad_request", "adaptation channel numbers are 0..255")
+        number = f"{int(channel):02d}"
+    _to_controller(sess, a)
+    _press_function(sess, "Adaptation - 10", a, settle=1.5)
+    scr = _wait_screen(sess, {"adaptation", "message"}, 30, "Adaptation screen")
+    if scr.screen_id == "message":
+        _raise_for_message(sess, scr, a)
+    try:
+        combo = next(c for c in scr.controls if c.kind == "combobox" and c.visible)
+        rows = [r[0] for r in sess.read_control(combo.ref, 0, 500)["rows"]]
+        names = [r for r in rows if not ADAPT_PLACEHOLDER.match(r)]
+        if channel is None:
+            return {"ok": True, "address": a, "channels": names, "source": "control_text"}
+        name = None
+        if number is not None:
+            _set_field(sess, "adaptation", number, context_hint="channel")
+            sess.press("Read", screen="adaptation", fresh=True)
+        else:
+            name = next((n for n in names if n.lower() == channel.strip().lower()), None)
+            if name is None:
+                raise BridgeError("not_found", f"no documented adaptation channel named {channel!r}",
+                                  channels=names)
+            sess.act("select", combo.ref, index=rows.index(name), settle=1.0, fresh=True)
+        last = [None]
+
+        def shown(s: Session):
+            v = _adaptation_values(s.find("adaptation"))
+            ok = v["channel"] not in (None, "", "00") or number == "00"
+            ready = ok and (v.get("message") or v.get("stored_value") or v.get("min")) is not None
+            same, last[0] = ready and v == last[0], v
+            return v if same else None
+        values = sess.wait_for(shown, 20, what="the adaptation channel's values")
+        return {"ok": True, "address": a, "name": name, **values, "source": "control_text",
+                "note": "values as VCDS shows them; min/max is the range VCDS allows for a new value"}
+    finally:
+        _leave_adaptation(sess)
+
+
+def _leave_adaptation(sess: Session) -> None:
+    """Close the channel description window(s) and go back to the open controller; never commits."""
+    sess.snapshot()
+    for x in [x for x in sess.screens if x.screen_id == "channel_help"]:
+        sess.act("close", f"c{x.hwnd}", fresh=True)
+    sess.press("Done, Go Back", screen="adaptation", settle=0.8, fresh=True)
+    _wait_screen(sess, {"controller"}, 20, "Open Controller")
+
+
 def module_read(sess: Session, address: str, function: str) -> dict:
     """Open one read-only controller function and return what it shows (control text, no OCR)."""
     if function not in READ_FUNCTIONS:
@@ -921,7 +1003,10 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         adapt = sess.find("adaptation")
         before["values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else []
         _set_field(sess, "adaptation", str(p["new_value"]), context_hint="new")
-        sess.press(p.get("commit_button", "Do It!"), screen="adaptation", approved=True, settle=2.0, fresh=True)
+        # 26.9.0 has no Do It! here: Test sends the value for now, Save stores it (Ross-Tech manual).
+        # Not run on a car yet; both presses are part of the approved plan.
+        sess.press("Test", screen="adaptation", approved=True, settle=1.5, fresh=True)
+        sess.press(p.get("commit_button", "Save"), screen="adaptation", approved=True, settle=2.0, fresh=True)
         result = _after_commit(sess)
         adapt = sess.find("adaptation")
         result["after_values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else None

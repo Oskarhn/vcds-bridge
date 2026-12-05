@@ -486,3 +486,23 @@ def test_measure_select_and_snapshot_open_the_named_module(make_bridge):
     assert r["ok"] and b.session.current_module.get("address") == "03", r
     if not any(t["total"] for t in r["tables"]):  # a freshly opened AMV shows nothing until select
         assert "select" in r["note"]
+
+
+def test_adaptation_read_lists_and_reads_channels_without_writing(make_bridge):
+    # Read-only tool for Adaptation: only the channel list, the channel field and Read are used (a3 §10).
+    b = make_bridge()
+    rd = lambda **k: b.handle("module", {"action": "read", "address": "53", "function": "adaptation", **k})
+    r = rd()
+    assert r["ok"] and r["channels"] == ["Service mode", "Left Parking Brake Caliper Motor Actuation Counter"], r
+    r = rd(channel="left parking brake caliper motor actuation counter")
+    assert r["ok"] and r["available"] and r["channel"] == "20", r
+    assert (r["stored_value"], r["min"], r["max"], r["unit"]) == ("1", "0", "1", "Count")
+    assert r["name"] == "Left Parking Brake Caliper Motor Actuation Counter"
+    assert b.session.active().screen_id == "controller"  # description window closed, module still open
+    r = rd(channel="1")
+    assert r["ok"] and r["available"] and r["stored_value"] == "off" and r["channel"] == "01", r
+    r = rd(channel="2")
+    assert r["ok"] and not r["available"] and r["message"] == "ERROR: Channel 02 Not Available", r
+    assert rd(channel="Rear wiper")["error"] == "not_found"
+    assert rd(channel="999")["error"] == "bad_request"
+    assert b.vcds.commits == [] and b.book.approver.asked == []

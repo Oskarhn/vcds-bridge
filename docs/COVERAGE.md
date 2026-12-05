@@ -33,7 +33,7 @@ No row claims 100 %. Evidence: `docs/process/a3-live.md` (sections §1–§13) a
 | Gateway Installation List                  | live (29 modules, consistent with Auto-Scan)                | a3 §9                                                   | via `vcds_act` + `vcds_read`                                       |
 | SRI values (17)                            | live (10 channels read)                                     | a3 §10, `img/51`                                        | –                                                                  |
 | Controller Channel Map                     | not run                                                     | a3 §9                                                   | _Maps_ window is fully gated (holds _Restore Adaptations_)         |
-| Adaptation values (read only) | live (53: channel 01 not available, channel 20 read) | a3 §10, `img/53` | via `vcds_act` + `vcds_inspect`; value *Up/Dn*, *Test*, *Save* gated |
+| Adaptation values (read only) | live by hand (53: channel 01 not available, 20 and 21 read); read tool simulated | a3 §10, `img/53`; `test_adaptation_read_lists_and_reads_channels_without_writing` | `vcds_module read function=adaptation`; value *Up/Dn*, *Test*, *Save* gated; meaning of 20/21 open |
 
 ## Write screens (gate)
 

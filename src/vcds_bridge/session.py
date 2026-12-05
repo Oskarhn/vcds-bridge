@@ -364,13 +364,15 @@ class Session:
             modal_over = w["owner"] if (w["owner"] and w["owner"] in disabled) else None
             screens.append(Screen(hwnd=w["hwnd"], title=w["title"], screen_id=sid, risk=risk, owner=w["owner"],
                                   enabled=w["enabled"], modal_over=modal_over, controls=controls, message_text=msg))
-        # A window with no controls, titled exactly like the channel chosen on the Adaptation screen, is the
-        # label file's description of that channel (live 26.9.0): information only.
-        chosen = {c.text for a in screens if a.screen_id == "adaptation" for c in a.controls
-                  if c.kind == "combobox" and c.text}
-        for x in screens:
-            if x.screen_id == "unknown" and x.title in chosen and not any(c.visible for c in x.controls):
-                x.screen_id, x.risk = "channel_help", "read"
+        # A window without any controls, above the Adaptation screen and titled exactly like the channel chosen
+        # there, is the label file's description of that channel (live 26.9.0): information only.
+        for i, a in enumerate(screens):
+            if a.screen_id != "adaptation":
+                continue
+            chosen = {c.text for c in a.controls if c.kind == "combobox" and c.text}
+            for x in screens[:i]:  # EnumWindows order: earlier is higher in Z-order
+                if x.screen_id == "unknown" and x.title in chosen and not x.controls:
+                    x.screen_id, x.risk = "channel_help", "read"
         self.generation += 1
         self.screens = screens
         return self

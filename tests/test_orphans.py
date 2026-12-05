@@ -76,12 +76,14 @@ def test_adaptation_channel_help_balloon_is_read_and_closable(monkeypatch, tmp_p
              "visible": True, "enabled": True, "owner": 0,
              "controls": [{"hwnd": 20, "class": "ComboBox", "text": name, "id": 1415, "visible": True,
                            "enabled": True, "rect": [23, 39, 691, 60]}]}
-    balloon = {"hwnd": 1, "title": name, "class": "tooltips_class32", "visible": True, "enabled": True,
+    balloon = {"hwnd": 1, "title": name, "class": "#32770", "visible": True, "enabled": True,
                "owner": 0, "controls": []}
     monkeypatch.setattr(s, "_fetch_windows_with_controls", lambda: [balloon, adapt])
     top = s.snapshot().screens[0]
     assert (top.screen_id, top.risk) == ("channel_help", "read")
     ok = {"hwnd": 30, "class": "Button", "text": "OK", "id": 1, "visible": True, "enabled": True}
-    for other in ({**balloon, "title": "Reset adaptations?"}, {**balloon, "controls": [ok]}):
-        monkeypatch.setattr(s, "_fetch_windows_with_controls", lambda w=other: [w, adapt])
-        assert s.snapshot().screens[0].screen_id != "channel_help"
+    hidden = {**ok, "visible": False}  # security review: a hidden button may show up later
+    for wins in ([{**balloon, "title": "Reset adaptations?"}, adapt], [{**balloon, "controls": [ok]}, adapt],
+                 [{**balloon, "controls": [hidden]}, adapt], [adapt, balloon]):  # last: below Adaptation
+        monkeypatch.setattr(s, "_fetch_windows_with_controls", lambda w=wins: w)
+        assert all(x.screen_id != "channel_help" for x in s.snapshot().screens)

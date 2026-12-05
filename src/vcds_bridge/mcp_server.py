@@ -152,7 +152,8 @@ def vcds_measure(action: Literal["channels", "select", "snapshot", "log", "block
                  seconds: float = 10) -> dict[str, Any]:
     """Live values. Advanced Measuring Values: channels lists every channel (loc, name, checked; with
     count/duplicate proof); select shows 1-12 of them (by loc or name); snapshot reads what is shown; log
-    records them for N seconds via VCDS's CSV log. blocks: classic Measuring Blocks, 1-3 groups (e.g.
+    records them for N seconds via VCDS's CSV log. With address, every action opens that module's AMV
+    first if it is not open (an open one is reused). blocks: classic Measuring Blocks, 1-3 groups (e.g.
     ["001","003"]), each field with its label and value."""
     return call("measure", action=action, address=address, search=search, channels=channels, groups=groups,
                 seconds=seconds)

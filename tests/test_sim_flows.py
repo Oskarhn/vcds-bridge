@@ -471,3 +471,18 @@ def test_inspect_lists_blocked_windows_without_their_controls(make_bridge):
     assert any(s["controls"] for s in v["screens"] if s["enabled"])
     full = b.handle("inspect", {"screen": "controller"})["screens"][0]
     assert full["controls"] and "controls_omitted" not in full
+
+
+def test_measure_select_and_snapshot_open_the_named_module(make_bridge):
+    # Live E2E run 4: select on 03 after closing the module gave stale_view and cost a call; and a
+    # snapshot naming 03 must never return the values of the AMV window still open on 53.
+    b = make_bridge()
+    ch = b.handle("measure", {"action": "channels", "address": "53"})
+    b.handle("module", {"action": "close"})
+    r = b.handle("measure", {"action": "select", "address": "53", "channels": [ch["channels"][0]["loc"]]})
+    assert r["ok"], r
+    assert b.handle("measure", {"action": "snapshot", "address": "53"})["ok"]
+    r = b.handle("measure", {"action": "snapshot", "address": "03"})
+    assert r["ok"] and b.session.current_module.get("address") == "03", r
+    if not any(t["total"] for t in r["tables"]):  # a freshly opened AMV shows nothing until select
+        assert "select" in r["note"]

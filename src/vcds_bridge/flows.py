@@ -743,7 +743,10 @@ def amv_snapshot(sess: Session) -> dict:
         if c.kind == "listview" and c.visible:
             r = sess.read_control(c.ref, 0, 500)
             out.append({"ref": c.ref, "columns": r.get("columns"), "rows": r["rows"], "total": r["total"]})
-    return {"ok": True, "tables": out, "read_at": time.time(), "source": "LVM_GETITEMTEXTW"}
+    r = {"ok": True, "tables": out, "read_at": time.time(), "source": "LVM_GETITEMTEXTW"}
+    if not any(t["total"] for t in out):
+        r["note"] = "no channels are shown: VCDS opens AMV with none selected; use action=select first"
+    return r
 
 
 # -------------------------------------------------------------- clear codes

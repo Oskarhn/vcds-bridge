@@ -232,6 +232,8 @@ class Bridge:
             return flows.measuring_blocks(s, address, groups or [])
         if action == "channels":
             return flows.amv_channels(s, address, search)
+        if address and action in ("select", "snapshot", "log"):
+            flows.amv_open(s, address)  # no-op when AMV is already open on this module
         if action == "select":
             return flows.amv_select(s, channels or [])
         if action == "snapshot":

@@ -115,6 +115,8 @@ vcds-bridge stop                   # closes VCDS and the session
 
 See [`examples/cli-read-only-diagnosis.sh`](examples/cli-read-only-diagnosis.sh) and [`examples/mcp_client.py`](examples/mcp_client.py) for complete scripts.
 
+[`examples/car-check.py`](examples/car-check.py) runs a whole read-only car session without an agent. It runs the port test and Auto-Scan, then reads faults on 53, 01 and 03 twice, comparing each read with the Auto-Scan count. It reads Advanced ID, lists the adaptation channels on 53, and reads channels 20 and 21 before and after you operate the parking brake once. Each step is timed, and the VIN-redacted report stays in the bridge's state directory.
+
 ## Tools
 
 | MCP tool           | CLI                                                 | What it does                                                                            |

@@ -1,12 +1,10 @@
-"""Local approval for operations that can change the car.
+"""Change plans, and the one desktop dialog that gives an agent full access.
 
-Flow: prepare -> the agent shows the plan in chat -> execute -> the bridge
-re-checks that vehicle/module/parameters/preconditions still match the plan
--> a local dialog on the user's desktop asks for approval -> the approval is
-consumed by exactly this execution.
+A plan freezes what the user was shown (module, function, parameters, vehicle). execute re-checks that
+nothing changed since, needs the user's yes (asked in chat, or full access), and runs once.
 
-The approver is chosen by the daemon, never by an MCP/CLI argument. The
-scripted approver used by tests only works with the simulated backend.
+The desktop dialog is asked only for full access. The approver is chosen by the daemon, never by an
+MCP/CLI argument; the scripted approver used by tests only works with the simulated backend.
 """
 from __future__ import annotations
 
@@ -25,7 +23,6 @@ CHANGE_KINDS = {
     "coding": "Coding - 07",
     "adaptation": "Adaptation - 10",
     "output_test": "Output Tests - 03",
-    "raw_click": "Press one VCDS button that can change the car",
 }
 
 
@@ -39,7 +36,7 @@ class ChangePlan:
     preconditions: list[str]
     vehicle: dict
     plan_id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
-    state: str = "prepared"  # prepared | approved | denied | executed | invalidated | failed
+    state: str = "prepared"  # prepared | approved | executed | invalidated | failed
     shown_digest: str = ""  # frozen at prepare: what the user was shown
 
     def __post_init__(self):
@@ -82,7 +79,7 @@ class GuiApprover:
         env = dict(os.environ)
         try:
             r = subprocess.run([exe, "--question", "--no-markup", f"--title={title}", f"--text={text}",
-                                "--ok-label=Approve this operation", "--cancel-label=Deny", "--width=640",
+                                "--ok-label=Give full access", "--cancel-label=Keep asking", "--width=640",
                                 f"--timeout={timeout}"], env=env, timeout=timeout + 10)
         except subprocess.TimeoutExpired:
             return False
@@ -119,8 +116,8 @@ class ApprovalBook:
             raise BridgeError("bad_request", f"unknown plan {plan_id}")
         return self.plans[plan_id]
 
-    def request(self, plan: ChangePlan, current: ChangePlan) -> None:
-        """Check the plan still matches reality, then ask the user. Raises unless approved."""
+    def check(self, plan: ChangePlan, current: ChangePlan) -> None:
+        """The plan is unused and still matches what is on screen now. Raises otherwise."""
         if plan.state != "prepared":
             raise BridgeError("approval_invalidated", f"plan {plan.plan_id} is {plan.state}; prepare a new one")
         if plan.digest() != plan.shown_digest:
@@ -132,8 +129,3 @@ class ApprovalBook:
                     for k in ("module", "vcds_function", "params", "preconditions", "vehicle")
                     if getattr(plan, k) != getattr(current, k)}
             raise BridgeError("approval_invalidated", "state changed since the plan was prepared", changed=diff)
-        ok = self.approver.ask("VCDS bridge: approve vehicle change", plan.describe())
-        if not ok:
-            plan.state = "denied"
-            raise BridgeError("approval_denied", "the user denied the operation", plan_id=plan.plan_id)
-        plan.state = "approved"  # consumed: execute moves it on, and only "prepared" can be approved

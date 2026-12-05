@@ -183,14 +183,15 @@ def test_mcp_screenshot_never_sends_pixels(monkeypatch, tmp_path):
     assert "vcds_inspect" in r["note"]
 
 
-def test_instructions_make_the_agent_ask_for_its_permissions_once():
-    # The user decides per session: standing permission to clear codes / prepare changes, or ask every time.
-    # The desktop dialog stays per change whatever the answer.
+def test_instructions_ask_before_writes_by_default_and_explain_full_access():
+    # Reads are free; each write is asked in chat unless the user gave full access (one desktop yes).
     from vcds_bridge import mcp_server
     text = mcp_server.INSTRUCTIONS.lower()
-    assert "start of the session" in text and "every time" in text
-    assert "desktop dialog" in text and "each change" in text
-    assert "standing permission" in mcp_server.vcds_clear_codes.__doc__
+    assert "reading never changes the car" in text
+    assert "ask before each write" in text and "user_confirmed=true" in text
+    assert 'vcds_session(action="full_access")' in text and "never claim a yes" in text
+    assert "not a mechanic" in text  # explain findings to people who are not car or PC experts
+    assert "user_confirmed" in mcp_server.vcds_act.__doc__ + str(mcp_server.vcds_act.__annotations__)
 
 
 def test_change_schema_offers_only_implemented_kinds():

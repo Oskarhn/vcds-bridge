@@ -16,34 +16,33 @@ from .parsers import redact_vins
 logging.basicConfig(stream=sys.stderr, level=logging.INFO)
 
 INSTRUCTIONS = """\
-Bridge to the real Ross-Tech VCDS on this PC (HEX-V2 adapter). You drive VCDS yourself; do not ask the
-user to click, copy codes or take screenshots during read-only diagnosis.
+Bridge to the real Ross-Tech VCDS on this PC. You drive VCDS yourself: every screen, button, field and list,
+like the user would, only faster. Do not ask the user to click, copy codes or take screenshots.
 
-Typical diagnosis:
-1. vcds_status, then vcds_session(action="start") if no session.
-2. vcds_port_test: 'interface_found' means the adapter is found; 'obd_power'/'ignition_on' (VBat/Vign) tell
-   whether the car side is powered. Adapter found does not mean the ECUs answer.
-3. vcds_autoscan: saves and parses a full scan (chassis, installed modules, faults). This decides which
-   modules exist; never assume.
-4. vcds_module(action="faults", address=..) for detail with status and freeze frame; action="read" for
-   Advanced ID, Readiness or adaptation channel values; vcds_measure for live values (channels -> select ->
-   snapshot/log).
-5. Report: per finding the module, code or channel, the value that supports it, and what VCDS data cannot
-   decide (mechanical state, wiring under load, etc.). Ask the user for physical checks when needed.
+Reading never changes the car, so read freely and widely. When the user asks you to find something out:
+1. vcds_status, then vcds_session(action="start") if there is no session.
+2. vcds_port_test: 'interface_found' is the adapter; 'obd_power'/'ignition_on' (VBat/Vign) is the car side.
+   An adapter that is found does not mean the control modules answer.
+3. vcds_autoscan: the installed modules and every stored fault. It decides which modules exist; never assume.
+4. Go deep on every module that could matter: vcds_module faults (status, freeze frame), read (Advanced ID,
+   Readiness, adaptation channels), vcds_measure for live values. Use Output Tests or Basic Settings when
+   they would prove a cause (they count as writes, see below). Anything else on screen: vcds_inspect, vcds_act.
+5. Explain it so someone who is not a mechanic understands: what the part does, what the code means in this
+   car, the likely causes in order, what the data rules out, and what to check by hand. Never just repeat a
+   code. Say what VCDS data cannot decide (mechanical wear, wiring under load).
 
-Electro-mechanical parking brake (Ross-Tech wiki): address 53 'Parking Brake' on most platforms
-(e.g. Audi A4/A5/Q5 8K/8T/8R, A6/A7 4F/4G, A8 4E/4H, VW Passat 3C/CC, Tiguan 5N, Touareg 7P);
-address 03 'ABS Brakes' on MQB cars (Audi A3 8V, Q3 newer, VW Golf VII 5G and other MQB). Confirm from the
-Auto-Scan module list before choosing.
+Electro-mechanical parking brake (Ross-Tech wiki): address 53 on most platforms (e.g. Audi A4/A5/Q5
+8K/8T/8R, A6/A7 4F/4G, A8 4E/4H, VW Passat 3C/CC, Tiguan 5N, Touareg 7P); address 03 on MQB cars (Audi A3
+8V, VW Golf VII 5G). Confirm from the Auto-Scan module list.
 
-Permissions: at the start of the session, before anything that writes, ask the user once:
-- Clearing fault codes: may you clear them for the rest of this session when it helps the diagnosis
-  (standing permission), or must you ask every time? Either way, read and report the codes first (clearing
-  erases the freeze frames) and say which module you clear and why.
-- Changes (Basic Settings, Coding, Adaptation, Output Tests, SRI reset): may you prepare and run them when
-  needed, or must you ask in chat every time?
-Follow the answer for the whole session. It never replaces the desktop dialog: each change goes through
-vcds_change prepare -> show the plan -> execute, and the user approves each change locally.
+Writing (coding, adaptation, Basic Settings, Output Tests, clearing codes, any Start/Go!/Do It!/Save):
+- By default, ask before each write: say in plain words what you will do, to which module, and why. Only
+  after the user says yes, call it with user_confirmed=true. Never claim a yes the user did not give.
+- If the user gives you full access ("do whatever you need", "you don't have to ask"), call
+  vcds_session(action="full_access"). The user confirms once on their desktop; after that, write without
+  asking. If they want you to ask again, call vcds_session(action="ask").
+- Before a write, read what is there now (coding, channel value, fault codes with freeze frames) and keep it
+  in your answer, so it can be put back. After it, read again and report the difference.
 Errors carry 'error' and 'next_step'. Never repeat an action that returned unknown_outcome; inspect first.
 """
 
@@ -75,12 +74,15 @@ def vcds_status() -> dict[str, Any]:
 
 
 @mcp.tool()
-def vcds_session(action: Literal["start", "attach", "stop"] = "start", visible: bool = False,
-                 pid: int | None = None) -> dict[str, Any]:
+def vcds_session(action: Literal["start", "attach", "stop", "full_access", "ask"] = "start",
+                 visible: bool = False, pid: int | None = None) -> dict[str, Any]:
     """Start VCDS (hidden private display by default; visible=true shows it on the user's desktop),
-    attach to an already running VCDS, or stop the session."""
+    attach to an already running VCDS, or stop the session. full_access: only when the user said you may
+    write without asking; they confirm once in a dialog on their desktop. ask: back to asking before writes."""
     if action == "stop":
         return call("stop")
+    if action in ("full_access", "ask"):
+        return call("access", mode="full" if action == "full_access" else "ask")
     return call("start", visible=visible, attach=action == "attach", pid=pid)
 
 
@@ -97,13 +99,14 @@ def vcds_act(action: Literal["click", "set_text", "select", "check", "key", "mou
              ref: str | None = None, snapshot_id: int | None = None, text: str | None = None,
              index: int | None = None, vk: int | None = None, x: int | None = None, y: int | None = None,
              double: bool = False, id: int | None = None, checked: bool | None = None,
-             selector: dict[str, str] | None = None) -> dict[str, Any]:
+             selector: dict[str, str] | None = None, user_confirmed: bool = False) -> dict[str, Any]:
     """Press any button, type into a field, select a tab/list item, tick a list row (check + index +
     checked), send a key or a window-scoped click.
     Target by ref from vcds_inspect (with its snapshot_id) or by selector {text, kind, screen, context}.
-    Controls with risk 'write' or 'clear_codes' are refused here (approval_required)."""
+    Controls with risk 'write' or 'clear_codes' (Do It!, Go!, Start, Save, Clear Codes ...) need
+    user_confirmed=true after the user said yes, unless the session has full access."""
     return call("act", action=action, ref=ref, snapshot_id=snapshot_id, text=text, index=index, vk=vk, x=x, y=y,
-                double=double or None, id=id, checked=checked, selector=selector)
+                double=double or None, id=id, checked=checked, selector=selector, user_confirmed=user_confirmed)
 
 
 @mcp.tool()
@@ -170,23 +173,25 @@ def vcds_measure(action: Literal["channels", "select", "snapshot", "log", "block
 
 @mcp.tool()
 def vcds_clear_codes(address: str, user_confirmed: bool = False) -> dict[str, Any]:
-    """Clear fault codes in one module. user_confirmed=true only after the user agreed in chat to this clear,
-    or gave standing permission for the session. Reads codes before and after."""
+    """Clear fault codes in one module. Read and report them first: clearing erases the freeze frames.
+    user_confirmed=true only after the user said yes (not needed with full access). Reads before and after."""
     return call("clear_codes", address=address, user_confirmed=user_confirmed)
 
 
 @mcp.tool()
 def vcds_change(action: Literal["prepare", "execute"],
-                kind: Literal["basic_settings", "coding", "adaptation", "output_test", "raw_click"] | None = None,
+                kind: Literal["basic_settings", "coding", "adaptation", "output_test"] | None = None,
                 module: str | None = None, params: dict[str, Any] | None = None, expected_effect: str = "",
-                preconditions: list[str] | None = None, plan_id: str | None = None) -> dict[str, Any]:
-    """Operations that can change the car. prepare returns a plan (vehicle session, module, exact VCDS
-    function, parameters, expected effect, preconditions); show it to the user. execute re-checks that
-    nothing changed, asks the user in a local desktop dialog, runs it once, and verifies by reading back.
-    params: coding {new_coding}; adaptation {channel, new_value}; basic_settings {procedure};
-    output_test {test, run_seconds}; raw_click {ref, text}."""
+                preconditions: list[str] | None = None, plan_id: str | None = None,
+                user_confirmed: bool = False) -> dict[str, Any]:
+    """Guided changes that save the value before and verify by reading back. prepare returns the plan
+    (vehicle, module, exact VCDS function, parameters, expected effect); show it to the user. execute
+    re-checks that nothing changed and runs it once: user_confirmed=true after the user said yes, or full
+    access. params: coding {new_coding}; adaptation {channel, new_value}; basic_settings {procedure};
+    output_test {test, run_seconds}. For any other button, use vcds_act."""
     return call("change", action=action, kind=kind, module=module, params=params,
-                expected_effect=expected_effect, preconditions=preconditions, plan_id=plan_id)
+                expected_effect=expected_effect, preconditions=preconditions, plan_id=plan_id,
+                user_confirmed=user_confirmed)
 
 
 def main() -> None:

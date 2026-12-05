@@ -150,6 +150,7 @@ class Session:
     def __init__(self, cfg: Config, helper=None):
         self.cfg = cfg
         self.id = uuid.uuid4().hex[:12]
+        self.access = "ask"  # "full" only after the user said yes in the desktop dialog (Bridge.op_access)
         self.display: Display | None = None
         self.vcds_proc: subprocess.Popen | None = None
         self.helper = helper

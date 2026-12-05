@@ -21,6 +21,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--attach", action="store_true")
     s.add_argument("--pid", type=int)
     sub.add_parser("stop", help="close the session (and VCDS if the bridge started it)")
+    s = sub.add_parser("access", help="full: write without asking (one yes on the desktop) | ask: confirm each write")
+    s.add_argument("mode", choices=["full", "ask"])
     s = sub.add_parser("inspect", help="windows and controls of the current view, with refs and risk")
     s.add_argument("--screen")
     s.add_argument("--no-static", action="store_true")
@@ -37,6 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--id", type=int)
     s.add_argument("--unchecked", action="store_true", help="with check: untick the row")
     s.add_argument("--selector", help='JSON, e.g. {"text":"Options","kind":"push","screen":"main"}')
+    s.add_argument("--user-confirmed", action="store_true", help="you agreed to this write")
     s = sub.add_parser("read", help="page through a list, table or text control")
     s.add_argument("ref")
     s.add_argument("--offset", type=int, default=0)
@@ -63,7 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("clear-codes", help="clear fault codes in one module (needs --user-confirmed)")
     s.add_argument("address")
     s.add_argument("--user-confirmed", action="store_true")
-    s = sub.add_parser("change", help="prepare | execute an approved vehicle change")
+    s = sub.add_parser("change", help="prepare | execute a guided change (coding, adaptation, ...)")
     s.add_argument("action", choices=["prepare", "execute"])
     s.add_argument("--kind")
     s.add_argument("--module")
@@ -71,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--expected-effect", default="")
     s.add_argument("--precondition", action="append", default=[])
     s.add_argument("--plan-id")
+    s.add_argument("--user-confirmed", action="store_true")
     s = sub.add_parser("artifact", help="page through a saved export/log")
     s.add_argument("path")
     s.add_argument("--offset", type=int, default=0)
@@ -88,6 +92,8 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
     c = a.cmd
     if c == "start":
         return "start", {"visible": a.visible, "attach": a.attach, "pid": a.pid}
+    if c == "access":
+        return "access", {"mode": a.mode}
     if c == "inspect":
         return "inspect", {"screen": a.screen, "include_static": not a.no_static}
     if c == "act":
@@ -96,6 +102,8 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
             args["double"] = True
         if a.action == "check":
             args["checked"] = not a.unchecked
+        if a.user_confirmed:
+            args["user_confirmed"] = True
         if a.snapshot_id is not None:
             args["snapshot_id"] = a.snapshot_id
         if a.selector:
@@ -120,7 +128,7 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
         return "change", {"action": a.action, "kind": a.kind, "module": a.module,
                           "params": _parse_json_arg("--params", a.params),
                           "expected_effect": a.expected_effect, "preconditions": a.precondition,
-                          "plan_id": a.plan_id}
+                          "plan_id": a.plan_id, "user_confirmed": a.user_confirmed}
     if c == "artifact":
         return "artifact", {"path": a.path, "offset": a.offset, "limit": a.limit}
     if c == "events":

@@ -1,4 +1,4 @@
-"""Approval model for state-changing operations (simulated VCDS, scripted approver)."""
+"""Consent for writes: ask in chat by default, or full access after one yes on the desktop (simulated VCDS)."""
 import pytest
 
 from vcds_bridge.approval import ApprovalBook, GuiApprover, ScriptedApprover
@@ -22,17 +22,21 @@ def prepare(b, kind, params):
     return r["plan"]
 
 
+def execute(b, plan, **kw):
+    return b.handle("change", {"action": "execute", "plan_id": plan["plan_id"], **kw})
+
+
 @pytest.mark.parametrize("kind", CASES)
-def test_denied_does_nothing(make_bridge, kind):
-    b = make_bridge(answers=[False])
+def test_a_change_without_the_users_yes_does_nothing(make_bridge, kind):
+    b = make_bridge()
     plan = prepare(b, kind, CASES[kind][0])
-    r = b.handle("change", {"action": "execute", "plan_id": plan["plan_id"]})
-    assert r["error"] == "approval_denied"
-    assert b.vcds.commits == []
+    r = execute(b, plan)
+    assert r["error"] == "approval_required" and r["plan_id"] == plan["plan_id"]
+    assert b.vcds.commits == [] and b.book.approver.asked == []  # asked in chat, never a desktop dialog
 
 
 @pytest.mark.parametrize("kind", CASES)
-def test_missing_approval_blocks_direct_commit(make_bridge, kind):
+def test_missing_consent_blocks_direct_commit(make_bridge, kind):
     b = make_bridge()
     b.handle("module", {"action": "open", "address": "53"})
     label = {"coding": "Coding - 07", "adaptation": "Adaptation - 10", "basic_settings": "Basic Settings - 04",
@@ -44,55 +48,73 @@ def test_missing_approval_blocks_direct_commit(make_bridge, kind):
     assert b.vcds.commits == []
 
 
+def test_the_agent_presses_go_itself_once_the_user_said_yes(make_bridge):
+    b = make_bridge()
+    b.handle("module", {"action": "open", "address": "53"})
+    assert b.handle("act", {"action": "click", "selector": {"text": "Basic Settings - 04"}})["ok"]
+    r = b.handle("act", {"action": "click", "selector": {"text": "Go!", "kind": "push"}, "user_confirmed": True})
+    assert r["ok"] and r["risk"] == "write", r
+    assert [c["op"] for c in b.vcds.commits] == ["basic_settings"]
+
+
+def test_full_access_takes_one_yes_on_the_desktop_and_lasts_the_session(make_bridge):
+    b = make_bridge(answers=[False, True])
+    b.handle("module", {"action": "open", "address": "53"})
+    assert b.handle("access", {"mode": "full"})["error"] == "approval_denied"
+    assert b.handle("status", {})["access"] == "ask"
+    assert b.handle("access", {"mode": "full"})["access"] == "full"
+    assert "full access" in b.book.approver.asked[-1].lower()
+    plan = prepare(b, "coding", CASES["coding"][0])
+    assert "user_confirmed" not in plan.get("next_step", "") and execute(b, plan)["ok"]
+    assert b.handle("clear_codes", {"address": "53"})["ok"]
+    assert b.handle("access", {"mode": "full"})["access"] == "full" and len(b.book.approver.asked) == 2
+    assert b.handle("access", {"mode": "ask"})["access"] == "ask"  # giving rights back needs no dialog
+    assert b.handle("clear_codes", {"address": "53"})["error"] == "approval_required"
+
+
+def test_full_access_ends_with_the_session(make_bridge):
+    b = make_bridge(answers=[True])
+    assert b.handle("access", {"mode": "full"})["access"] == "full"
+    b.handle("stop", {})
+    b.handle("start", {})
+    assert b.handle("status", {})["access"] == "ask"
+
+
 @pytest.mark.parametrize("kind", CASES)
 def test_changed_vehicle_state_invalidates(make_bridge, kind):
-    b = make_bridge(answers=[True])
+    b = make_bridge()
     plan = prepare(b, kind, CASES[kind][0])
     b.handle("autoscan", {})  # VIN now known: vehicle identity differs from the plan
-    r = b.handle("change", {"action": "execute", "plan_id": plan["plan_id"]})
+    r = execute(b, plan, user_confirmed=True)
     assert r["error"] == "approval_invalidated" and "vehicle" in r["changed"]
     assert b.vcds.commits == []
-    assert b.book.approver.asked == []  # the user was never asked to approve a stale plan
 
 
 @pytest.mark.parametrize("kind", CASES)
-def test_approved_runs_once_and_verifies(make_bridge, kind):
-    b = make_bridge(answers=[True, True])
+def test_confirmed_runs_once_and_verifies(make_bridge, kind):
+    b = make_bridge()
     plan = prepare(b, kind, CASES[kind][0])
-    r = b.handle("change", {"action": "execute", "plan_id": plan["plan_id"]})
+    r = execute(b, plan, user_confirmed=True)
     assert r["ok"], r
     assert b.vcds.commits == [CASES[kind][1]]
-    assert "53" in b.book.approver.asked[0] and plan["digest"] in b.book.approver.asked[0]
-    again = b.handle("change", {"action": "execute", "plan_id": plan["plan_id"]})
+    again = execute(b, plan, user_confirmed=True)
     assert again["error"] == "approval_invalidated"
     assert len(b.vcds.commits) == 1
 
 
 def test_coding_is_verified_by_reading_back(make_bridge):
-    b = make_bridge(answers=[True])
+    b = make_bridge()
     plan = prepare(b, "coding", {"new_coding": "0000173"})
-    r = b.handle("change", {"action": "execute", "plan_id": plan["plan_id"]})
+    r = execute(b, plan, user_confirmed=True)
     assert r["result"]["verify_controller_fields"]["Soft. Coding"] == "0000173"
 
 
 def test_changed_parameters_need_new_plan(make_bridge):
-    b = make_bridge(answers=[True])
+    b = make_bridge()
     plan = prepare(b, "coding", {"new_coding": "0000173"})
     b.book.get(plan["plan_id"]).params["new_coding"] = "9999999"  # tampered after showing the user
-    r = b.handle("change", {"action": "execute", "plan_id": plan["plan_id"]})
+    r = execute(b, plan, user_confirmed=True)
     assert r["ok"] is False and b.vcds.commits == []
-
-
-def test_raw_click_needs_same_button(make_bridge):
-    b = make_bridge(answers=[True])
-    b.handle("module", {"action": "open", "address": "53"})
-    b.handle("act", {"action": "click", "selector": {"text": "Coding - 07"}})
-    v = b.handle("inspect", {"screen": "coding"})
-    doit = next(c for c in v["screens"][0]["controls"] if c["text"] == "Do It!")
-    plan = b.handle("change", {"action": "prepare", "kind": "raw_click", "module": "53",
-                               "params": {"ref": doit["ref"], "text": "Cancel"}})["plan"]
-    r = b.handle("change", {"action": "execute", "plan_id": plan["plan_id"]})
-    assert r["error"] == "approval_invalidated" and b.vcds.commits == []
 
 
 def test_scripted_approver_refused_for_real_backend():
@@ -103,7 +125,8 @@ def test_scripted_approver_refused_for_real_backend():
 
 def test_prepare_rejects_unimplemented_kind_and_missing_params(make_bridge):
     b = make_bridge(answers=[True])
-    assert b.handle("change", {"action": "prepare", "kind": "service_reset", "module": "17"})["error"] == "bad_request"
+    for kind in ("service_reset", "raw_click"):  # any other button goes through vcds_act
+        assert b.handle("change", {"action": "prepare", "kind": kind, "module": "17"})["error"] == "bad_request"
     assert b.handle("change", {"action": "prepare", "kind": "coding", "module": "53", "params": {}})["error"] == "bad_request"
     assert b.book.approver.asked == []
 
@@ -151,12 +174,12 @@ def test_clear_flow_only_confirms_the_clear_codes_prompt():
     assert not _is_clear_dialog(dlg("Clear codes?", ["Yes", "No"], extra_kind="edit"), 5)
 
 
-def test_a_new_plan_for_the_same_change_gets_its_own_approval(make_bridge):
-    # Each plan is approved once; repeating the same change (e.g. a function test) needs a new plan and a
-    # new "yes" in the dialog, and must not be refused just because the parameters are equal.
-    b = make_bridge(answers=[True, True])
+def test_a_new_plan_for_the_same_change_runs_again(make_bridge):
+    # Each plan runs once; repeating the same change (e.g. a function test) needs a new plan, and must not be
+    # refused just because the parameters are equal.
+    b = make_bridge()
     for _ in range(2):
         b.handle("module", {"action": "open", "address": "53"})  # same vehicle identity both times
         plan = prepare(b, "output_test", {"test": "Parking brake motor left", "run_seconds": 0})
-        assert b.handle("change", {"action": "execute", "plan_id": plan["plan_id"]})["ok"]
-    assert len(b.vcds.commits) == 2 and len(b.book.approver.asked) == 2
+        assert execute(b, plan, user_confirmed=True)["ok"]
+    assert len(b.vcds.commits) == 2

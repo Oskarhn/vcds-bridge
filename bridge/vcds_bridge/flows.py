@@ -2,7 +2,7 @@
 
 Every flow checks the screen it expects after each step, stops on anything
 unexpected, and reports where it stopped. Nothing here bypasses the guard:
-writes pass approved=True only after ApprovalBook.request() succeeded.
+writes pass approved=True only once the user consented (asked in chat, or full access).
 """
 from __future__ import annotations
 
@@ -895,10 +895,10 @@ def _is_clear_dialog(s: Screen, fault_codes_hwnd: int) -> bool:
             and bool(CLEAR_DIALOG_TEXT.search(s.message_text or " ".join(c.text for c in visible if c.kind == "static"))))
 
 
-def clear_codes(sess: Session, address: str, user_confirmed: bool) -> dict:
+def clear_codes(sess: Session, address: str, consent: bool) -> dict:
     a = addr(address)
-    if not user_confirmed:
-        raise BridgeError("user_confirmation_required",
+    if not consent:
+        raise BridgeError("approval_required",
                           f"Clearing fault codes in module {a} erases stored codes and freeze frames.")
     open_module(sess, a)
     _, _, before = _read_faults_on_controller(sess, a)
@@ -935,7 +935,6 @@ REQUIRED_PARAMS = {
     "adaptation": ("channel", "new_value"),
     "basic_settings": ("procedure",),
     "output_test": (),
-    "raw_click": ("ref",),
 }
 
 
@@ -954,36 +953,24 @@ def build_plan(sess: Session, kind: str, module: str | None, params: dict, expec
     missing = [k for k in REQUIRED_PARAMS[kind] if k not in params]
     if missing:
         raise BridgeError("bad_request", f"{kind} requires params: {', '.join(missing)}")
-    if kind != "raw_click" and not module:
+    if not module:
         raise BridgeError("bad_request", f"{kind} requires a module address")
     return ChangePlan(kind=kind, module=addr(module) if module else None, vcds_function=CHANGE_KINDS[kind],
                       params=params, expected_effect=expected_effect, preconditions=sorted(preconditions),
                       vehicle=vehicle_identity(sess))
 
 
-def _check_raw_click(sess: Session, plan: ChangePlan) -> None:
-    _, c = sess.revalidate(plan.params["ref"], None)
-    if norm(plan.params.get("text", c.label)).lower() != c.label.lower():
-        plan.state = "invalidated"
-        raise BridgeError("approval_invalidated", "the button under that ref changed",
-                          planned=plan.params.get("text"), now=c.label)
-
-
-def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan) -> dict:
+def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: bool) -> dict:
     current = build_plan(sess, plan.kind, plan.module, plan.params, plan.expected_effect, plan.preconditions)
     current.plan_id = plan.plan_id
-    if plan.kind == "raw_click":
-        _check_raw_click(sess, plan)
-    book.request(plan, current)
-    if plan.kind == "raw_click":
-        _check_raw_click(sess, plan)  # the screen may have moved while the approval dialog was open
+    book.check(plan, current)
+    if not consent:
+        raise BridgeError("approval_required", "ask the user in chat before running this change",
+                          plan_id=plan.plan_id, summary=plan.describe())
+    plan.state = "approved"
     before = {}
     try:
-        if plan.kind == "raw_click":
-            r = sess.act("click", plan.params["ref"], approved=True, settle=1.0)
-            result = {"click": r}
-        else:
-            result = _run_change(sess, plan, before)
+        result = _run_change(sess, plan, before)
         plan.state = "executed"
     except BridgeError as e:
         plan.state = "failed"

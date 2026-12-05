@@ -138,7 +138,7 @@ def test_write_buttons_are_blocked_without_approval(make_bridge):
 
 def test_clear_codes_needs_user_confirmation(make_bridge):
     b = make_bridge()
-    assert b.handle("clear_codes", {"address": "53"})["error"] == "user_confirmation_required"
+    assert b.handle("clear_codes", {"address": "53"})["error"] == "approval_required"
     b.handle("module", {"action": "open", "address": "53"})
     b.handle("act", {"action": "click", "selector": {"text": "Fault Codes - 02"}})
     r = b.handle("act", {"action": "click", "selector": {"text": "Clear Codes - 05"}})

@@ -21,6 +21,11 @@ from .session import Session
 READ_ONLY_OPS = {"status", "inspect", "read", "screenshot", "events", "artifact", "lease",
                  "accessibility"}
 LEASE_TTL = 120.0
+FULL_ACCESS_TEXT = (
+    "Give the AI agent full access to VCDS for this session?\n\n"
+    "It will be able to code modules, change adaptations, run Basic Settings and Output Tests, and clear fault "
+    "codes without asking you first. Reading is always allowed.\n\n"
+    "This lasts until the session stops. You can take it back by telling the agent to ask again.")
 
 
 class Bridge:
@@ -112,7 +117,7 @@ class Bridge:
         return {"session": s.id, "backend": self.cfg.backend, "vcds_pid": s.pid, "helper_alive": alive, "vcds_running": running,
                 "display": s.display.name if s.display else None, "active_screen": active,
                 "adapter": s.adapter, "vehicle": {k: v for k, v in s.vehicle.items() if k != "vin"},
-                "lease": self.lease, "run_dir": str(s.run_dir)}
+                "access": s.access, "lease": self.lease, "run_dir": str(s.run_dir)}
 
     def op_start(self, visible: bool = False, attach: bool = False, pid: int | None = None) -> dict:
         if self.session:
@@ -125,6 +130,23 @@ class Bridge:
         info = s.attach(pid) if attach else s.start(visible=visible)
         self.session = s
         return {"started": not attach, **info}
+
+    def op_access(self, mode: str) -> dict:
+        """'full': the agent writes without asking, after one yes in a dialog on the user's desktop.
+        'ask': back to asking in chat before every write (no dialog needed to give rights back)."""
+        s = self._sess()
+        if mode == "full" and s.access != "full":
+            if not self.book.approver.ask("VCDS bridge: full access", FULL_ACCESS_TEXT):
+                raise BridgeError("approval_denied", "the user did not give full access; keep asking before writes")
+            s.log("access", mode="full")
+        elif mode not in ("full", "ask"):
+            raise BridgeError("bad_request", "mode must be full or ask")
+        s.access = mode
+        return {"access": mode}
+
+    def _consent(self, user_confirmed: bool) -> bool:
+        """A write may go ahead with full access, or when the agent asked the user in chat and they said yes."""
+        return bool(user_confirmed) or (self.session is not None and self.session.access == "full")
 
     def op_stop(self) -> dict:
         if self.session:
@@ -151,7 +173,7 @@ class Bridge:
     def op_act(self, action: str, ref: str | None = None, snapshot_id: int | None = None, text: str | None = None,
                index: int | None = None, vk: int | None = None, x: int | None = None, y: int | None = None,
                double: bool = False, selector: dict | None = None, id: int | None = None,
-               checked: bool | None = None) -> dict:
+               checked: bool | None = None, user_confirmed: bool = False) -> dict:
         s = self._sess()
         fresh = False
         if ref is None:
@@ -164,7 +186,7 @@ class Bridge:
         extra = {k: v for k, v in dict(text=text, index=index, vk=vk, x=x, y=y, double=double, id=id,
                                        checked=checked).items()
                  if v is not None}
-        return s.act(action, ref, snapshot_id=snapshot_id, fresh=fresh, **extra)
+        return s.act(action, ref, snapshot_id=snapshot_id, fresh=fresh, approved=self._consent(user_confirmed), **extra)
 
     def op_read(self, ref: str, offset: int = 0, limit: int = 200) -> dict:
         return self._sess().read_control(ref, offset, limit)
@@ -245,20 +267,22 @@ class Bridge:
         raise BridgeError("bad_request", "action must be blocks|channels|select|snapshot|log")
 
     def op_clear_codes(self, address: str, user_confirmed: bool = False) -> dict:
-        return flows.clear_codes(self._sess(), address, user_confirmed)
+        return flows.clear_codes(self._sess(), address, self._consent(user_confirmed))
 
     def op_change(self, action: str, kind: str | None = None, module: str | None = None,
                   params: dict | None = None, expected_effect: str = "", preconditions: list[str] | None = None,
-                  plan_id: str | None = None) -> dict:
+                  plan_id: str | None = None, user_confirmed: bool = False) -> dict:
         s = self._sess()
         if action == "prepare":
             plan = self.book.add(flows.build_plan(s, kind, module, params or {}, expected_effect,
                                                   preconditions or []))
-            return {"plan": plan.public(),
-                    "next_step": "Show this plan to the user in chat, then call execute with plan_id. "
-                                 "The user approves it locally in a dialog on their desktop."}
+            ask = s.access != "full"
+            return {"plan": plan.public(), "access": s.access,
+                    "next_step": ("Show this plan to the user in chat and ask; if they say yes, call execute with "
+                                  "plan_id and user_confirmed=true." if ask else
+                                  "Full access: call execute with plan_id.")}
         if action == "execute":
-            return flows.execute_plan(s, self.book, self.book.get(plan_id))
+            return flows.execute_plan(s, self.book, self.book.get(plan_id), self._consent(user_confirmed))
         raise BridgeError("bad_request", "action must be prepare|execute")
 
     def op_artifact(self, path: str, offset: int = 0, limit: int = 200) -> dict:

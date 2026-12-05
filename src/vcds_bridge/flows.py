@@ -494,6 +494,106 @@ def amv_channels(sess: Session, address: str, search: str | None = None) -> dict
             "next_step": "Pick up to 12 by loc or name with vcds_measure(action='select', channels=[..])."}
 
 
+def _to_controller(sess: Session, a: str) -> None:
+    """Back out to module a's controller screen if it is the one open; else open it (saves a reconnect)."""
+    sess.snapshot()
+    if sess.current_module.get("address") == a and sess.find("controller"):
+        for _ in range(4):
+            act = sess.active()
+            if act and act.screen_id == "controller":
+                return
+            btn = act and act.screen_id != "message" and _first_button(act, ["Done, Go Back"])
+            if not btn:
+                break
+            sess.act("click", btn.ref, settle=0.8, fresh=True)
+            sess.snapshot()
+    open_module(sess, a)
+
+
+MB_ROWS = 3  # group rows in the Measuring Blocks window
+
+
+def _mb_rows(scr: Screen) -> list[tuple]:
+    """(group field, its Go! button) per row, top to bottom."""
+    rows = []
+    for e in sorted((c for c in scr.controls if c.kind == "edit" and c.visible), key=lambda c: c.rect[1]):
+        cy = (e.rect[1] + e.rect[3]) / 2
+        go = next((c for c in scr.controls if c.kind == "push" and c.label == "Go!" and c.rect[1] <= cy <= c.rect[3]),
+                  None)
+        if go:
+            rows.append((e, go))
+    return rows
+
+
+def _mb_read(scr: Screen, groups: list[str]) -> list[dict]:
+    """Pair each value box with the label lines under it and the group title above it, by position."""
+    def cy(c):
+        return (c.rect[1] + c.rect[3]) / 2
+    rows = _mb_rows(scr)
+    statics = [c for c in scr.controls if c.kind == "static" and c.visible]
+    out = []
+    for i, ((edit, go), g) in enumerate(zip(rows, groups)):
+        top, bot, left = edit.rect[1], edit.rect[3], go.rect[2]
+        below = min(rows[i + 1][0].rect[1] - 20 if i + 1 < len(rows) else bot + 60, bot + 60)
+        mine = [c for c in statics if c.rect[0] >= left]
+        boxes = sorted((c for c in mine if top - 4 <= cy(c) <= bot + 4), key=lambda c: c.rect[0])
+        title = " ".join(c.text.strip() for c in mine if top - 22 <= cy(c) < top - 4 and c.text.strip())
+        fields = []
+        for n, box in enumerate(boxes, 1):
+            lines = sorted((c for c in mine if bot + 4 < cy(c) < below and
+                            box.rect[0] <= (c.rect[0] + c.rect[2]) / 2 <= box.rect[2]), key=cy)
+            fields.append({"field": n, "label": " ".join(c.text.strip() for c in lines if c.text.strip()),
+                           "value": box.text.strip()})
+        out.append({"group": g, "title": title, "fields": fields})
+    return out
+
+
+def measuring_blocks(sess: Session, address: str, groups: list) -> dict:
+    """Read 1-3 measuring-block groups as VCDS shows them (control text, no OCR).
+
+    Live 26.9.0: Measuring Blocks and Basic Settings share one window, and only its 'Switch To Basic
+    Settings' button proves read mode, so nothing is pressed without it. Each row's Go! works once per
+    window and a newly typed group does not enable it again, so the window is opened fresh per call."""
+    try:
+        gs = [f"{int(str(g).strip()):03d}" for g in groups or []]
+    except ValueError:
+        raise BridgeError("bad_request", "groups are numbers 0..255") from None
+    if not 1 <= len(gs) <= MB_ROWS or any(int(g) > 255 or int(g) < 0 for g in gs):
+        raise BridgeError("bad_request", f"give 1..{MB_ROWS} groups, each 0..255")
+    a = addr(address)
+    _to_controller(sess, a)
+    _press_function(sess, "Meas. Blocks - 08", a, settle=1.5)
+    scr = _wait_screen(sess, {"measuring_blocks", "basic_settings", "message"}, 30, "Measuring Blocks")
+    if scr.screen_id == "message":
+        _raise_for_message(sess, scr, a)
+    if scr.screen_id != "measuring_blocks":
+        raise BridgeError("unsupported", "the shared window did not prove Measuring Blocks mode; nothing pressed",
+                          screen=scr.summary())
+    rows = _mb_rows(scr)
+    if len(rows) < len(gs) or not all(go.enabled for _, go in rows[:len(gs)]):
+        raise BridgeError("incomplete_data", "expected fresh group rows with enabled Go! buttons",
+                          rows=[(e.text, go.enabled) for e, go in rows])
+    for (edit, go), g in zip(rows, gs):
+        sess.act("set_text", edit.ref, text=g, fresh=True)
+        sess.act("click", go.ref, settle=0.3, fresh=True)
+
+    def shown(s: Session):
+        act = s.active()
+        if act and act.screen_id == "message":
+            return act
+        m = s.find("measuring_blocks")
+        if m is None:
+            return None
+        rs = _mb_rows(m)[:len(gs)]  # a used Go! turns grey; the field must still hold our group
+        ok = len(rs) == len(gs) and all(not go.enabled and e.text.strip() == g for (e, go), g in zip(rs, gs))
+        return m if ok and all(any(f["value"] for f in r["fields"]) for r in _mb_read(m, gs)) else None
+    res = sess.wait_for(shown, 20, what="measuring block values")
+    if res.screen_id == "message":
+        _raise_for_message(sess, res, a)
+    return {"ok": True, "address": a, "source": "control_text", "mode_proof": "Switch To Basic Settings",
+            "groups": _mb_read(res, gs)}
+
+
 AMV_MAX_CHANNELS = 12  # Ross-Tech: up to 12 values can be shown at once
 
 

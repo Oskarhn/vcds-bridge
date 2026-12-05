@@ -1,0 +1,14 @@
+$ cd ~/Projects/vcds-bridge && vcds-bridge measure blocks 53 --group 001 --group 002 --group 003 | python3 -c "import json,sys;d=json.load(sys.stdin);print('ok',d['ok'],'mode_proof',d['mode_proof']);[print(g['group'],g['title'],'|',f['field'],f['label'],'=',f['value']) for g in d['groups'] for f in g['fields']]"
+ok True mode_proof Switch To Basic Settings
+001 General | 1 System Configuration = 01010100
+001 General | 2 Brake Pad Replacement Mode = 11111111
+001 General | 3 Maximum ECD Deceleration = 8.00 m/s^2
+001 General | 4 Transmission Type = 11111111
+002 General | 1 Internal Battery Voltage = 13.15 V
+002 General | 2 Operating Button = Not Oper.
+002 General | 3 Current Vehicle Inclination Angle = -1.0 %
+002 General | 4 Brake Temperature (Calculated) = 0°C
+003 Brake Status | 1 Shut-Off Current Left (Calculated) = 0.000 A
+003 Brake Status | 2 Shut-Off Current Right (Calculated) = 0.000 A
+003 Brake Status | 3 Brake Status (Left) = 0.0
+003 Brake Status | 4 Brake Status (Right) = 0.0

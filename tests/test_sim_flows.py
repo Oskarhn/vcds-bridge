@@ -382,3 +382,42 @@ def test_second_measure_log_reports_only_its_own_samples(make_bridge):
     assert first["ok"] and second["ok"], second
     assert first["export_file"] == second["export_file"]
     assert second["sample_count"] == 5
+
+
+def test_measuring_blocks_pairs_values_with_their_labels(make_bridge):
+    b = make_bridge()
+    r = b.handle("measure", {"action": "blocks", "address": "53", "groups": ["1", "003"]})
+    assert r["ok"], r
+    assert r["mode_proof"] == "Switch To Basic Settings"
+    g1, g3 = r["groups"]
+    assert (g1["group"], g1["title"], g3["group"]) == ("001", "General", "003")
+    assert g1["fields"][2] == {"field": 3, "label": "Maximum ECD Deceleration", "value": "8.00 m/s^2"}
+    assert [f["value"] for f in g3["fields"]] == ["0.000 A", "0.000 A", "0.0", "0.0"]
+    assert g3["fields"][0]["label"] == "Shut-Off Current Left (Calculated)"
+
+
+def test_measuring_blocks_reopens_the_window_because_go_works_once(make_bridge):
+    # Live 26.9.0: after a row's Go!, typing a new group does not enable Go! again; a stale field would lie.
+    b = make_bridge()
+    assert b.handle("measure", {"action": "blocks", "address": "53", "groups": ["001"]})["ok"]
+    r = b.handle("measure", {"action": "blocks", "address": "53", "groups": ["003"]})
+    assert r["ok"], r
+    assert r["groups"][0]["fields"][0]["value"] == "0.000 A"
+
+
+def test_measuring_blocks_validates_groups_and_never_presses_in_basic_settings_mode(make_bridge):
+    b = make_bridge()
+    assert b.handle("measure", {"action": "blocks", "address": "53", "groups": []})["error"] == "bad_request"
+    assert b.handle("measure", {"action": "blocks", "address": "53",
+                                "groups": ["1", "2", "3", "4"]})["error"] == "bad_request"
+    assert b.handle("measure", {"action": "blocks", "address": "53", "groups": ["256"]})["error"] == "bad_request"
+    orig = b.vcds.mb_screen
+
+    def bs_mode(a):  # the shared window without the toggle that proves read mode
+        w = orig(a)
+        w.controls = [c for c in w.controls if c.text != "Switch To Basic Settings"]
+        return w
+    b.vcds.mb_screen = bs_mode
+    r = b.handle("measure", {"action": "blocks", "address": "53", "groups": ["001"]})
+    assert r["error"] == "unsupported", r
+    assert b.vcds.commits == []

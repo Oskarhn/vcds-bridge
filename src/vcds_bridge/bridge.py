@@ -223,8 +223,10 @@ class Bridge:
         raise BridgeError("bad_request", "action must be open|close|faults")
 
     def op_measure(self, action: str, address: str | None = None, search: str | None = None,
-                   seconds: float = 10.0, channels: list[str] | None = None) -> dict:
+                   seconds: float = 10.0, channels: list[str] | None = None, groups: list | None = None) -> dict:
         s = self._sess()
+        if action == "blocks":
+            return flows.measuring_blocks(s, address, groups or [])
         if action == "channels":
             return flows.amv_channels(s, address, search)
         if action == "select":
@@ -233,7 +235,7 @@ class Bridge:
             return flows.amv_snapshot(s)
         if action == "log":
             return flows.measure_log(s, seconds)
-        raise BridgeError("bad_request", "action must be channels|select|snapshot|log")
+        raise BridgeError("bad_request", "action must be blocks|channels|select|snapshot|log")
 
     def op_clear_codes(self, address: str, user_confirmed: bool = False) -> dict:
         return flows.clear_codes(self._sess(), address, user_confirmed)

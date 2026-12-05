@@ -144,13 +144,15 @@ def vcds_module(action: Literal["open", "close", "faults"], address: str | None 
 
 
 @mcp.tool()
-def vcds_measure(action: Literal["channels", "select", "snapshot", "log"], address: str | None = None,
-                 search: str | None = None, channels: list[str] | None = None,
+def vcds_measure(action: Literal["channels", "select", "snapshot", "log", "blocks"], address: str | None = None,
+                 search: str | None = None, channels: list[str] | None = None, groups: list[str] | None = None,
                  seconds: float = 10) -> dict[str, Any]:
-    """Advanced Measuring Values. channels: open the module's AMV and list every channel (loc, name,
-    checked; searchable, with count/duplicate proof). select: show these channels (1-12, by loc or name).
-    snapshot: values shown now. log: record the shown channels for N seconds via VCDS's CSV log."""
-    return call("measure", action=action, address=address, search=search, channels=channels, seconds=seconds)
+    """Live values. Advanced Measuring Values: channels lists every channel (loc, name, checked; with
+    count/duplicate proof); select shows 1-12 of them (by loc or name); snapshot reads what is shown; log
+    records them for N seconds via VCDS's CSV log. blocks: classic Measuring Blocks, 1-3 groups (e.g.
+    ["001","003"]), each field with its label and value."""
+    return call("measure", action=action, address=address, search=search, channels=channels, groups=groups,
+                seconds=seconds)
 
 
 @mcp.tool()

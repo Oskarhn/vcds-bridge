@@ -109,6 +109,39 @@ For a module that is not there (08 Auto HVAC), VCDS is busy for about 13 s, then
 - Test: `test_fault_read_waits_for_its_own_button_and_reports_a_late_no_response`.
 - Live: 08 now returns `no_communication` in 18 s. 53 still reads its fault in 9 s, and Select still takes 0.3 s afterwards.
 
+## 4. The gateway stopped answering
+
+The first fault read on 53 tonight opened the controller in 2.8 s. From about 01:30 both 53 and 01 answered _No Response from Controller!_, and Select needed 30 s. The owner confirmed that the engine ran the whole time, the gear was in P, and no door was opened.
+
+| Check                           | Result                                                                                                                 |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Restart VCDS (new process)      | Select still 30.2 s, so the VCDS process is ruled out                                                                  |
+| Kernel log for the HEX-V2 (USB) | no disconnect or reset since it was plugged in at 00:46                                                                |
+| Port test, 5 runs in a row      | VBat 13.73-13.80 V, VIgn 13.78-13.86 V, CAN OK every time                                                              |
+| New Auto-Scan                   | `Scan: Auto-detect`, then _Function not supported by the gateway._, `VBatt start/end: 13.8V/0.0V. VIgn 0.0V`, 0 modules |
+
+The adapter has power and its CAN side answers, but the car's gateway no longer answers diagnostic requests.
+
+### 4.1 An empty scan was reported as success
+
+That Auto-Scan came back as `ok: true` with `module_count: 0`. An agent could read that as "a car with no faults". The flow now raises `no_vehicle` with VCDS's own words and the path to the raw file.
+
+- Test: `test_autoscan_where_no_module_answers_is_an_error_not_an_empty_success`. The simulator can now make the gateway go silent with the same lines.
+
+### 4.2 Recovered by unplugging the adapter and restarting the car
+
+The owner unplugged the HEX-V2 from the laptop and from the OBD port, plugged it back in, and switched the car off and on. After that Select took 0.3 s again and every module answered. The fault counts per module then matched the Auto-Scan exactly:
+
+| Module            | Auto-Scan | `vcds_module faults` | Time  |
+| ----------------- | --------- | -------------------- | ----- |
+| 53 Parking Brake  | 1         | 1                    | 10.1 s |
+| 01 Engine         | 4         | 4                    | 11.1 s |
+| 03 ABS Brakes     | 2         | 2                    | 10.5 s |
+| 61 Battery Regul. | 5         | 5                    | 10.0 s |
+| 76 Park Assist    | 5         | 5                    | 9.0 s |
+
+Which of the three steps cleared the fault is not known: all three were done together. The bridge cannot tell an adapter fault from a gateway fault, because the port test only checks the adapter's own power and CAN transceiver. It does now report the state as `no_vehicle` or `no_communication` instead of reporting success.
+
 ## 5. Advanced Measuring Values on 53
 
 ### 5.1 The channel selector is a second window
@@ -151,35 +184,45 @@ The parser took the `STAMP` row as units and the unit row as the first sample, s
 
 - Test: `test_real_advmb_log_names_units_and_first_sample` on a redacted copy of the live file (`tests/fixtures/amv_log_4f_epb_advmb.csv`; VCID and the unit's software id removed).
 
-## 4. The gateway stopped answering
+## 6. Measuring Blocks on 53
 
-The first fault read on 53 tonight opened the controller in 2.8 s. From about 01:30 both 53 and 01 answered _No Response from Controller!_, and Select needed 30 s. The owner confirmed that the engine ran the whole time, the gear was in P, and no door was opened.
+![Measuring Blocks, groups 1-3 on 53](img/46-live-mb-53-groups-1-3.png)
 
-| Check                           | Result                                                                                                                 |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Restart VCDS (new process)      | Select still 30.2 s, so the VCDS process is ruled out                                                                  |
-| Kernel log for the HEX-V2 (USB) | no disconnect or reset since it was plugged in at 00:46                                                                |
-| Port test, 5 runs in a row      | VBat 13.73-13.80 V, VIgn 13.78-13.86 V, CAN OK every time                                                              |
-| New Auto-Scan                   | `Scan: Auto-detect`, then _Function not supported by the gateway._, `VBatt start/end: 13.8V/0.0V. VIgn 0.0V`, 0 modules |
+*Meas. Blocks - 08* opens the window `Measuring Blocks / Basic Settings`. The bridge only calls it `measuring_blocks` (read) while its *Switch To Basic Settings* button is there. Without that button the same window is `basic_settings` (write), and every push button on it, *Go!* included, needs an approved change plan. The new flow presses nothing unless the window proves read mode (`test_measuring_blocks_validates_groups_and_never_presses_in_basic_settings_mode`).
 
-The adapter has power and its CAN side answers, but the car's gateway no longer answers diagnostic requests.
+### 6.1 Each row's Go! works once per window
 
-### 4.1 An empty scan was reported as success
+Live, after a row's *Go!*:
 
-That Auto-Scan came back as `ok: true` with `module_count: 0`. An agent could read that as "a car with no faults". The flow now raises `no_vehicle` with VCDS's own words and the path to the raw file.
+- the button turns grey;
+- writing a new group number into the field (`WM_SETTEXT`) does not enable it again;
+- the field then shows the new number while the values are still from the old group.
 
-- Test: `test_autoscan_where_no_module_answers_is_an_error_not_an_empty_success`. The simulator can now make the gateway go silent with the same lines.
+So the field text alone cannot prove which group is shown. Enter in the field would work for a person, but the gate refuses it: Enter reaches the window's default button, and on this shared window the gate counts the riskiest button. That is correct and stays.
 
-### 4.2 Recovered by unplugging the adapter and restarting the car
+The flow therefore opens the window fresh for every call and fills up to three rows. A row counts as read only when its field still holds the requested group, its *Go!* has turned grey, and at least one value is shown. When the same module is already open, it goes back to the controller screen with *Done, Go Back* and does not reconnect.
 
-The owner unplugged the HEX-V2 from the laptop and from the OBD port, plugged it back in, and switched the car off and on. After that Select took 0.3 s again and every module answered. The fault counts per module then matched the Auto-Scan exactly:
+- Test: `test_measuring_blocks_reopens_the_window_because_go_works_once`. The simulator copies the real behaviour and geometry.
 
-| Module            | Auto-Scan | `vcds_module faults` | Time  |
-| ----------------- | --------- | -------------------- | ----- |
-| 53 Parking Brake  | 1         | 1                    | 10.1 s |
-| 01 Engine         | 4         | 4                    | 11.1 s |
-| 03 ABS Brakes     | 2         | 2                    | 10.5 s |
-| 61 Battery Regul. | 5         | 5                    | 10.0 s |
-| 76 Park Assist    | 5         | 5                    | 9.0 s |
+### 6.2 Values are paired with labels by position
 
-Which of the three steps cleared the fault is not known: all three were done together. The bridge cannot tell an adapter fault from a gateway fault, because the port test only checks the adapter's own power and CAN transceiver. It does now report the state as `no_vehicle` or `no_communication` instead of reporting success.
+The values and labels are loose static controls. Each value box is paired with the label lines under it and the group title above it, using the control rectangles. That is control text, not OCR.
+
+- Test: `test_measuring_blocks_pairs_values_with_their_labels`.
+
+![vcds-bridge measure blocks](img/47-live-mb-53-blocks.png)
+
+Live, groups 001-003 match AMV on the same module: 13.15 V, *Not Oper.*, 0 °C, 0.000 A on both sides, and brake status 0.0 on both sides.
+
+| Call | Time | Helper calls |
+|---|---|---|
+| first `measure blocks 53` (connects to the module) | 8.9 s | 49 |
+| second call (back to the open controller) | 3.6 s | 28 |
+
+## 7. Adopted processes are signalled through a pidfd
+
+An automated security review of commit `ffcf68f` flagged the clean-up of a VCDS and Xvfb left behind by a dead daemon. Their pids were stored at adoption and signalled at `stop()`. If either had exited in between and its pid had been reused, another process of the same user would get SIGTERM and then SIGKILL.
+
+The session now takes a pidfd (`os.pidfd_open`) at adoption and signals through it (`signal.pidfd_send_signal`), waiting on the pidfd itself. A pidfd always refers to the process it was opened for. The reviewer also suggested adopting only the pid the helper bound to, but that does not apply: the helper reports a Wine (Windows) pid, and `/proc` gives the Linux pid.
+
+- Test: `test_adopted_process_that_already_exited_is_never_signalled_by_pid`. Commit `061a8e7`.

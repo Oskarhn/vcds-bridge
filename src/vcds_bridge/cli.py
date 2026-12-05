@@ -51,11 +51,12 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("module", help="open | close | faults")
     s.add_argument("action", choices=["open", "close", "faults"])
     s.add_argument("address", nargs="?")
-    s = sub.add_parser("measure", help="channels | select | snapshot | log (Advanced Measuring Values)")
-    s.add_argument("action", choices=["channels", "select", "snapshot", "log"])
+    s = sub.add_parser("measure", help="channels | select | snapshot | log (AMV) | blocks (Measuring Blocks)")
+    s.add_argument("action", choices=["channels", "select", "snapshot", "log", "blocks"])
     s.add_argument("address", nargs="?")
     s.add_argument("--search")
     s.add_argument("--channel", action="append", dest="channels", help="loc or name; repeat up to 12 times")
+    s.add_argument("--group", action="append", dest="groups", help="measuring block group; repeat up to 3 times")
     s.add_argument("--seconds", type=float, default=10)
     s = sub.add_parser("clear-codes", help="clear fault codes in one module (needs --user-confirmed)")
     s.add_argument("address")
@@ -110,7 +111,7 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
         return "module", {"action": a.action, "address": a.address}
     if c == "measure":
         return "measure", {"action": a.action, "address": a.address, "search": a.search, "seconds": a.seconds,
-                           "channels": a.channels}
+                           "channels": a.channels, "groups": a.groups}
     if c == "clear-codes":
         return "clear_codes", {"address": a.address, "user_confirmed": a.user_confirmed}
     if c == "change":

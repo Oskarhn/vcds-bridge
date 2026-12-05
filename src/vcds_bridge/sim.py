@@ -83,6 +83,14 @@ DEFAULT_SCENARIO = {
                        ["Parking brake motor current right", "0.00", "A"],
                        ["Brake pad thickness left", "6.2", "mm"],
                        ["Parking brake switch", "not operated", ""]],
+               # Measuring blocks as 26.9.0 shows them on a 4F EPB: group -> (title, [value, label line 1, line 2]).
+               "blocks": {"001": ["General", [["01010100", "System", "Configuration"],
+                                              ["11111111", "Brake Pad", "Replacement Mode"],
+                                              ["8.00 m/s^2", "Maximum ECD", "Deceleration"],
+                                              ["11111111", "Transmission", "Type"]]],
+                          "003": ["", [["0.000 A", "Shut-Off Current", "Left (Calculated)"],
+                                       ["0.000 A", "Shut-Off Current", "Right (Calculated)"],
+                                       ["0.0", "Brake Status", "(Left)"], ["0.0", "Brake Status", "(Right)"]]]},
                "coding": "0000172", "adaptation": {"Service mode": "off"},
                "basic_settings": ["Open for pad change", "Close after pad change"],
                "output_tests": ["Parking brake motor left", "Parking brake motor right"]},
@@ -238,7 +246,7 @@ class FakeVcds:
             W("Static", f"VAG Number: 8K0 907 801 {a}"), W("Static", f"Component: {mod['name']}"),
             W("Static", f"Soft. Coding: {self.coding[a]}"), W("Static", "Shop #: WSC 00000"),
             W("Static", "Comm Status"), W("Static", status),
-            B("Fault Codes - 02", sub(self.fault_screen)), B("Meas. Blocks - 08"),
+            B("Fault Codes - 02", sub(self.fault_screen)), B("Meas. Blocks - 08", sub(self.mb_screen)),
             B("Adv. Meas. Values", sub(self.amv_screen)), B("Basic Settings - 04", sub(self.bs_screen)),
             B("Coding - 07", sub(self.coding_screen)), B("Adaptation - 10", sub(self.adapt_screen)),
             B("Output Tests - 03", sub(self.ot_screen)), B("Security Access - 16"), B("Advanced ID - 1A"),
@@ -362,6 +370,37 @@ class FakeVcds:
                       newv, B("Test"), B("Do It!", doit),
                       B("Done, Go Back", self.back(w, a))]
         newv.rect = [10, 120, 200, 140]
+        return w
+
+    def mb_screen(self, a):
+        """Real 26.9.0 layout (pixels from a live capture): one window for Measuring Blocks and Basic Settings;
+        three rows of group field, Up/Dn, Go! and four value boxes, labels under each box, the group title
+        above. Each row's Go! works once per window, and typing a new group does not enable it again."""
+        w = Win("VCDS Release 26.9.0: 53-Parking Brake,  Measuring Blocks / Basic Settings", [])
+        blocks = self.sc["modules"][a].get("blocks", {})
+        ctl = [B("Done, Go Back", self.back(w, a), rect=(276, 395, 452, 420)), B("Clear DTCs", rect=(498, 67, 606, 92)),
+               B("Switch To Basic Settings", enabled=False, rect=(18, 395, 198, 420)), B("Graph"), B("Log"),
+               W("Static", "Measuring Blocks", rect=(313, 75, 417, 89))]
+        for r in range(3):
+            y = 123 + 85 * r
+            edit = W("Edit", f"{r + 1:03d}", rect=(24, y, 72, y + 22))
+            title = W("Static", "", rect=(203, y - 18, 260, y - 4))
+            vals = [W("Static", "", rect=(193 + 130 * i, y, 313 + 130 * i, y + 24)) for i in range(4)]
+            labs = [[W("Static", "", rect=(193 + 130 * i, y + 28 + 15 * k, 313 + 130 * i, y + 42 + 15 * k))
+                     for k in range(2)] for i in range(4)]
+            go = B("Go!", rect=(132, y, 184, y + 24))
+
+            def press(edit=edit, title=title, vals=vals, labs=labs, go=go):
+                t, fields = blocks.get(edit.text.strip(), ["", []])
+                title.text = t
+                for i in range(4):
+                    v, l1, l2 = fields[i] if i < len(fields) else ("", "", "")
+                    vals[i].text, labs[i][0].text, labs[i][1].text = v, l1, l2
+                go.enabled = False
+            go.on_click = press
+            ctl += [W("Static", "Group", rect=(24, y - 16, 60, y - 2)), edit, go, B("Up", rect=(82, y, 124, y + 18)),
+                    B("Dn", rect=(82, y + 20, 124, y + 38)), title, *vals, *(x for pair in labs for x in pair)]
+        w.controls = ctl
         return w
 
     def bs_screen(self, a):

@@ -157,8 +157,8 @@ class FakeVcds:
             self.windows.insert(0, self.after_push)
             self.after_push = None
 
-    def message(self, text, owner, buttons=("OK",), on=None):
-        m = Win("", [], owner=owner)
+    def message(self, text, owner, buttons=("OK",), on=None, title=""):
+        m = Win(title, [], owner=owner)
         def make(label):
             def click():
                 self.pop(m)
@@ -196,7 +196,7 @@ class FakeVcds:
                         f"    FW: 0.258\n  Status: {'OK' if k == 'OK' else 'Questionable'}\n"
                         f"    CAN: {'OK' if k == 'OK' else 'Testing'}, K1: {k}, K2: {k}\n"
                         f"    VBat: {ad.get('vbat', 0):.2f}V, Vign: {ad.get('vign', 0):.2f}V")
-            self.message(text, w.hwnd)
+            self.message(text, w.hwnd, title="VCDS Release 26.9.0:  Port Test")  # titled, as on 26.9.0
         w.controls = [B("&Save", lambda: self.pop(w)), B("&Apply"), B("&Cancel", lambda: self.pop(w)),
                       W("SysTabControl32", "Tab1"),
                       W("Button", "Select Port", kind="groupbox", rect=(30, 130, 290, 240)),

@@ -83,7 +83,13 @@ READ_SCREEN_BUTTONS = re.compile(
     r"browse|start|stop|resume|save( codes)?|view/print|display freeze frame data|show location)$", re.I)
 # SAE J1979 modes VCDS offers that only read (mode 04 clears and is caught by CLEAR_CODES; 08 controls).
 OBD_READ_MODES = re.compile(r"^mode (1|1-01|2|3|5|6|7|9|a)\b", re.I)
-CLEAR_VIEW_SCREENS = ("autoscan", "amv_selector")  # Ross-Tech: [Clear] there only empties the view/filter
+# Buttons that are harmless only on one screen (seen live on 26.9.0 or described by Ross-Tech).
+SCREEN_BUTTONS = {
+    "autoscan": {"clear"}, "amv_selector": {"clear"},  # Ross-Tech: [Clear] only empties the view/filter
+    "options": {"test", "apply"},  # port test, local settings
+    "session_log_close": {"yes", "no"},  # closes or keeps the local log file
+    "port_test_result": {"ok"}, "about": {"ok"},  # information windows
+}
 
 # Words in a dialog that make its OK/Yes a commit.
 CONFIRM_WORDS = re.compile(
@@ -267,9 +273,7 @@ def control_risk(screen: Screen, c: Control) -> str:
     if screen.screen_id == "controller" and OPEN_FUNCTION_BUTTONS.match(label):
         return "navigate"
     if screen.risk in ("read", "navigate", "config") and (
-            READ_SCREEN_BUTTONS.match(label) or (label.lower() == "clear" and screen.screen_id in CLEAR_VIEW_SCREENS)
-            or (screen.screen_id == "options" and label.lower() in ("test", "apply"))  # port test, local settings
-            or (screen.screen_id == "session_log_close" and label.lower() in ("yes", "no"))  # local log file
+            READ_SCREEN_BUTTONS.match(label) or label.lower() in SCREEN_BUTTONS.get(screen.screen_id, ())
             or (screen.screen_id == "obd2" and OBD_READ_MODES.match(label))):
         return "navigate"
     return "write"  # any other push button, and every one on write or unknown screens, is a commit

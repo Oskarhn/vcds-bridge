@@ -39,7 +39,7 @@ def test_modal_blocks_owner_and_is_handled(make_bridge):
     b.handle("act", {"action": "click", "selector": {"text": "Options", "screen": "main"}})
     b.handle("act", {"action": "click", "selector": {"text": "Test", "screen": "options"}})
     v = b.handle("inspect", {})
-    assert v["active_screen"]["screen"] == "message"
+    assert v["active_screen"]["screen"] == "port_test_result"  # titled "Port Test" on 26.9.0
     opts = next(s for s in v["screens"] if s["screen"] == "options")
     cancel = next(c for c in opts["controls"] if c["text"] == "Cancel")
     r = b.handle("act", {"action": "click", "ref": cancel["ref"], "snapshot_id": v["snapshot_id"]})

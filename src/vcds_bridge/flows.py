@@ -610,7 +610,7 @@ def adaptation_read(sess: Session, address: str, channel: str | None = None) -> 
             return v if same else None
         values = sess.wait_for(shown, 20, what="the adaptation channel's values")
         return {"ok": True, "address": a, "name": name, **values, "source": "control_text",
-                "note": "values as VCDS shows them; min/max is the range VCDS allows for a new value"}
+                "note": "values and Min./Max. Value exactly as VCDS shows them; their meaning comes from the channel name"}
     finally:
         _leave_adaptation(sess)
 

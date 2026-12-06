@@ -124,6 +124,8 @@ class Bridge:
                 res = fn(**args)
                 with self._lease_lock:
                     stopped_mid = (self._stop_epoch != epoch0)
+                if op == "start" and stopped_mid:
+                    raise BridgeError("no_session", "session was stopped during start")
                 if op != "stop" and stopped_mid:
                     raise BridgeError("unknown_outcome", "session was stopped mid-operation")
             except BridgeError as e:

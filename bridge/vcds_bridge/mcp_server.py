@@ -83,7 +83,7 @@ def call(op: str, **args) -> dict[str, Any]:
             finally:
                 _lock.release()
         try:
-            oob = DaemonClient(_client_id(), autostart=(op != "status"))
+            oob = DaemonClient(_client_id(), autostart=False)
             try:
                 return _apply_redaction(op, oob.call(op, **clean))
             finally:

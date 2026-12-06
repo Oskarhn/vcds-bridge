@@ -60,6 +60,8 @@ def test_two_client_lease_conflict_blocks_second_client_writes(make_bridge):
 
 def test_no_real_vins_in_any_git_tracked_text_file():
     root = Path(__file__).resolve().parent.parent
+    if not (root / ".git").exists():
+        pytest.skip("not a git checkout (e.g. archive/sdist)")
     out = subprocess.check_output(["git", "-C", str(root), "ls-files"], text=True)
     leaks = []
     for rel in out.splitlines():

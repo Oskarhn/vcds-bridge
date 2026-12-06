@@ -1252,6 +1252,12 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
                               f"commit was already sent, but a post-commit step failed ({e.code}: {e.message})",
                               committed=True, original_error=e.code) from None
         raise
+    except Exception as e:
+        if committed[0]:
+            raise BridgeError("unknown_outcome",
+                              f"commit was already sent, but a post-commit step crashed ({type(e).__name__}: {e})",
+                              committed=True) from None
+        raise
 
 
 def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: list[bool]) -> dict:
@@ -1289,7 +1295,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
                 go_main(sess, fresh=True)
                 raise BridgeError("incomplete_data",
                                   f"coding read-back mismatch: expected {p['new_coding']!r}, got {actual!r}",
-                                  verify_controller_fields=fields, verified=False)
+                                  verify_controller_fields=fields, verified=False, committed=True)
         go_main(sess, fresh=True)
         return result
     if plan.kind == "adaptation":
@@ -1366,7 +1372,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
         committed[0] = True
         sess.press(start_btn, screen="basic_settings", approved=True, settle=2.0, fresh=True)
         # Wait for explicit completion text (never quit early just because a long procedure holds steady text).
-        deadline = time.time() + observe * config.PACE
+        deadline = time.monotonic() + observe * config.PACE
         status_text, still_running = "", False
         while True:
             sess.snapshot()
@@ -1378,7 +1384,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
             still_running = bool(stop_btn and stop_btn.enabled)
             if status_text and BS_DONE_RE.search(status_text) and not still_running:
                 break
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 break
             pause(0.5)
         result = {"status_text": status_text, "still_running": still_running}

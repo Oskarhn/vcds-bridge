@@ -9,3 +9,4 @@ logbook/agent-runs/*/transcript.jsonl
 logbook/agent-runs/*/mcp.json
 logbook/agent-runs/*/state/
 logbook/agent-runs/*/runs/
+.coverage

@@ -204,8 +204,8 @@ class Bridge:
                 f"newer bridge release supports it; if not, adapt via inspect + act.")
         if s.non_english_ui:
             out["language_notice"] = (
-                "Non-English VCDS UI detected. vcds-bridge currently expects English Ross-Tech VCDS; "
-                "install the English build alongside your localized build for full flow support.")
+                "Non-English VCDS UI detected: using language-independent Win32 Control ID matching. "
+                "Standard screens work across all VCDS languages; use vcds_inspect + vcds_act if a localized dialog differs.")
         return out
 
     def op_start(self, visible: bool = False, attach: bool = False, pid: int | None = None) -> dict:
@@ -245,8 +245,8 @@ class Bridge:
                 f"newer bridge release supports it; if not, adapt via inspect + act.")
         if s.non_english_ui:
             out["language_notice"] = (
-                "Non-English VCDS UI detected. vcds-bridge currently expects English Ross-Tech VCDS; "
-                "install the English build alongside your localized build for full flow support.")
+                "Non-English VCDS UI detected: using language-independent Win32 Control ID matching. "
+                "Standard screens work across all VCDS languages; use vcds_inspect + vcds_act if a localized dialog differs.")
         return out
 
     def op_vin(self, mode: str) -> dict:
@@ -350,7 +350,8 @@ class Bridge:
         extra = {k: v for k, v in dict(text=text, index=index, vk=vk, x=x, y=y, double=double, id=id,
                                        checked=checked).items()
                  if v is not None}
-        return s.act(action, ref, snapshot_id=snapshot_id, fresh=fresh, approved=self._consent(user_confirmed), **extra)
+        return s.act(action, ref, snapshot_id=snapshot_id, fresh=fresh, approved=self._consent(user_confirmed),
+                     allow_clear_codes=False, **extra)
 
     def op_read(self, ref: str, offset: int = 0, limit: int = 200) -> dict:
         if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:

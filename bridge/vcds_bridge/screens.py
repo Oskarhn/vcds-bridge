@@ -100,10 +100,55 @@ def plain_box(screen: "Screen") -> bool:
             and {c.label.lower() for c in screen.controls if c.kind == "push"} <= {"ok", "cancel"}
             and not CONFIRM_WORDS.search(" ".join(c.text for c in screen.controls if c.kind == "static")))
 
-# Words in a dialog that make its OK/Yes a commit.
+# Words in a dialog that make its OK/Yes a commit (English + German/French/Spanish/Nordic/Polish).
 CONFIRM_WORDS = re.compile(
     r"clear|erase|delete|reset|write|code|coding|adapt|save|transfer|activate|basic setting|output test|"
-    r"proceed|continue|start|run|procedure|learn|calibrat|flash|restore|default", re.I)
+    r"proceed|continue|start|run|procedure|learn|calibrat|flash|restore|default|"
+    r"löschen|speichern|codier|anpass|zurücksetz|grundeinstellung|stellglied|"
+    r"effacer|enregistrer|codage|réinitialis|borrar|guardar|codific|restablec|wyczyść|zapisz", re.I)
+
+# Language-independent Win32 Control IDs verified on Ross-Tech VCDS 26.9.0 (EN + DE DRV).
+# Ross-Tech compiles every localized VCDS build from the same dialog templates with identical control IDs.
+BUTTON_IDS: dict[tuple[str, str], int] = {
+    ("main", "select"): 1017, ("main", "auto-scan"): 1015, ("main", "sri reset"): 1016,
+    ("main", "obd-ii"): 1022, ("main", "applications"): 1032, ("main", "options"): 1029,
+    ("main", "about"): 1034, ("main", "exit"): 1026,
+    ("options", "save"): 1084, ("options", "apply"): 1085, ("options", "cancel"): 1086, ("options", "test"): 1080,
+    ("select_module", "go!"): 1248, ("select_module", "go back"): 1249,
+    ("controller", "fault codes - 02"): 1095, ("controller", "meas. blocks - 08"): 1098,
+    ("controller", "adv. meas. values"): 1310, ("controller", "output tests - 03"): 1096,
+    ("controller", "readiness - 15"): 1097, ("controller", "advanced id - 1a"): 1110,
+    ("controller", "basic settings - 04"): 1103, ("controller", "coding - 07"): 1102,
+    ("controller", "supp. codes - 18"): 1104, ("controller", "coding ii - 11"): 1101,
+    ("controller", "adaptation - 10"): 1100, ("controller", "security access - 16"): 1107,
+    ("controller", "close controller, go back - 06"): 1301, ("controller", "close controller, go back"): 1301,
+    ("autoscan", "start"): 1256, ("autoscan", "stop"): 1257, ("autoscan", "gateway installation list"): 1113,
+    ("autoscan", "copy"): 1117, ("autoscan", "print"): 1111, ("autoscan", "save"): 1130,
+    ("autoscan", "clear"): 1112, ("autoscan", "expand window"): 1118, ("autoscan", "close"): 8,
+    ("autoscan", "clear all dtcs"): 1114,
+    ("applications", "gateway installation list"): 1251, ("applications", "erase all dtcs"): 1250,
+    ("applications", "controller channel map"): 1254, ("applications", "history data"): 1260,
+    ("applications", "done, go back"): 2,
+    ("about", "go back"): 1,
+    ("channels_map", "done, go back"): 2,
+    ("message", "ok"): 1, ("message", "cancel"): 2, ("message", "yes"): 6, ("message", "no"): 7,
+    ("port_test_result", "ok"): 1,
+}
+
+# Language-independent risk classification by Win32 Control ID (fail-closed: unlisted IDs stay write).
+CLEAR_CODES_IDS: dict[str, set[int]] = {
+    "autoscan": {1114},
+    "applications": {1250},
+}
+SAFE_NAV_IDS: dict[str, set[int]] = {
+    "main": {1017, 1015, 1016, 1022, 1032, 1029, 1034, 1026},
+    "options": {1080, 1086},  # Test + Cancel only; Save (1084) & Apply (1085) stay write!
+    "select_module": {1248, 1249},
+    "controller": {1095, 1098, 1310, 1096, 1097, 1110, 1103, 1102, 1104, 1101, 1100, 1107, 1301},
+    "autoscan": {1256, 1257, 1113, 1117, 1111, 1130, 1112, 1118, 8},
+    "applications": {1251, 1254, 1260, 2},
+    "channels_map": {2},
+}
 
 
 def norm(text: str) -> str:
@@ -134,7 +179,8 @@ SESSION_LOG_CLOSE_RE = re.compile(r"^do you really want to permanently close the
 
 
 def classify_window(title: str, control_texts: list[str], *, control_kinds: list[str] | None = None,
-                    message: str = "") -> tuple[str, str]:
+                    message: str = "", control_ids: set[int] | None = None,
+                    push_ids: set[int] | None = None) -> tuple[str, str]:
     t = norm(title)
     texts = [norm(x) for x in control_texts]
     # Untitled measuring-value Log dialog (Ross-Tech: Start/Stop/Resume, Marker, Browse, Done, Close only
@@ -186,11 +232,28 @@ def classify_window(title: str, control_texts: list[str], *, control_kinds: list
         return "applications", "write"
     if "restore adaptations" in labels:
         return "channels_map", "write"
+    # Language-independent Win32 Control ID fingerprints (identical across EN/DE/FR/ES/PL/NL/DK/SE VCDS builds).
+    ids = control_ids or set()
+    if {1017, 1015, 1029, 1032} <= ids:
+        return "main", "read"
+    if {1084, 1085, 1086, 1080} <= ids or {1080, 1081, 1076, 1331} <= ids:
+        return "options", "config"
+    if {1331, 1330, 1248, 1249} <= ids:
+        return "select_module", "navigate"
+    if {1095, 1102, 1100, 1301} <= ids:
+        return "controller", "navigate"
+    if {1256, 1257, 1304, 1303, 1114} <= ids:
+        return "autoscan", "read"
+    if {1251, 1250, 1254} <= ids:
+        return "applications", "write"
+    if {1579, 1580, 1513, 1514} <= ids:
+        return "channels_map", "write"
     low_texts = [x.lower() for x in texts if x]
-    # Standard Win32 MessageBox (titled or untitled): only Statics and standard dialog buttons.
-    if (control_kinds and all(k in ("static", "push") for k in control_kinds)
-            and low_texts and all(x in MESSAGE_BUTTONS for x in low_texts)):
-        return "message", "navigate"
+    # Standard Win32 MessageBox (titled or untitled, any language): only Statics and standard IDOK/IDCANCEL/IDNO.
+    pids = push_ids or set()
+    if control_kinds and all(k in ("static", "push") for k in control_kinds):
+        if (low_texts and all(x in MESSAGE_BUTTONS for x in low_texts)) or (pids and pids <= {1, 2, 7}):
+            return "message", "navigate"
     return "unknown", "unknown"
 
 
@@ -296,15 +359,16 @@ def control_risk(screen: Screen, c: Control) -> str:
         # Staging fields only stage on known write screens; on an unclassified window we can't tell.
         return {"write": "staging", "unknown": "write"}.get(screen.risk, "navigate")
     # push buttons
-    if CLEAR_CODES.search(label):
+    if CLEAR_CODES.search(label) or c.id in CLEAR_CODES_IDS.get(screen.screen_id, ()):
         return "clear_codes"
     if screen.screen_id == "message":
         push_btns = [b for b in screen.controls if b.kind == "push" and b.visible]
         # Any two-choice dialog (OK/Cancel, Yes/No) is a decision; OK/Yes also fails closed on confirm words.
-        if label.lower() in ("ok", "yes") and (len(push_btns) > 1 or CONFIRM_WORDS.search(screen.message_text)):
+        if (label.lower() in ("ok", "yes") or c.id in (1, 6)) and (
+                len(push_btns) > 1 or CONFIRM_WORDS.search(screen.message_text)):
             return "write"
         return "navigate"
-    if NAV_BUTTONS.match(label) or READ_TOOLS.match(label):
+    if NAV_BUTTONS.match(label) or READ_TOOLS.match(label) or c.id in SAFE_NAV_IDS.get(screen.screen_id, ()):
         return "navigate"
     if ALWAYS_WRITE.search(label) and not (screen.screen_id == "options" and label.lower() == "test"):
         return "write"
@@ -354,7 +418,13 @@ def resolve(screens: list[Screen], *, text: str | None = None, cls: str | None =
     if text is not None:
         want = norm(text).lower()
         exact = [(s, c) for s, c in cands if c.label.lower() == want]
-        cands = exact or [(s, c) for s, c in cands if c.label.lower().startswith(want)]
+        pref = [(s, c) for s, c in cands if c.label.lower().startswith(want)]
+        if exact or pref:
+            cands = exact or pref
+        else:
+            # Language-independent fallback: match by known Ross-Tech Win32 Control ID on this screen.
+            id_hits = [(s, c) for s, c in cands if c.id > 0 and BUTTON_IDS.get((s.screen_id, want)) == c.id]
+            cands = id_hits
     if not cands:
         raise BridgeError("not_found", f"no control matches text={text!r} class={cls!r} kind={kind!r}")
     if len(cands) > 1:

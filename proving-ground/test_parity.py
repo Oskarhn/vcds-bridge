@@ -8,8 +8,8 @@ import pytest
 
 from vcds_bridge.errors import BridgeError
 from vcds_bridge.flows import _set_field, addr
-from vcds_bridge.parsers import VIN_RE, redact_license, redact_vins
-from vcds_bridge.screens import Control, Screen, control_risk
+from vcds_bridge.parsers import VIN_RE, parse_port_test, redact_license, redact_vins
+from vcds_bridge.screens import Control, Screen, classify_window, control_risk, resolve
 
 
 def test_address_normalization_accepts_common_formats_and_rejects_bad():
@@ -329,3 +329,53 @@ def test_real_concurrent_emergency_stop_semantics(make_bridge, monkeypatch):
         t3.join(timeout=10)
         assert not res3["ok"] and res3["error"] == "no_session", res3
         assert b3.session is None and b3.lease is None
+
+
+def test_raw_act_cannot_bypass_clear_codes_flow(make_bridge):
+    b = make_bridge()
+    assert b.handle("module", {"action": "faults", "address": "53"})["ok"]
+    view = b.handle("inspect", {"include_static": False})
+    fc_scr = next(s for s in view["screens"] if s["screen"] == "fault_codes")
+    clr = next(c for c in fc_scr["controls"] if "clear codes" in c["text"].lower())
+    # Even with user_confirmed=True, raw act must reject Clear Codes so freeze frames are read before/after.
+    r = b.handle("act", {"action": "click", "ref": clr["ref"], "user_confirmed": True})
+    assert not r["ok"] and r["error"] == "unsupported", r
+    # The guided clear_codes flow still works with user_confirmed=True.
+    r2 = b.handle("clear_codes", {"address": "53", "user_confirmed": True})
+    assert r2["ok"], r2
+
+
+def test_multilingual_vcds_control_id_classification_resolution_and_port_test():
+    # German VCDS DRV 26.9.0 Main Screen & Options classified purely via Win32 Control IDs
+    sid, risk = classify_window("VCDS: Hauptmenü", ["Auswahl", "Auto-Scan", "Einstellungen", "Anwendungen"],
+                                control_kinds=["push"] * 4, control_ids={1017, 1015, 1029, 1032})
+    assert (sid, risk) == ("main", "read")
+    de_main = Screen(hwnd=1, title="VCDS: Hauptmenü", screen_id="main", risk="read", owner=0, enabled=True,
+                     modal_over=None, controls=[
+                         Control(hwnd=10, window=1, cls="Button", text="&Einstellungen", id=1029,
+                                 visible=True, enabled=True, rect=[0, 0, 80, 24], kind="push"),
+                     ])
+    assert resolve([de_main], text="Options", screen="main").id == 1029
+
+    sid_opt, risk_opt = classify_window("VCDS DRV 26.9.0: Einstellungen",
+                                        ["Speichern", "Übernehmen", "Abbrechen", "Anschlusstest"],
+                                        control_kinds=["push"] * 4, control_ids={1084, 1085, 1086, 1080})
+    assert (sid_opt, risk_opt) == ("options", "config")
+    de_opt = Screen(hwnd=2, title="VCDS DRV 26.9.0: Einstellungen", screen_id="options", risk="config",
+                    owner=0, enabled=True, modal_over=None, controls=[])
+    def _b(cid, txt):
+        return Control(hwnd=cid, window=2, cls="Button", text=txt, id=cid,
+                       visible=True, enabled=True, rect=[0, 0, 80, 24], kind="push")
+    assert control_risk(de_opt, _b(1080, "Anschlusstest")) == "navigate"
+    assert control_risk(de_opt, _b(1086, "Abbrechen")) == "navigate"
+    assert control_risk(de_opt, _b(1084, "Speichern")) == "write"
+    assert control_risk(de_opt, _b(1085, "Übernehmen")) == "write"
+
+    # French/German localized clear_codes IDs on autoscan/applications are still gated as clear_codes
+    fr_scan = Screen(hwnd=3, title="VCDS FRM: Auto-Scan", screen_id="autoscan", risk="read",
+                     owner=0, enabled=True, modal_over=None, controls=[])
+    assert control_risk(fr_scan, _b(1114, "Effacer tous les défauts")) == "clear_codes"
+
+    # Localized German port-test text parses cleanly
+    pt = parse_port_test("Anschlussstatus: OK\nInterface: Gefunden!\nTyp: HEX-V2\nStatus: Bereit\nCAN: OK, K1: OK, K2: OK\nVBat: 12,10V, VIgn: 12,05V")
+    assert pt["interface_found"] is True and pt["port_status"] == "OK" and pt["vbat_v"] == 12.10

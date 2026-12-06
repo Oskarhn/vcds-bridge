@@ -36,8 +36,11 @@ MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 TESTED_VCDS_VERSION = "26.9.0"
 MIN_HELPER_VERSION = (0, 6, 4)
-VCDS_RELEASE_RE = re.compile(r"\bRelease\s+(\d+\.\d+(?:\.\d+)?)\b", re.I)
-NON_ENGLISH_VCDS_RE = re.compile(r"Hauptbildschirm|Steuergeräte|Fehlerspeicher|Écran Principal|Sélection", re.I)
+VCDS_RELEASE_RE = re.compile(r"\b(?:Release|DRV|FRM|EST|AKP|NEZ|PRI|HGJ|PCI|MFT|RKS)\s+(\d+\.\d+(?:\.\d+)?)\b", re.I)
+NON_ENGLISH_VCDS_RE = re.compile(
+    r"Hauptbildschirm|Hauptmenü|Steuergeräte|Fehlerspeicher|Einstellungen|Écran Principal|Sélection|Configuración|Wybór",
+    re.I,
+)
 
 
 def _worst_risk(risks) -> str:
@@ -380,8 +383,11 @@ class Session:
             assign_context(controls)
             visible_kinds = [c.kind for c in controls if c.visible and c.kind]
             push_texts = [c.text for c in controls if c.visible and c.kind == "push"]
+            visible_ids = {c.id for c in controls if c.visible and c.id > 0}
+            push_ids = {c.id for c in controls if c.visible and c.kind == "push" and c.id > 0}
             statics = "\n".join(c.text for c in controls if c.kind == "static" and c.text.strip())
-            sid, risk = classify_window(w["title"], push_texts, control_kinds=visible_kinds, message=statics)
+            sid, risk = classify_window(w["title"], push_texts, control_kinds=visible_kinds,
+                                        message=statics, control_ids=visible_ids, push_ids=push_ids)
             if w.get("busy"):  # UI thread did not answer: control texts are missing, so nothing is known
                 sid, risk = "busy", "unknown"
             msg = statics if sid in ("message", "port_test_result", "session_log_close") else ""
@@ -405,6 +411,9 @@ class Session:
                     break
         if self.vcds_version is None:
             for s in screens:
+                if m := VCDS_RELEASE_RE.search(s.title):
+                    self.vcds_version = m.group(1)
+                    break
                 if s.screen_id == "main":
                     for c in s.controls:
                         if c.kind == "static" and (m := VCDS_RELEASE_RE.search(c.text)):
@@ -495,7 +504,8 @@ class Session:
                               dialog=blocker.summary() if blocker else None)
         return s, c
 
-    def guard(self, s: Screen, c: Control, action: str, approved: bool = False, command_id: int | None = None) -> str:
+    def guard(self, s: Screen, c: Control, action: str, approved: bool = False, command_id: int | None = None,
+              *, allow_clear_codes: bool = True) -> str:
         risk = control_risk(s, c)
         buttons = [b for b in s.controls if b.kind == "push"]
         if action == "key":
@@ -523,15 +533,19 @@ class Session:
             msg = ("Clearing fault codes goes through vcds_clear_codes" if risk == "clear_codes"
                    else f"'{c.label or c.cls}' on '{s.title}' can change the car")
             raise BridgeError("approval_required", msg, ref=c.ref, screen=s.screen_id, risk=risk)
+        if risk == "clear_codes" and not allow_clear_codes:
+            raise BridgeError("unsupported",
+                              "Clearing fault codes must go through vcds_clear_codes so codes and freeze frames are read before and after.",
+                              ref=c.ref, screen=s.screen_id, risk=risk)
         return risk
 
     def act(self, action: str, ref: str, snapshot_id: int | None = None, approved: bool = False,
-            fresh: bool = False, **args) -> dict:
+            fresh: bool = False, *, allow_clear_codes: bool = True, **args) -> dict:
         s, c = self.revalidate(ref, snapshot_id, fresh=fresh)
         if action == "set_text" and c.kind not in ("edit", "combobox"):  # renaming buttons or windows would
             raise BridgeError("unsupported", f"set_text is for text fields; {c.ref} is {c.kind}")  # fool the classifier
         cmd_id = int(args["id"]) if action == "command" and args.get("id") is not None else None
-        risk = self.guard(s, c, action, approved, command_id=cmd_id)
+        risk = self.guard(s, c, action, approved, command_id=cmd_id, allow_clear_codes=allow_clear_codes)
         try:
             r = self._send(action, s, c, cmd_id, args)
         except BridgeError as e:  # failed acts belong in the trail too

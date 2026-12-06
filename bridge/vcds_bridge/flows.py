@@ -18,7 +18,7 @@ from .approval import CHANGE_KINDS, ApprovalBook, ChangePlan
 from .config import pause
 from .errors import BridgeError
 from .parsers import parse_autoscan, parse_faults, parse_measure_csv, parse_port_test, redact_vin, last_scan, scan_started_at
-from .screens import Screen, norm
+from .screens import BUTTON_IDS, Screen, norm
 from .session import Session
 
 BACK_BUTTONS = ["Done, Go Back", "Close Controller, Go Back - 06", "Close Controller, Go Back", "Go Back",
@@ -50,9 +50,15 @@ def addr(a: str | int | None) -> str:
 
 def _first_button(s: Screen, labels: list[str]):
     for want in labels:
+        wl = want.lower()
         for c in s.controls:
-            if c.visible and c.enabled and c.kind == "push" and c.label.lower() == want.lower():
+            if c.visible and c.enabled and c.kind == "push" and c.label.lower() == wl:
                 return c
+        cid = BUTTON_IDS.get((s.screen_id, wl))
+        if cid:
+            for c in s.controls:
+                if c.visible and c.enabled and c.kind == "push" and c.id == cid:
+                    return c
     return None
 
 
@@ -320,11 +326,13 @@ def _press_function(sess: Session, label: str, a: str, settle: float = 0.4) -> N
         ctl = s.find("controller")
         if not (ctl and ctl.enabled):
             return None
-        btn = next((c for c in ctl.controls if c.kind == "push" and c.label == label), None)
+        want_id = BUTTON_IDS.get(("controller", label.lower()))
+        btn = next((c for c in ctl.controls if c.kind == "push" and (c.label == label or (want_id and c.id == want_id))), None)
         if btn and btn.enabled:
             return ctl
         # If Fault Codes - 02 is enabled and Controller Info is populated, VCDS finished init and this button is greyed out.
-        fc_ready = any(c.kind == "push" and c.enabled and c.label.lower().startswith("fault codes") for c in ctl.controls)
+        fc_ready = any(c.kind == "push" and c.enabled and (c.label.lower().startswith("fault codes") or c.id == 1095)
+                       for c in ctl.controls)
         if btn and not btn.enabled and fc_ready and controller_info(ctl)["controller_fields"]:
             return "disabled"
         return None

@@ -18,12 +18,12 @@ _PT_VIGN = re.compile(r"Vign:\s*([\d.,]+)\s*V", re.I)
 _PT_K1 = re.compile(r"K1:\s*([^,\n]+)", re.I)
 _PT_K2 = re.compile(r"K2:\s*([^,\n]+)", re.I)
 _PT_CAN = re.compile(r"CAN:\s*([^,\n]+)", re.I)
-_PT_FOUND = re.compile(r"Interface:\s*Found", re.I)
-_PT_PORT = re.compile(r"Port Status:\s*([^\n]+)", re.I)
-_PT_TYPE = re.compile(r"Type:\s*([^\n]+)", re.I)
+_PT_FOUND = re.compile(r"Interface:\s*(?:Found|Gefunden|Trouvé|Encontrado|Znaleziono|Gevonden)", re.I)
+_PT_PORT = re.compile(r"(?:Port Status|Anschlussstatus|État du port|Estado del puerto):\s*([^\n]+)", re.I)
+_PT_TYPE = re.compile(r"(?:Type|Typ|Tipo):\s*([^\n]+)", re.I)
 _PT_CB = re.compile(r"CB:\s*([^\n]+)", re.I)
 _PT_FW = re.compile(r"FW:\s*([^\n]+)", re.I)
-_PT_STATUS = re.compile(r"Status:\s*(?!OK)([A-Za-z][^\n]*)", re.I)
+_PT_STATUS = re.compile(r"Status:\s*(?!OK)([A-Za-zÀ-ÿ][^\n]*)", re.I)
 
 
 def parse_port_test(text: str) -> dict:

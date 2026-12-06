@@ -248,10 +248,17 @@ def port_test(sess: Session) -> dict:
 # ----------------------------------------------------------------- modules
 
 INIT_STATUS = re.compile(r"\binit\.\.\.\s*$", re.I)  # controller comm status while connecting
+MODULE_COOLDOWN_S = 5.0  # pause per module address after no_communication/timeout to avoid CAN gateway congestion
 
 
 def open_module(sess: Session, address: str) -> dict:
     a = addr(address)
+    now = time.monotonic()
+    until = sess._module_cooldowns.get(a, 0.0)
+    if now < until:
+        raise BridgeError("cooldown",
+                          f"module {a} recently failed to respond; wait before retrying",
+                          address=a, retry_after=round(until - now, 2))
     go_main(sess)
     sess.press("Select", screen="main", fresh=True)
     sm = _wait_screen(sess, {"select_module"}, 20, "Select Control Module")
@@ -274,9 +281,15 @@ def open_module(sess: Session, address: str) -> dict:
                 controller_info(act)["controller_fields"]):
             return act
         return None
-    res = sess.wait_for(opened, 60, what=f"controller {a}", check_current=True)
-    if res.screen_id == "message":
-        _raise_for_message(sess, res, a)
+    try:
+        res = sess.wait_for(opened, 60, what=f"controller {a}", check_current=True)
+        if res.screen_id == "message":
+            _raise_for_message(sess, res, a)
+    except BridgeError as e:
+        if e.code in ("no_communication", "timeout") and config.PACE > 0:
+            sess._module_cooldowns[a] = time.monotonic() + MODULE_COOLDOWN_S * config.PACE
+        raise
+    sess._module_cooldowns.pop(a, None)
     info = controller_info(res)
     sess.vehicle = {**sess.vehicle, "state": "connected", "last_module": a}
     sess.current_module = {"address": a, **info}
@@ -950,15 +963,22 @@ def amv_select(sess: Session, channels: list[str]) -> dict:
     # so the immediate next snapshot never reads a stale value shifted from the previous channel set.
     scr = sess.find("amv")
     lv = scr and next((c for c in scr.controls if c.kind == "listview" and c.visible), None)
+    values_pending = False
     if lv is not None and config.PACE > 0:
         deadline = time.monotonic() + 2.0
+        settled = False
         while time.monotonic() < deadline:
             rows = sess.read_control(lv.ref, 0, 50).get("rows", [])
             if len(rows) == len(selected) and not any("please wait" in cell.lower() for r in rows for cell in r):
+                settled = True
                 break
             pause(0.08)
-    return {"ok": True, "selected": selected,
-            "next_step": "Read values with action='snapshot' or record them with action='log'."}
+        values_pending = not settled
+    out = {"ok": True, "selected": selected,
+           "next_step": "Read values with action='snapshot' or record them with action='log'."}
+    if values_pending:
+        out["values_pending"] = True
+    return out
 
 
 def measure_log(sess: Session, seconds: float = 10.0) -> dict:
@@ -1180,7 +1200,11 @@ def _set_field(sess: Session, screen_id: str, value: str, context_hint: str | No
     if len(edits) != 1:
         raise BridgeError("ambiguous_control", f"{len(edits)} editable fields on {screen_id}",
                           candidates=[{"ref": c.ref, "context": c.context, "text": c.text} for c in edits])
-    sess.act("set_text", edits[0].ref, text=value, settle=settle, fresh=True)
+    r = sess.act("set_text", edits[0].ref, text=value, settle=settle, fresh=True)
+    if "readback" in r and r["readback"] != value:
+        raise BridgeError("incomplete_data",
+                          f"field readback {r['readback']!r} did not match requested value {value!r} (possible truncation)",
+                          readback=r["readback"])
 
 
 def _match_row(rows: list[str], wanted: str, what: str) -> int:
@@ -1219,6 +1243,18 @@ SAVE_CONFIRM_RE = re.compile(r"save value:.*to channel:.*are you sure\?", re.I |
 
 
 def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
+    committed = [False]
+    try:
+        return _run_change_inner(sess, plan, before, committed)
+    except BridgeError as e:
+        if committed[0] and e.code not in ("rejected", "unknown_outcome", "incomplete_data"):
+            raise BridgeError("unknown_outcome",
+                              f"commit was already sent, but a post-commit step failed ({e.code}: {e.message})",
+                              committed=True, original_error=e.code) from None
+        raise
+
+
+def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: list[bool]) -> dict:
     p = plan.params
     # Stay on the open controller if it is already plan.module (preserves an active Security Access - 16 session).
     _to_controller(sess, plan.module)
@@ -1239,6 +1275,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         hint = ("new coding" if any("new coding" in _field_hint_text(scr, e) for e in edits)
                 else ("coding" if len(edits) > 1 else None))
         _set_field(sess, scr.screen_id, str(p["new_coding"]), context_hint=hint)
+        committed[0] = True
         sess.press("Do It!", screen=scr.screen_id, approved=True, settle=2.0, fresh=True)
         result = _after_commit(sess)
         go_main(sess, fresh=True)
@@ -1292,10 +1329,12 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
             if commit_btn.lower() not in COMMIT_ALLOWED:
                 raise BridgeError("bad_request", f"commit_button must be one of {sorted(COMMIT_ALLOWED)}")
             if uds:
+                committed[0] = True
                 sess.press(commit_btn, screen="adaptation", approved=True, settle=2.0, fresh=True)
             else:
                 # Classic 26.9.0 Adaptation uses Test then Save (Ross-Tech manual).
                 sess.press("Test", screen="adaptation", approved=True, settle=1.5, fresh=True)
+                committed[0] = True
                 sess.press(commit_btn, screen="adaptation", approved=True, settle=2.0, fresh=True)
             result = _after_commit(sess)
             adapt = sess.find("adaptation")
@@ -1324,6 +1363,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
             sess.act("click", ok_btn.ref, approved=True, settle=1.0, fresh=True)
             _wait_screen(sess, {"basic_settings"}, 20, "Basic Settings screen")
         before["selected"] = _select_item(sess, "basic_settings", str(p["procedure"]))
+        committed[0] = True
         sess.press(start_btn, screen="basic_settings", approved=True, settle=2.0, fresh=True)
         # Wait for explicit completion text (never quit early just because a long procedure holds steady text).
         deadline = time.time() + observe * config.PACE
@@ -1357,6 +1397,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         _press_function(sess, "Output Tests - 03", plan.module, settle=1.5)
         _wait_screen(sess, {"output_tests"}, 20, "Output Tests screen")
         before["selected"] = _select_item(sess, "output_tests", str(p["test"]))
+        committed[0] = True
         sess.press(start_btn, screen="output_tests", approved=True, settle=1.0, fresh=True)
         pause(run_sec)
         sess.snapshot()
@@ -1372,6 +1413,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         _press_function(sess, "Security Access - 16", plan.module, settle=1.5)
         _wait_screen(sess, {"security_access"}, 20, "Security Access screen")
         _set_field(sess, "security_access", str(p["code"]), context_hint="security access key")
+        committed[0] = True
         sess.press("Do it!", screen="security_access", approved=True, settle=1.5, fresh=True)
         result = _after_commit(sess)
         # Keep the controller open: closing the controller drops the ECU security access session.

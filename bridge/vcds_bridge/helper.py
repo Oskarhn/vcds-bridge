@@ -10,7 +10,7 @@ import threading
 from .errors import BridgeError
 
 # Operations whose effect is a posted message or a write: never auto-retried.
-NON_IDEMPOTENT = {"click", "command", "set_text", "select", "key", "mouse", "close"}
+NON_IDEMPOTENT = {"click", "command", "set_text", "select", "check", "key", "mouse", "close"}
 
 
 class HelperProcess:

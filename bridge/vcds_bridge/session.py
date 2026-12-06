@@ -182,6 +182,11 @@ class Session:
         self.current_module: dict = {}
         self.helper_calls = 0
         self.adopted: dict[str, int] = {}  # pidfds of an orphaned VCDS + Xvfb we took over
+        self._busy_budget: float = BUSY_GRACE
+        self._module_cooldowns: dict[str, float] = {}
+
+    def reset_busy_budget(self) -> None:
+        self._busy_budget = BUSY_GRACE
 
     # ------------------------------------------------------------- lifecycle
     def _helper_argv(self) -> list[str]:
@@ -605,22 +610,24 @@ class Session:
         if check_current and self.screens:
             if hit := pred(self):
                 return hit
-        # Time VCDS spends blocked on the car (screen "busy") is not ours to count, up to BUSY_GRACE.
+        # Time VCDS spends blocked on the car (screen "busy") shares one BUSY_GRACE budget per top-level op.
         start = last = time.monotonic()
-        deadline, cap = start + timeout, start + timeout + BUSY_GRACE
+        deadline = start + timeout
         step = min(0.05, interval)  # quick first looks, then back off to `interval`
         while (now := time.monotonic()) < deadline:
             self.snapshot()
             if hit := pred(self):
                 return hit
             act = self.active()
-            if act and act.screen_id == "busy":
-                deadline = min(deadline + (now - last), cap)
+            if act and act.screen_id == "busy" and self._busy_budget > 0:
+                used = min(max(0.0, now - last), self._busy_budget)
+                self._busy_budget -= used
+                deadline += used
             last = now
             pause(step)
             step = min(step * 1.5, interval)
         act = self.active()
-        raise BridgeError("timeout", f"waited {round(time.time() - start)}s for {what}",
+        raise BridgeError("timeout", f"waited {round(time.monotonic() - start)}s for {what}",
                           active=act.summary() if act else None)
 
     # -------------------------------------------------------------- capture

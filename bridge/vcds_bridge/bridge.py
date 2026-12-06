@@ -119,6 +119,8 @@ class Bridge:
                     self._take_lease(client)
                     with self._lease_lock:
                         self._in_flight_client = client
+                if self.session:
+                    self.session.reset_busy_budget()
                 res = fn(**args)
                 with self._lease_lock:
                     stopped_mid = (self._stop_epoch != epoch0)
@@ -127,7 +129,7 @@ class Bridge:
             except BridgeError as e:
                 with self._lease_lock:
                     stopped_mid = (self._stop_epoch != epoch0)
-                if op != "stop" and mutating and stopped_mid and e.code != "unknown_outcome":
+                if op not in ("stop", "start") and mutating and stopped_mid and e.code != "unknown_outcome":
                     raise BridgeError("unknown_outcome", "session was stopped mid-operation",
                                       original_error=e.code) from None
                 raise
@@ -217,16 +219,22 @@ class Bridge:
             self._starting_session = s
         try:
             info = s.attach(pid) if attach else s.start(visible=visible)
+        except BridgeError:
+            with self._lease_lock:
+                if self._stop_epoch != epoch0 or s.stopped:
+                    raise BridgeError("no_session", "session was stopped during start") from None
+            raise
         finally:
             with self._lease_lock:
                 if self._starting_session is s:
                     self._starting_session = None
         with self._lease_lock:
             aborted = (self._stop_epoch != epoch0) or s.stopped
+            if not aborted:
+                self.session = s
         if aborted:
             s.stop(force=True)
-            raise BridgeError("unknown_outcome", "session was stopped during start")
-        self.session = s
+            raise BridgeError("no_session", "session was stopped during start")
         out = {"started": not attach, "redact_vin": s.redact_vin, "vcds_version": s.vcds_version,
                "tested_vcds_version": TESTED_VCDS_VERSION, **info}
         if s.vcds_version and s.vcds_version != TESTED_VCDS_VERSION:
@@ -325,8 +333,14 @@ class Bridge:
         s = self._sess()
         fresh = False
         if ref is None:
-            if not selector:
-                raise BridgeError("bad_request", "give ref (from inspect) or selector")
+            if not selector or not isinstance(selector, dict):
+                raise BridgeError("bad_request", "give ref (from inspect) or selector dict")
+            allowed_keys = {"text", "kind", "screen", "context", "id", "include_hidden"}
+            bad_keys = sorted(set(selector) - allowed_keys)
+            if bad_keys:
+                raise BridgeError("bad_request", f"unknown selector key(s): {', '.join(bad_keys)}")
+            if "include_hidden" in selector and not isinstance(selector["include_hidden"], bool):
+                raise BridgeError("bad_request", "selector.include_hidden must be a boolean")
             s.snapshot()
             ref = resolve(s.screens, **selector).ref
             snapshot_id = s.generation

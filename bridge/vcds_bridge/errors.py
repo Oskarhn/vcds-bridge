@@ -6,6 +6,7 @@ NEXT_STEPS = {
     "no_vehicle": "The adapter answers but no ECU does. Check that the ignition is on, the HEX-V2 is seated in the OBD port and the car battery is above ~11.5 V, then retry. Run vcds_port_test to see VBat/K1/CAN.",
     "no_adapter": "VCDS cannot find the HEX-V2. Check the USB cable and udev rule, then run vcds_port_test.",
     "no_communication": "This control module did not answer. It may not be installed, or the bus may be asleep. Compare with the Auto-Scan module list before concluding.",
+    "cooldown": "This module just failed to respond. Wait retry_after seconds before retrying so repeated CAN init attempts do not congest the gateway.",
     "stale_view": "The screen changed since your snapshot. Call vcds_inspect again and use the new refs.",
     "ambiguous_control": "Several controls match. Pick one of the listed candidates by ref, or add class/context to the selector.",
     "modal_blocked": "A dialog is blocking the window. Read it with vcds_inspect and answer it (or close it) before continuing.",

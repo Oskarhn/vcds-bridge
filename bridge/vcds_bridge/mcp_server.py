@@ -40,30 +40,64 @@ _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
 _last_session: str | None = None
 
 
+def _client_id() -> str:
+    return os.environ.get("VCDS_BRIDGE_CLIENT", f"mcp-{os.getpid()}")
+
+
+def _apply_redaction(op: str, res: Any) -> Any:
+    global _redact_vin, _last_session
+    if isinstance(res, dict):
+        sid = res.get("session")
+        if sid and sid != _last_session:
+            _last_session = sid
+            _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
+        if isinstance(res.get("redact_vin"), bool):
+            _redact_vin = res["redact_vin"]
+        elif op == "stop" and res.get("stopped"):
+            _last_session = None
+            _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
+    return redact_vins(res) if _redact_vin else redact_license(res)
+
+
+def _call_locked(op: str, clean: dict[str, Any]) -> dict[str, Any]:
+    global _client
+    try:
+        if _client is None:
+            _client = DaemonClient(_client_id())
+        return _apply_redaction(op, _client.call(op, **clean))
+    except (EOFError, OSError):
+        _client = None
+        return BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; the outcome is unknown, "
+                                          "check vcds_status before repeating").to_dict()
+    except BridgeError as e:
+        return e.to_dict()
+
+
 def call(op: str, **args) -> dict[str, Any]:
-    global _client, _redact_vin, _last_session
-    with _lock:
+    clean = {k: v for k, v in args.items() if v is not None}
+    # Allow stop and status to bypass a blocked _lock on an out-of-band connection so emergency stop works from MCP.
+    if op in ("stop", "status"):
+        if _lock.acquire(blocking=False):
+            try:
+                return _call_locked(op, clean)
+            finally:
+                _lock.release()
         try:
-            if _client is None:
-                _client = DaemonClient(os.environ.get("VCDS_BRIDGE_CLIENT", f"mcp-{os.getpid()}"))
-            res = _client.call(op, **{k: v for k, v in args.items() if v is not None})
-            if isinstance(res, dict):
-                sid = res.get("session")
-                if sid and sid != _last_session:
-                    _last_session = sid
-                    _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
-                if isinstance(res.get("redact_vin"), bool):
-                    _redact_vin = res["redact_vin"]
-                elif op == "stop" and res.get("stopped"):
-                    _last_session = None
-                    _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
-            return redact_vins(res) if _redact_vin else redact_license(res)
+            oob = DaemonClient(_client_id(), autostart=(op != "status"))
+            try:
+                return _apply_redaction(op, oob.call(op, **clean))
+            finally:
+                try:
+                    oob.conn.close()
+                except OSError:
+                    pass
         except (EOFError, OSError):
-            _client = None
             return BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; the outcome is unknown, "
                                               "check vcds_status before repeating").to_dict()
         except BridgeError as e:
             return e.to_dict()
+    with _lock:
+        return _call_locked(op, clean)
 
 
 @mcp.tool()

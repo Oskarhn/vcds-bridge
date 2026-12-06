@@ -247,3 +247,104 @@ for line in sys.stdin:
         assert not hp.alive
     finally:
         hp.kill()
+
+
+def test_post_commit_failure_reports_unknown_outcome_with_committed_true(make_bridge, monkeypatch):
+    from vcds_bridge import flows
+    b = make_bridge()
+    plan = b.handle("change", {"action": "prepare", "kind": "coding", "module": "53",
+                               "params": {"new_coding": "0000173"}})
+    assert plan["ok"]
+    orig_open = flows.open_module
+    calls = {"n": 0}
+
+    def fail_reopen(sess, address):
+        calls["n"] += 1
+        if calls["n"] >= 2:  # post-commit verify reopen fails with timeout
+            raise BridgeError("timeout", "reopen timed out")
+        return orig_open(sess, address)
+
+    monkeypatch.setattr(flows, "open_module", fail_reopen)
+    r = b.handle("change", {"action": "execute", "plan_id": plan["plan"]["plan_id"], "user_confirmed": True})
+    assert not r["ok"] and r["error"] == "unknown_outcome" and r.get("committed") is True, r
+
+
+def test_can_bus_cooldown_prevents_retry_storm_after_no_communication(make_bridge, monkeypatch):
+    from vcds_bridge import flows
+    b = make_bridge()
+    monkeypatch.setattr(config, "PACE", 0.2)
+    monkeypatch.setattr(flows, "MODULE_COOLDOWN_S", 5.0)
+    # Module 99 does not respond in sim -> no_communication sets cooldown
+    r1 = b.handle("module", {"action": "open", "address": "99"})
+    assert not r1["ok"] and r1["error"] == "no_communication", r1
+    calls_before = b.session.helper_calls
+    r2 = b.handle("module", {"action": "open", "address": "99"})
+    assert not r2["ok"] and r2["error"] == "cooldown" and r2.get("retry_after", 0) > 0, r2
+    assert b.session.helper_calls == calls_before  # zero Go! presses on CAN bus during cooldown
+
+
+def test_shared_busy_grace_and_sane_timeout_message(make_bridge):
+    b = make_bridge()
+    b.session._busy_budget = 0.0
+    with pytest.raises(BridgeError) as e:
+        b.session.wait_for(lambda s: None, timeout=0.05, interval=0.02, what="test screen")
+    assert e.value.code == "timeout"
+    # Must report ~0s, never a Unix epoch timestamp like 1796556322s
+    assert "waited 0s" in e.value.message or "waited 1s" in e.value.message, e.value.message
+
+
+def test_mcp_stop_bypasses_blocked_lock_and_selector_validation(make_bridge, monkeypatch):
+    import threading
+    b = make_bridge()
+    # P2-5: Invalid selector keys and string-bool include_hidden must return bad_request
+    r_key = b.handle("act", {"action": "click", "selector": {"text": "Select", "bogus": "1"}})
+    assert not r_key["ok"] and r_key["error"] == "bad_request", r_key
+    r_bool = b.handle("act", {"action": "click", "selector": {"text": "Select", "include_hidden": "false"}})
+    assert not r_bool["ok"] and r_bool["error"] == "bad_request", r_bool
+
+    # P1-4: MCP stop bypasses a held _lock via out-of-band DaemonClient
+    stopped_oob = []
+
+    class _FakeOob:
+        def __init__(self, client_id, autostart=True):
+            self.conn = type("C", (), {"close": lambda self: None})()
+
+        def call(self, op, **args):
+            stopped_oob.append((op, args))
+            return {"ok": True, "stopped": True, "forced": True}
+
+    monkeypatch.setattr(mcp_server, "DaemonClient", _FakeOob)
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold_lock():
+        with mcp_server._lock:
+            held.set()
+            release.wait(timeout=5)
+
+    t = threading.Thread(target=hold_lock)
+    t.start()
+    assert held.wait(timeout=2)
+    try:
+        t0 = time.monotonic()
+        res = mcp_server.vcds_session(action="stop")
+        dt = time.monotonic() - t0
+        assert res["ok"] and res.get("stopped") is True and dt < 1.0, (res, dt)
+        assert stopped_oob == [("stop", {})]
+    finally:
+        release.set()
+        t.join(timeout=5)
+
+
+def test_set_field_rejects_truncated_readback_before_commit(make_bridge, monkeypatch):
+    from vcds_bridge.flows import _set_field
+    from vcds_bridge.screens import Control, Screen
+    b = make_bridge()
+    e1 = Control(hwnd=101, window=30, cls="Edit", text="", id=1,
+                 visible=True, enabled=True, rect=[10, 10, 100, 30], kind="edit", context="New coding")
+    b.session.screens = [Screen(hwnd=30, title="VCDS: Recode Module", screen_id="coding", risk="write",
+                                owner=0, enabled=True, modal_over=None, controls=[e1])]
+    monkeypatch.setattr(b.session, "act", lambda *a, **kw: {"ok": True, "readback": "00001"})
+    with pytest.raises(BridgeError) as e:
+        _set_field(b.session, "coding", "0000173", context_hint="new coding", fresh=True)
+    assert e.value.code == "incomplete_data"

@@ -142,7 +142,7 @@ def serve() -> None:
             acquired = bridge.lock.acquire(timeout=5)
             try:
                 if bridge.session:
-                    bridge.session.stop()
+                    bridge.session.stop(force=not acquired)
             finally:
                 if acquired:
                     bridge.lock.release()

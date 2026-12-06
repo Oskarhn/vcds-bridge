@@ -325,5 +325,5 @@ def test_real_concurrent_emergency_stop_semantics(make_bridge, monkeypatch):
         assert st_stop["ok"] and st_stop.get("forced") is True
         st_release.set()
         t3.join(timeout=10)
-        assert not res3["ok"] and res3["error"] == "unknown_outcome", res3
+        assert not res3["ok"] and res3["error"] == "no_session", res3
         assert b3.session is None and b3.lease is None

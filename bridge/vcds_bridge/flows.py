@@ -1043,6 +1043,7 @@ REQUIRED_PARAMS = {
     "adaptation": ("channel", "new_value"),
     "basic_settings": ("procedure",),
     "output_test": (),
+    "security_access": ("code",),
 }
 
 
@@ -1234,14 +1235,22 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         result = {"screen_text": [c.text for c in ot.controls if c.text][:60] if ot else None}
         go_main(sess, fresh=True)
         return result
+    if plan.kind == "security_access":
+        _press_function(sess, "Security Access - 16", plan.module, settle=1.5)
+        _wait_screen(sess, {"security_access"}, 20, "Security Access screen")
+        _set_field(sess, "security_access", str(p["code"]), context_hint="security access key")
+        sess.press("Do it!", screen="security_access", approved=True, settle=1.5, fresh=True)
+        result = _after_commit(sess)
+        # Keep the controller open: closing the controller drops the ECU security access session.
+        return result
     raise BridgeError("unsupported", f"no flow for {plan.kind}")
 
 
 def _is_commit_dialog(s: Screen) -> bool:
-    """A plain modal dialog after a commit: 'message' or a titled Yes/No confirmation."""
+    """A plain modal dialog after a commit: 'message' or any modal OK/Yes/No prompt (e.g. 'Security access sucessful')."""
     if s.screen_id == "message":
         return True
-    if s.screen_id != "unknown" or not s.modal_over:
+    if not s.modal_over:
         return False
     visible = [c for c in s.controls if c.visible]
     btns = {c.label.lower() for c in visible if c.kind == "push"}

@@ -23,6 +23,7 @@ CHANGE_KINDS = {
     "coding": "Coding - 07",
     "adaptation": "Adaptation - 10",
     "output_test": "Output Tests - 03",
+    "security_access": "Security Access - 16",
 }
 
 

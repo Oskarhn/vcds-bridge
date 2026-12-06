@@ -159,11 +159,11 @@ def vcds_clear_codes(address: str, user_confirmed: bool = False) -> dict[str, An
 
 @mcp.tool()
 def vcds_change(action: Literal["prepare", "execute"],
-                kind: Literal["basic_settings", "coding", "adaptation", "output_test"] | None = None,
+                kind: Literal["basic_settings", "coding", "adaptation", "output_test", "security_access"] | None = None,
                 module: str | None = None, params: dict[str, Any] | None = None, expected_effect: str = "",
                 preconditions: list[str] | None = None, plan_id: str | None = None,
                 user_confirmed: bool = False) -> dict[str, Any]:
-    """Guided writes with before/after read-back: prepare then execute (user_confirmed=true or full access). params: coding {new_coding}, adaptation {channel,new_value}, basic_settings {procedure}, output_test {test,run_seconds}."""
+    """Guided writes with before/after read-back: prepare then execute (user_confirmed=true or full access). params: coding {new_coding}, adaptation {channel,new_value}, basic_settings {procedure}, output_test {test,run_seconds}, security_access {code}."""
     return call("change", action=action, kind=kind, module=module, params=params,
                 expected_effect=expected_effect, preconditions=preconditions, plan_id=plan_id,
                 user_confirmed=user_confirmed)

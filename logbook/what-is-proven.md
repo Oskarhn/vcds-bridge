@@ -54,7 +54,7 @@ Every screen below was opened, inspected and closed without a commit. One commit
 | SRI Reset (17)                             | _Perform SRI_   | `approval_required`              | a3 §10, `img/51`                            |
 | Readiness (01)                             | _Set Readiness_ | `approval_required`              | a3 §8, `img/48`                             |
 | Applications, Maps, Options                | none clicked    | classified `write` where unknown | a3 §8–§10                                   |
-| Change with the user's yes, end to end     | Adaptation (`09` ch 31 `3→4→3`), Output Tests (`17` `IDE00286`) | **live** (Passat B7) + simulated | confirmed `"Are you SURE?"` dialog, verified read-back `4`, restored `3`; Segment test ran & stopped cleanly |
+| Change with the user's yes, end to end     | Adaptation (`09` ch 31 `3→4→3`), Coding (`53` `0022167`), Security Access (`01` `27971`), Output Tests (`17` `IDE00286`) | **live** (Passat B7) + simulated | confirmed `"Are you SURE?"`, `"Coding accepted"`, `"Security access 27971 accepted!"`; read-back verified |
 | Full access: one desktop yes, lasts the session | –          | simulated only                   | `test_full_access_takes_one_yes_on_the_desktop_and_lasts_the_session` |
 | Clear codes                                | `09-Cent. Elect.` (`1 → 0`) | **live** (Passat B7) + simulated | cleared intermittent 2021 DRL fault `02746`; read before (`1`) and after (`0`) |
 

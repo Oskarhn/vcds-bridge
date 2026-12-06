@@ -63,6 +63,8 @@ All writes ran with explicit user approval and were verified by reading back fro
   - Restored `4 → 3` by numeric channel `"31"` (10 s) and read back `stored_value: "3"`.
 - **Clear Codes (`09-Cent. Elect.`):** cleared the single intermittent 2021 DRL bulb fault (`02746`); read `before: 1`, `after: 0`, and confirmed `09-Cent. Elect. -- Status: OK 0000` in the Gateway Installation List.
 - **Output Tests (`17-Instruments`):** ran `IDE00282` (caught UDS NRC `7F 2F 31` cleanly) and `IDE00286-Segment test` (ran 2 s, pressed `Stop`, verified `Activated Output: Stopped`, returned to Main Screen).
+- **Coding (`53-Parking Brake`):** re-wrote the module's existing `Soft. Coding` (`0022167 → 0022167`, safe no-op) end-to-end via `vcds_change(kind="coding")` in 11 s — ignored the 0-control tooltip balloon, disambiguated `Software Coding` among four enabled Edit fields, confirmed `"Coding accepted"`, reopened module `53`, and verified `verify_controller_fields["Soft. Coding"] == "0022167"`.
+- **Security Access (`01-Engine`):** entered EDC17 access key `27971`, confirmed VCDS's modal `"Security access 27971 accepted!"` dialog (titled `"Security access sucessful"`), and added `security_access` as a guided kind in `vcds_change` that leaves the controller open so subsequent Adaptation/Basic Settings calls stay unlocked.
 
 ---
 

@@ -35,7 +35,7 @@ BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
 MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 TESTED_VCDS_VERSION = "26.9.0"
-MIN_HELPER_VERSION = (0, 6, 3)
+MIN_HELPER_VERSION = (0, 6, 4)
 VCDS_RELEASE_RE = re.compile(r"\bRelease\s+(\d+\.\d+(?:\.\d+)?)\b", re.I)
 NON_ENGLISH_VCDS_RE = re.compile(r"Hauptbildschirm|Steuergeräte|Fehlerspeicher|Écran Principal|Sélection", re.I)
 

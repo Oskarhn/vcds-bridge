@@ -348,3 +348,38 @@ def test_set_field_rejects_truncated_readback_before_commit(make_bridge, monkeyp
     with pytest.raises(BridgeError) as e:
         _set_field(b.session, "coding", "0000173", context_hint="new coding", fresh=True)
     assert e.value.code == "incomplete_data"
+
+
+def test_randomized_concurrency_stress_preserves_stop_invariants(tmp_path):
+    """Random interleaved start/status/inspect/stop from 4 threads must never trigger internal_error or leak sessions."""
+    import random
+    import threading
+    from vcds_bridge.approval import ScriptedApprover
+    from vcds_bridge.bridge import Bridge
+    from vcds_bridge.config import Config
+
+    b = Bridge(Config(backend="sim", runs_dir=str(tmp_path)), approver=ScriptedApprover([]))
+    errors = []
+    seen_helpers = []
+
+    def worker(wid: int):
+        rng = random.Random(100 + wid)
+        ops = ["start", "status", "inspect", "stop"]
+        for _ in range(15):
+            op = rng.choice(ops)
+            r = b.handle(op, {}, client="stress-owner")
+            if r.get("error") == "internal_error":
+                errors.append((wid, op, r))
+            if b.session and b.session.helper:
+                seen_helpers.append(b.session.helper)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    assert not errors, errors
+    final_stop = b.handle("stop", {}, client="stress-owner")
+    assert final_stop["ok"] and final_stop.get("stopped") is True
+    assert b.session is None and b.lease is None
+    assert all(not h.alive for h in seen_helpers)

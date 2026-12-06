@@ -22,7 +22,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define HELPER_VERSION "0.6.3"
+#define HELPER_VERSION "0.6.4"
 #define MSG_TIMEOUT_MS 1500
 
 static DWORD g_pid = 0;
@@ -125,13 +125,16 @@ static const char *skip_jstr(const char *p) {
 static const char *jfind(const char *line, const char *key) {
     size_t klen = strlen(key);
     const char *p = line;
+    int depth = 0;
     while (*p) {
+        if (*p == '{' || *p == '[') { depth++; p++; continue; }
+        if (*p == '}' || *p == ']') { if (depth > 0) depth--; p++; continue; }
         if (*p == '"') {
             const char *start = p + 1;
             const char *end = skip_jstr(p);
             const char *after = end;
             while (*after == ' ' || *after == '\t') after++;
-            if (*after == ':') {
+            if (depth == 1 && *after == ':') {
                 if (end > start && (size_t)(end - start - 1) == klen && !memcmp(start, key, klen)) {
                     after++;
                     while (*after == ' ' || *after == '\t') after++;
@@ -165,6 +168,8 @@ static int jstr(const char *line, const char *key, WCHAR *out, int cap) {
             case 'n': tmp[n++] = '\n'; break;
             case 'r': tmp[n++] = '\r'; break;
             case 't': tmp[n++] = '\t'; break;
+            case 'b': tmp[n++] = '\b'; break;
+            case 'f': tmp[n++] = '\f'; break;
             case 'u': {
                 if (is_hex(p[1]) && is_hex(p[2]) && is_hex(p[3]) && is_hex(p[4])) {
                     unsigned v = 0;
@@ -196,7 +201,7 @@ static long long jint(const char *line, const char *key, long long def) {
     if (!p) return def;
     if (*p == '"') p++;
     char *end;
-    long long v = strtoll(p, &end, 0);
+    long long v = strtoll(p, &end, 10);
     return end == p ? def : v;
 }
 
@@ -661,7 +666,7 @@ static void op_set_text(const char *line) {
         (GetWindowLongW(h, GWL_STYLE) & ES_READONLY)) {
         reply_error("not_actionable", "edit control is read-only"); return;
     }
-    jstr(line, "text", text, 4096);
+    if (!jstr(line, "text", text, 4096)) { reply_error("bad_request", "missing text"); return; }
     LRESULT r = 0;
     if (!send_to(h, WM_SETTEXT, 0, (LPARAM)text, &r)) { reply_error("unknown_outcome", "WM_SETTEXT timed out"); return; }
     WCHAR back[4096];
@@ -680,6 +685,7 @@ static void op_select(const char *line) {
         reply_error("not_actionable", "control or its window is hidden or disabled"); return;
     }
     int idx = (int)jint(line, "index", -1);
+    if (idx < 0) { reply_error("bad_request", "index must be >= 0"); return; }
     WCHAR cls[64] = {0};
     GetClassNameW(h, cls, 64);
     HWND parent = GetParent(h);
@@ -693,9 +699,10 @@ static void op_select(const char *line) {
         rmem m = {0};
         LRESULT found = 0;
         if (!rmem_open(&m, sizeof rc)) { reply_error("memory", "VirtualAllocEx failed"); return; }
-        send_to(h, TCM_GETITEMRECT, idx, (LPARAM)m.remote, &found);
+        int ok_rect = send_to(h, TCM_GETITEMRECT, idx, (LPARAM)m.remote, &found);
         rmem_read(&m, 0, &rc, sizeof rc);
         rmem_close(&m);
+        if (!ok_rect) { reply_error("unknown_outcome", "timeout"); return; }
         if (!found) { reply_error("bad_request", "no tab at that index"); return; }
         LPARAM pos = MAKELPARAM((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
         if (!send_to(h, WM_LBUTTONDOWN, MK_LBUTTON, pos, &r) || !send_to(h, WM_LBUTTONUP, 0, pos, &r)) {
@@ -758,7 +765,7 @@ static void op_items(const char *line) {
             sb_puts(&s, "]");
             free(buf);
         }
-        sb_puts(&s, "]}");
+        sb_puts(&s, g_quiet ? "],\"truncated\":true}" : "]}");
         emit(&s);
         return;
     }
@@ -839,6 +846,7 @@ static void op_items(const char *line) {
         }
         sb_puts(&s, "]");
     }
+    if (g_quiet) sb_puts(&s, ",\"truncated\":true");
     sb_puts(&s, "}");
     rmem_close(&m);
     emit(&s);
@@ -893,6 +901,9 @@ static void op_scroll(const char *line) {
 static void op_key(const char *line) {
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "control no longer exists"); return; }
+    if (!IsWindowVisible(h) || !IsWindowEnabled(h) || !root_enabled(h)) {
+        reply_error("not_actionable", "control or its window is hidden or disabled"); return;
+    }
     UINT vk = (UINT)jint(line, "vk", 0);
     PostMessageW(h, WM_KEYDOWN, vk, 1);
     PostMessageW(h, WM_KEYUP, vk, (LPARAM)0xC0000001);
@@ -903,6 +914,9 @@ static void op_mouse(const char *line) {
     /* Window-scoped fallback for controls without semantic support. Client coordinates. */
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "control no longer exists"); return; }
+    if (!IsWindowVisible(h) || !IsWindowEnabled(h) || !root_enabled(h)) {
+        reply_error("not_actionable", "control or its window is hidden or disabled"); return;
+    }
     int x = (int)jint(line, "x", 0), y = (int)jint(line, "y", 0);
     int dbl = (int)jint(line, "double", 0);
     LPARAM pos = MAKELPARAM(x, y);

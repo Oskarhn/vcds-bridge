@@ -84,9 +84,183 @@ def test_helper_ping_version_and_json_fuzz_survival():
         # 4. Overlong op/string fields must stay NUL-terminated and never crash
         long_op = ask('{"op":"' + ("x" * 3000) + '"}')
         assert long_op["ok"] is False and long_op["error"] == "bad_request", long_op
+
+        # 5. Nested keys must never hijack top-level op (v0.6.4 depth-aware jfind)
+        nested = ask('{"x":{"op":"quit"},"op":"ping"}')
+        assert nested["ok"] is True and "version" in nested, nested
+        still_alive = ask('{"op":"ping"}')
+        assert still_alive["ok"] is True, still_alive
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+_DUMMY_VCDS_C = r"""
+#define UNICODE
+#define _UNICODE
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <commctrl.h>
+
+static HWND g_status = NULL;
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_COMMAND && LOWORD(wp) == 101 && HIWORD(wp) == BN_CLICKED) {
+        if (g_status) SetWindowTextW(g_status, L"clicked");
+        return 0;
+    }
+    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
+    (void)hp; (void)cmd; (void)show;
+    INITCOMMONCONTROLSEX ic = {sizeof ic, ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&ic);
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hi;
+    wc.lpszClassName = L"DummyVcdsWnd";
+    RegisterClassW(&wc);
+    HWND w = CreateWindowW(L"DummyVcdsWnd", L"VCDS: Main Screen", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                           40, 40, 500, 400, NULL, NULL, hi, NULL);
+    CreateWindowW(L"Button", L"TestBtn", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 10, 10, 90, 28, w, (HMENU)101, hi, NULL);
+    g_status = CreateWindowW(L"Static", L"idle", WS_CHILD | WS_VISIBLE, 110, 14, 120, 24, w, (HMENU)102, hi, NULL);
+    CreateWindowW(L"Edit", L"init", WS_CHILD | WS_VISIBLE | WS_BORDER, 10, 46, 160, 24, w, (HMENU)103, hi, NULL);
+    CreateWindowW(L"Edit", L"locked", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_READONLY, 180, 46, 120, 24, w, (HMENU)104, hi, NULL);
+    HWND cb = CreateWindowW(L"ComboBox", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST, 10, 80, 160, 120, w, (HMENU)105, hi, NULL);
+    SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Alpha");
+    SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Beta");
+    SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Gamma");
+    HWND lv = CreateWindowW(WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT,
+                            10, 120, 320, 160, w, (HMENU)106, hi, NULL);
+    ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES);
+    LVCOLUMNW col = {0};
+    col.mask = LVCF_TEXT | LVCF_WIDTH;
+    col.pszText = L"Loc.";
+    col.cx = 140;
+    ListView_InsertColumn(lv, 0, &col);
+    LVITEMW it = {0};
+    it.mask = LVIF_TEXT;
+    it.iItem = 0; it.pszText = L"IDE00021"; ListView_InsertItem(lv, &it);
+    it.iItem = 1; it.pszText = L"IDE00025"; ListView_InsertItem(lv, &it);
+    ShowWindow(w, SW_SHOW);
+    UpdateWindow(w);
+    MSG m;
+    while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
+    return 0;
+}
+"""
+
+
+def _mingw_cc() -> list[str] | None:
+    if shutil.which("x86_64-w64-mingw32-gcc"):
+        return ["x86_64-w64-mingw32-gcc"]
+    tc = ROOT / ".toolchain" / "root" / "usr"
+    gcc = tc / "bin" / "x86_64-w64-mingw32-gcc"
+    if gcc.is_file():
+        return [str(gcc), f"-B{tc}/libexec/gcc/x86_64-w64-mingw32/16/", f"--sysroot={tc}/x86_64-w64-mingw32/sys-root"]
+    return None
+
+
+@SKIP
+def test_helper_bound_win32_controls_under_wine(tmp_path):
+    """T1: Bind vcdshelper.exe to a real dummy Win32 VCDS.EXE under Wine and test click/set_text/select/check/items/close."""
+    cc = _mingw_cc()
+    if not cc:
+        pytest.skip("MinGW compiler not available to build dummy VCDS.EXE")
+    src = tmp_path / "dummy_vcds.c"
+    exe = tmp_path / "VCDS.EXE"
+    src.write_text(_DUMMY_VCDS_C, encoding="utf-8")
+    env_cc = dict(os.environ)
+    tc_bin = ROOT / ".toolchain" / "root" / "usr" / "bin"
+    if tc_bin.is_dir():
+        env_cc["PATH"] = f"{tc_bin}:{env_cc.get('PATH', '')}"
+    subprocess.run(
+        [*cc, "-O2", "-mwindows", "-o", str(exe), str(src), "-static", "-lcomctl32", "-luser32", "-lgdi32"],
+        check=True, env=env_cc, capture_output=True, text=True,
+    )
+
+    cfg = load_config()
+    env = cfg.wine_env(os.environ.get("DISPLAY") or ":0")
+    vcds = subprocess.Popen([WINE, str(exe)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    helper = subprocess.Popen(
+        [WINE, str(HELPER_EXE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", env=env,
+    )
+    try:
+        assert helper.stdin and helper.stdout
+
+        def ask(obj: dict) -> dict:
+            helper.stdin.write(json.dumps(obj) + "\n")
+            helper.stdin.flush()
+            out = helper.stdout.readline()
+            assert out, "helper exited unexpectedly"
+            return json.loads(out)
+
+        # Wait for dummy VCDS.EXE to appear in processes and bind to it
+        import time
+        pid = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            procs = ask({"op": "processes", "name": "VCDS.EXE"}).get("processes", [])
+            if procs:
+                pid = procs[-1]["pid"]
+                if ask({"op": "bind", "pid": pid}).get("ok"):
+                    snap = ask({"op": "snapshot"})
+                    if snap.get("ok") and snap.get("windows"):
+                        break
+            time.sleep(0.2)
+        assert pid is not None, "dummy VCDS.EXE did not appear"
+        snap = ask({"op": "snapshot"})
+        assert snap["ok"] and snap["windows"], snap
+        win = snap["windows"][0]
+        ctrls = {c["id"]: c for c in win["controls"]}
+        assert {101, 102, 103, 104, 105, 106} <= set(ctrls), ctrls
+
+        # 1. click button -> Static changes from 'idle' to 'clicked'
+        assert ask({"op": "click", "hwnd": ctrls[101]["hwnd"]})["ok"]
+        time.sleep(0.15)
+        snap2 = ask({"op": "snapshot"})
+        c2 = {c["id"]: c for c in snap2["windows"][0]["controls"]}
+        assert c2[102]["text"] == "clicked", c2[102]
+
+        # 2. set_text on Edit (readback verified), missing text -> bad_request, ES_READONLY -> not_actionable
+        r_set = ask({"op": "set_text", "hwnd": ctrls[103]["hwnd"], "text": "0000173"})
+        assert r_set["ok"] and r_set["readback"] == "0000173", r_set
+        r_miss = ask({"op": "set_text", "hwnd": ctrls[103]["hwnd"]})
+        assert not r_miss["ok"] and r_miss["error"] == "bad_request", r_miss
+        r_ro = ask({"op": "set_text", "hwnd": ctrls[104]["hwnd"], "text": "hack"})
+        assert not r_ro["ok"] and r_ro["error"] == "not_actionable", r_ro
+
+        # 3. ComboBox items + select + negative index rejection
+        r_cb_items = ask({"op": "items", "hwnd": ctrls[105]["hwnd"], "offset": 0, "limit": 10})
+        assert r_cb_items["ok"] and r_cb_items["rows"] == [["Alpha"], ["Beta"], ["Gamma"]], r_cb_items
+        r_cb_sel = ask({"op": "select", "hwnd": ctrls[105]["hwnd"], "index": 1})
+        assert r_cb_sel["ok"] and r_cb_sel["selected"] == 1, r_cb_sel
+        r_neg = ask({"op": "select", "hwnd": ctrls[105]["hwnd"], "index": -1})
+        assert not r_neg["ok"] and r_neg["error"] == "bad_request", r_neg
+
+        # 4. SysListView32 checkboxes: items + check + readback
+        r_lv = ask({"op": "items", "hwnd": ctrls[106]["hwnd"], "offset": 0, "limit": 10})
+        assert r_lv["ok"] and r_lv["rows"] == [["IDE00021"], ["IDE00025"]] and r_lv["checked"] == [0, 0], r_lv
+        r_chk = ask({"op": "check", "hwnd": ctrls[106]["hwnd"], "index": 1, "checked": 1})
+        assert r_chk["ok"] and r_chk["checked"] == 1, r_chk
+        r_lv2 = ask({"op": "items", "hwnd": ctrls[106]["hwnd"], "offset": 0, "limit": 10})
+        assert r_lv2["checked"] == [0, 1], r_lv2
+
+        # 5. close dummy VCDS.EXE -> bound_alive() drops windows cleanly
+        assert ask({"op": "close", "hwnd": win["hwnd"]})["ok"]
+        vcds.wait(timeout=10)
+        assert ask({"op": "snapshot"})["windows"] == []
+    finally:
+        for p in (helper, vcds):
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()

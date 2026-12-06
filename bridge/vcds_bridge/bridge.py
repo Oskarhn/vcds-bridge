@@ -232,6 +232,8 @@ class Bridge:
         return {"stopped": True}
 
     def op_lease(self, action: str = "status", *, client: str) -> dict:
+        if action not in ("status", "release"):
+            raise BridgeError("bad_request", "action must be status or release")
         if action == "release" and self.lease and self.lease["client"] == client:
             self.lease = None
         return {"lease": self.lease}
@@ -278,6 +280,8 @@ class Bridge:
         return s.capture(hwnd)
 
     def op_events(self, last: int = 50) -> dict:
+        if not isinstance(last, int) or isinstance(last, bool) or not 1 <= last <= 5000:
+            raise BridgeError("bad_request", "last must be an integer between 1 and 5000")
         return {"events": list(self._sess().events)[-last:]}
 
     def op_accessibility(self, ref: str | None = None) -> dict:
@@ -313,7 +317,9 @@ class Bridge:
         return flows.port_test(self._sess())
 
     def op_autoscan(self, chassis: str | None = None, timeout: float = 900, gateway_only: bool = False) -> dict:
-        return flows.autoscan(self._sess(), chassis=chassis, timeout=timeout, gateway_only=gateway_only)
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= float(timeout) <= 3600:
+            raise BridgeError("bad_request", "timeout must be a number between 1 and 3600 seconds")
+        return flows.autoscan(self._sess(), chassis=chassis, timeout=float(timeout), gateway_only=gateway_only)
 
     def op_module(self, action: str, address: str | None = None, freeze_frame: bool = True,
                   function: str | None = None, channel: str | None = None) -> dict:
@@ -369,8 +375,10 @@ class Bridge:
         raise BridgeError("bad_request", "action must be prepare|execute")
 
     def op_artifact(self, path: str, offset: int = 0, limit: int = 200) -> dict:
-        if offset < 0 or not 1 <= limit <= 1000:
-            raise BridgeError("bad_request", "offset must be >= 0 and limit must be 1..1000")
+        if (not isinstance(path, str) or not path.strip()
+                or isinstance(offset, bool) or not isinstance(offset, int) or offset < 0
+                or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000):
+            raise BridgeError("bad_request", "path must be a string, offset >= 0, and limit 1..1000")
         p = Path(path).resolve()
         roots = [Path(self.cfg.runs_dir).resolve()]
         if self.cfg.vcds_dir():

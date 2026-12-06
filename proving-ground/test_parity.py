@@ -133,3 +133,22 @@ def test_op_stop_clears_approval_book(make_bridge):
     assert plan["ok"] and b.book.plans
     assert b.handle("stop", {})["ok"]
     assert not b.book.plans
+
+
+def test_hostile_input_fuzz_never_triggers_internal_error(make_bridge):
+    b = make_bridge()
+    evil = [
+        ("events", {"last": "fifty"}),
+        ("events", {"last": 0}),
+        ("events", {"last": True}),
+        ("lease", {"action": "steal"}),
+        ("autoscan", {"timeout": -1}),
+        ("autoscan", {"timeout": True}),
+        ("artifact", {"path": 123}),
+        ("artifact", {"path": "/etc/passwd", "offset": True}),
+        ("module", {"action": "open", "address": True}),
+        ("clear_codes", {"address": "01", "user_confirmed": "true"}),
+    ]
+    for op, args in evil:
+        r = b.handle(op, args)
+        assert not r["ok"] and r["error"] != "internal_error", (op, args, r)

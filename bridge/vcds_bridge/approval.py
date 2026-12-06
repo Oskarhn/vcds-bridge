@@ -121,6 +121,8 @@ class ApprovalBook:
 
     def add(self, plan: ChangePlan) -> ChangePlan:
         self.plans[plan.plan_id] = plan
+        while len(self.plans) > 200:
+            self.plans.pop(next(iter(self.plans)))
         return plan
 
     def get(self, plan_id: str) -> ChangePlan:

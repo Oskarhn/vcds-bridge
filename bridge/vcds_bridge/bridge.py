@@ -79,7 +79,22 @@ class Bridge:
         t0 = time.perf_counter()
         calls0 = self.session.helper_calls if self.session else 0
         try:
-            if not self.lock.acquire(timeout=5 if op == "status" else 1800):
+            lock_timeout = 5 if op in ("status", "stop", "lease", "events", "check_update") else 30
+            if not self.lock.acquire(timeout=lock_timeout):
+                if op == "stop":
+                    # Emergency stop: terminate a wedged helper/VCDS so stop never hangs for 30 minutes.
+                    now = time.time()
+                    if not (self.lease and self.lease["client"] != client and self.lease["expires"] > now):
+                        s = self.session
+                        if s:
+                            try:
+                                s.stop()
+                            except Exception:
+                                pass
+                        self.session = None
+                        self.lease = None
+                        self.book.plans.clear()
+                        return {"ok": True, "stopped": True, "forced": True}
                 raise BridgeError("session_busy", "another operation is running", lease=self.lease)
             try:
                 if op not in READ_ONLY_OPS:

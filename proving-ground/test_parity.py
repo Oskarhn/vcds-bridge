@@ -152,3 +152,24 @@ def test_hostile_input_fuzz_never_triggers_internal_error(make_bridge):
     for op, args in evil:
         r = b.handle(op, args)
         assert not r["ok"] and r["error"] != "internal_error", (op, args, r)
+
+
+def test_stop_force_unblocks_when_lock_is_wedged(make_bridge, monkeypatch):
+    b = make_bridge()
+    owner = b.lease["client"]
+
+    class _InstantLock:
+        def acquire(self, timeout=None):
+            return False
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(b, "lock", _InstantLock())
+    # Another client still gets session_busy while the owner's lease is active.
+    r_other = b.handle("stop", {}, client="intruder")
+    assert not r_other["ok"] and r_other["error"] == "session_busy"
+    # The lease owner can force-stop immediately instead of waiting 30 minutes.
+    r_owner = b.handle("stop", {}, client=owner)
+    assert r_owner["ok"] and r_owner.get("stopped") is True and r_owner.get("forced") is True
+    assert b.session is None and b.lease is None

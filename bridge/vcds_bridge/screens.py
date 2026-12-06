@@ -34,7 +34,7 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
         (r"Supported Codes|Supp\.? Codes", "supported_codes", "read"),
         (r"Single Reading", "single_reading", "read"),
         (r"Installation List", "installation_list", "read"),
-        (r"Controller Channels Map|Control Module Map", "channels_map", "read"),
+        (r"Controller Channels Map|Control Module Map|:\s+Maps$", "channels_map", "write"),
         (r"Generic OBD-?2|Generic OBD-II", "obd2", "read"),
         (r"^About VCDS$|^VCDS( Release [\d.]+)?:\s+About$", "about", "read"),
         (r"Long Coding Helper|Long Coding\s*-\s*\d+\s*Bytes?", "long_coding", "write"),
@@ -183,6 +183,8 @@ def classify_window(title: str, control_texts: list[str], *, control_kinds: list
         return "amv", "read"
     if "gateway installation list" in labels or "controller channel map" in labels:
         return "applications", "write"
+    if "restore adaptations" in labels:
+        return "channels_map", "write"
     low_texts = [x.lower() for x in texts if x]
     # Standard Win32 MessageBox (titled or untitled): only Statics and standard dialog buttons.
     if (control_kinds and all(k in ("static", "push") for k in control_kinds)

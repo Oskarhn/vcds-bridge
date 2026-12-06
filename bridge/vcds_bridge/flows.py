@@ -401,7 +401,32 @@ def _new_files(dirs: list[Path], since: float, suffix: str) -> list[Path]:
     return [p for _, p in out]
 
 
-def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900) -> dict:
+def gateway_list(sess: Session) -> dict:
+    """2-second CAN Gateway Installation List: every installed module and OK / Malfunction status."""
+    go_main(sess)
+    sess.press("Applications", screen="main", settle=0.8, fresh=True)
+    _wait_screen(sess, {"applications"}, 15, "Applications screen")
+    sess.press("Gateway Installation List", screen="applications", settle=1.0, fresh=True)
+    scr = _wait_screen(sess, {"autoscan", "installation_list", "message"}, 20, "Gateway Installation List")
+    if scr.screen_id == "message":
+        _raise_for_message(sess, scr, "19")
+    text = _stable_text(sess, scr.screen_id, 20)
+    status = []
+    for ln in text.splitlines():
+        m = re.match(r"^\s*([0-9A-Fa-f]{2})-([^\-]+?)--\s*Status:\s*(.+?)\s*$", ln)
+        if m:
+            st = m.group(3).strip()
+            status.append({"address": m.group(1).upper(), "name": m.group(2).strip(), "status": st,
+                           "ok": st.upper().startswith("OK")})
+    go_main(sess, fresh=True)
+    malfunctions = [m for m in status if not m["ok"]]
+    return {"ok": True, "source": "control_text", "module_count": len(status),
+            "malfunction_count": len(malfunctions), "malfunctions": malfunctions, "status_list": status}
+
+
+def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, gateway_only: bool = False) -> dict:
+    if gateway_only:
+        return gateway_list(sess)
     go_main(sess)
     sess.press("Auto-Scan", screen="main", kind="push", fresh=True)
     sc = _wait_screen(sess, {"autoscan"}, 20, "Auto-Scan screen")

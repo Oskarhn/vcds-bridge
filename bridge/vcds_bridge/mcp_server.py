@@ -127,9 +127,9 @@ def vcds_port_test() -> dict[str, Any]:
 
 
 @mcp.tool()
-def vcds_autoscan(chassis: str | None = None, timeout: float = 900) -> dict[str, Any]:
-    """Run, save and parse a full Auto-Scan (chassis, modules, faults, raw file path)."""
-    return call("autoscan", chassis=chassis, timeout=timeout)
+def vcds_autoscan(chassis: str | None = None, timeout: float = 900, gateway_only: bool = False) -> dict[str, Any]:
+    """Run, save and parse a full Auto-Scan (or set gateway_only=true for a 2-second CAN Gateway module/status check)."""
+    return call("autoscan", chassis=chassis, timeout=timeout, gateway_only=gateway_only)
 
 
 @mcp.tool()

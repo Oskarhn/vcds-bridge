@@ -281,8 +281,8 @@ class Bridge:
     def op_port_test(self) -> dict:
         return flows.port_test(self._sess())
 
-    def op_autoscan(self, chassis: str | None = None, timeout: float = 900) -> dict:
-        return flows.autoscan(self._sess(), chassis=chassis, timeout=timeout)
+    def op_autoscan(self, chassis: str | None = None, timeout: float = 900, gateway_only: bool = False) -> dict:
+        return flows.autoscan(self._sess(), chassis=chassis, timeout=timeout, gateway_only=gateway_only)
 
     def op_module(self, action: str, address: str | None = None, freeze_frame: bool = True,
                   function: str | None = None, channel: str | None = None) -> dict:

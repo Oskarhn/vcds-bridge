@@ -390,7 +390,8 @@ class Session:
         return self.screens[0] if self.screens else None
 
     def find(self, screen_id: str) -> Screen | None:
-        return next((s for s in self.screens if s.screen_id == screen_id), None)
+        return (next((s for s in self.screens if s.screen_id == screen_id and s.controls), None)
+                or next((s for s in self.screens if s.screen_id == screen_id), None))
 
     def view(self, include_static: bool = True, screen_filter: str | None = None) -> dict:
         act = self.active()

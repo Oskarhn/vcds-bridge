@@ -101,9 +101,11 @@ def serve() -> None:
                     with conns_lock:
                         open_conns[client] = open_conns.get(client, 0) + 1
                 if req.get("op") == "shutdown":
-                    # Exit even if the requester already hung up.
+                    res = bridge.handle("stop", {}, req.get("client", "anon"))
+                    if not res.get("ok"):
+                        conn.send(res)
+                        continue
                     try:
-                        bridge.handle("stop", {}, req.get("client", "anon"))
                         conn.send({"ok": True, "shutdown": True})
                     finally:
                         listener.close()

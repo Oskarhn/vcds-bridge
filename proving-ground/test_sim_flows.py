@@ -740,3 +740,59 @@ def test_events_logged_to_disk_and_semver_update_check(make_bridge, monkeypatch)
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     r = b.handle("check_update", {})
     assert r["ok"] and r["update_available"] is False and "notes" not in r
+
+
+def test_round2_p1_message_interface_word_and_log_title_stay_write():
+    from vcds_bridge.screens import Control, Screen, classify_window, control_risk
+
+    def c(hwnd, kind, text):
+        return Control(hwnd=hwnd, window=10, cls="Button" if kind == "push" else "Static", text=text,
+                       id=hwnd, visible=True, enabled=True, rect=[0, 0, 100, 24], kind=kind)
+
+    msg = Screen(hwnd=10, title="VCDS", screen_id="message", risk="navigate", owner=1, enabled=True, modal_over=1,
+                 controls=[c(1, "static", "Write new coding to the controller via the interface?"),
+                           c(2, "push", "OK"), c(3, "push", "Cancel")],
+                 message_text="Write new coding to the controller via the interface?")
+    assert control_risk(msg, msg.controls[1]) == "write"
+    assert classify_window("VCDS: Adaptation Log", ["Save", "Go Back"], control_kinds=["push"]) == ("adaptation", "write")
+
+
+def test_round2_p1_after_commit_refuses_unexpected_yes_no_and_output_test_requires_name(make_bridge):
+    import pytest
+    from vcds_bridge.errors import BridgeError
+    from vcds_bridge.flows import _after_commit
+    from vcds_bridge.screens import Control, Screen
+    b = make_bridge()
+    # output_test without named test must be rejected at prepare time
+    r = b.handle("change", {"action": "prepare", "kind": "output_test", "module": "53", "params": {}})
+    assert not r["ok"] and r["error"] == "bad_request"
+    # unexpected Yes/No follow-up after commit must raise modal_blocked, never click Yes
+    def c(hwnd, kind, text):
+        return Control(hwnd=hwnd, window=20, cls="Button" if kind == "push" else "Static", text=text,
+                       id=hwnd, visible=True, enabled=True, rect=[0, 0, 100, 24], kind=kind)
+    evil = Screen(hwnd=20, title="Confirm", screen_id="unknown", risk="write", owner=10, enabled=True, modal_over=10,
+                  controls=[c(1, "static", "Do you want to reset all adaptation values?"),
+                            c(2, "push", "Yes"), c(3, "push", "No")])
+    b.session.screens = [evil]
+    with pytest.raises(BridgeError) as e:
+        _after_commit(b.session)
+    assert e.value.code == "modal_blocked"
+
+
+def test_round2_p1_live_part_no_mismatch_invalidates_plan(make_bridge, monkeypatch):
+    from vcds_bridge import flows
+    b = make_bridge()
+    b.handle("module", {"action": "open", "address": "53"})
+    prep = b.handle("change", {"action": "prepare", "kind": "coding", "module": "53",
+                               "params": {"new_coding": "0000173"}, "expected_effect": "test"})
+    assert prep["ok"], prep
+    orig = flows.open_module
+
+    def swapped(sess, address):
+        r = orig(sess, address)
+        r["controller_fields"] = {**(r.get("controller_fields") or {}), "VAG Number": "5Q0 907 801 X"}
+        return r
+
+    monkeypatch.setattr(flows, "open_module", swapped)
+    res = b.handle("change", {"action": "execute", "plan_id": prep["plan"]["plan_id"], "user_confirmed": True})
+    assert not res["ok"] and res["error"] == "approval_invalidated", res

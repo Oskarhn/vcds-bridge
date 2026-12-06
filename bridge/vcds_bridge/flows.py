@@ -1010,7 +1010,7 @@ def clear_codes(sess: Session, address: str, consent: bool) -> dict:
     if not consent:
         raise BridgeError("approval_required",
                           f"Clearing fault codes in module {a} erases stored codes and freeze frames.")
-    open_module(sess, a)
+    _to_controller(sess, a)
     _, _, before = _read_faults_on_controller(sess, a)
     fc_hwnd = sess.find("fault_codes").hwnd
     sess.press("Clear Codes - 05", screen="fault_codes", approved=True, settle=1.0, fresh=True)
@@ -1031,7 +1031,7 @@ def clear_codes(sess: Session, address: str, consent: bool) -> dict:
         sess.act("click", back.ref, settle=0.8, fresh=True)
         _wait_screen(sess, {"controller"}, 20, "Open Controller")
     else:
-        open_module(sess, a)
+        _to_controller(sess, a)
     _, _, after = _read_faults_on_controller(sess, a)
     go_main(sess, fresh=True)
     return {"ok": True, "address": a, "before": before["parsed_count"], "after": after["parsed_count"],
@@ -1044,7 +1044,7 @@ REQUIRED_PARAMS = {
     "coding": ("new_coding",),
     "adaptation": ("channel", "new_value"),
     "basic_settings": ("procedure",),
-    "output_test": (),
+    "output_test": ("test",),
     "security_access": ("code",),
 }
 
@@ -1157,16 +1157,23 @@ def _select_item(sess: Session, screen_id: str, wanted: str, *, fresh: bool = Tr
     raise BridgeError("not_found", f"no list control on {screen_id}")
 
 
-BS_DONE_RE = re.compile(r"\b(finished|completed|correctly|aborted|not running|error|ok)\b", re.I)
+BS_DONE_RE = re.compile(r"\b(finished|completed|correctly|aborted|not running)\b", re.I)
 COMMIT_ALLOWED = {"save", "do it!"}
 START_ALLOWED = {"go!", "start", "on/off/next"}
 REJECT_RE = re.compile(r"\b(rejected|not accepted|out of range|invalid|failed|refused|not supported|error)\b", re.I)
-SAVE_CONFIRM_RE = re.compile(r"are you sure|save value|to channel|do you want to|confirm", re.I)
+SAVE_CONFIRM_RE = re.compile(r"save value:.*to channel:.*are you sure\?", re.I | re.S)
 
 
 def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
     p = plan.params
-    open_module(sess, plan.module)
+    opened = open_module(sess, plan.module)
+    # Re-verify the live ECU part number against what the user approved in the plan.
+    expected_pn = (plan.vehicle or {}).get("part_no")
+    live_fields = opened.get("controller_fields") or {}
+    actual_pn = live_fields.get("VAG Number") or live_fields.get("Part No")
+    if expected_pn and actual_pn and actual_pn.strip().lower() != expected_pn.strip().lower():
+        raise BridgeError("approval_invalidated",
+                          f"controller part number changed ({expected_pn!r} -> {actual_pn!r}); prepare a new plan")
     if plan.kind == "coding":
         before["controller"] = getattr(sess, "current_module", {})
         _press_function(sess, "Coding - 07", plan.module, settle=1.5)

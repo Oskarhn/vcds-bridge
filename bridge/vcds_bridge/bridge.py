@@ -79,11 +79,11 @@ class Bridge:
         t0 = time.perf_counter()
         calls0 = self.session.helper_calls if self.session else 0
         try:
-            if op not in READ_ONLY_OPS:
-                self._take_lease(client)
             if not self.lock.acquire(timeout=5 if op == "status" else 1800):
                 raise BridgeError("session_busy", "another operation is running", lease=self.lease)
             try:
+                if op not in READ_ONLY_OPS:
+                    self._take_lease(client)
                 res = fn(**args)
             finally:
                 self.lock.release()

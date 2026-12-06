@@ -451,11 +451,8 @@ static void op_bind(const char *line) {
     if (!p) { reply_error("no_process", "cannot open process"); return; }
     DWORD code = 0;
     GetExitCodeProcess(p, &code);
-    CloseHandle(p);
-    if (code != STILL_ACTIVE) { reply_error("no_process", "process has exited"); return; }
-    g_pid = pid;
     g_vcds_dir[0] = 0;
-    {
+    if (code == STILL_ACTIVE) {
         WCHAR path[MAX_PATH];
         DWORD n = MAX_PATH;
         if (QueryFullProcessImageNameW(p, 0, path, &n) && n > 0) {
@@ -467,6 +464,9 @@ static void op_bind(const char *line) {
             }
         }
     }
+    CloseHandle(p);
+    if (code != STILL_ACTIVE) { reply_error("no_process", "process has exited"); return; }
+    g_pid = pid;
     op_ping();
 }
 

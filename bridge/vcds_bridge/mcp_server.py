@@ -37,19 +37,25 @@ mcp = MCPServer("vcds-bridge", instructions=INSTRUCTIONS, version="0.1.0")
 _client: DaemonClient | None = None
 _lock = threading.Lock()
 _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
+_last_session: str | None = None
 
 
 def call(op: str, **args) -> dict[str, Any]:
-    global _client, _redact_vin
+    global _client, _redact_vin, _last_session
     with _lock:
         try:
             if _client is None:
                 _client = DaemonClient(os.environ.get("VCDS_BRIDGE_CLIENT", f"mcp-{os.getpid()}"))
             res = _client.call(op, **{k: v for k, v in args.items() if v is not None})
             if isinstance(res, dict):
+                sid = res.get("session")
+                if sid and sid != _last_session:
+                    _last_session = sid
+                    _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
                 if isinstance(res.get("redact_vin"), bool):
                     _redact_vin = res["redact_vin"]
                 elif op == "stop" and res.get("stopped"):
+                    _last_session = None
                     _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
             return redact_vins(res) if _redact_vin else res
         except (EOFError, OSError):

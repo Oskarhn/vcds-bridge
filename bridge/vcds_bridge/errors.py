@@ -21,6 +21,8 @@ NEXT_STEPS = {
     "helper_failed": "The Win32 helper stopped. The session will restart it on the next call; inspect before acting.",
     "vcds_busy": "VCDS is busy talking to the car and its window does not answer. Wait a few seconds, then inspect again.",
     "timeout": "VCDS did not reach the expected screen in time. Inspect the screen to see where it stopped.",
+    "rejected": "VCDS or the control module rejected the change. Read the dialog text before trying anything else.",
+    "internal_error": "Unexpected error inside vcds-bridge. Inspect the current screen before retrying.",
     "bad_request": "Check the arguments.",
 }
 

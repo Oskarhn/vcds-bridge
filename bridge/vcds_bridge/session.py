@@ -542,8 +542,14 @@ class Session:
     def _window_signature(self) -> tuple:
         return tuple((x.hwnd, x.title, x.enabled) for x in self.screens)
 
+    def _quick_window_signature(self) -> tuple:
+        """Cheap top-level window signature via helper 'windows' op (no child control enumeration)."""
+        wins = self.call("windows")["windows"]
+        return tuple((w["hwnd"], w["title"], w["enabled"]) for w in wins
+                     if w.get("visible", True) and w["class"].lower() not in IGNORED_CLASSES)
+
     def _settle(self, limit: float) -> None:
-        """Wait up to `limit` s; stop early once the windows changed and held still for two polls."""
+        """Wait up to `limit` s using cheap top-level window polls; take one full snapshot once settled."""
         if limit <= 0:
             self.snapshot()
             return
@@ -551,9 +557,9 @@ class Session:
         deadline = time.time() + limit * config.PACE
         while True:
             pause(0.03)
-            self.snapshot()
-            sig = self._window_signature()
+            sig = self._quick_window_signature()
             if (sig != start and sig == prev) or time.time() >= deadline:
+                self.snapshot()
                 return
             prev = sig
 

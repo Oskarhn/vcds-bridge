@@ -28,7 +28,6 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
         (r"Basic Settings", "basic_settings", "write"),
         (r"Measuring Blocks", "measuring_blocks", "read"),
         (r"^Session Log$", "session_log", "read"),  # viewer of the file Auto-Scan Save wrote
-        (r"\bLog\b", "log", "read"),
         (r"Advanced Identification|Adv\.?\s*ID", "advanced_id", "read"),
         (r"Readiness", "readiness", "read"),
         (r"Supported Codes|Supp\.? Codes", "supported_codes", "read"),
@@ -45,6 +44,7 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
         (r"Service Reminder|SRI", "service_reset", "write"),
         (r"Applications", "applications", "write"),
         (r"OBD-?II", "obd2", "write"),
+        (r"\bLog\b", "log", "read"),  # after write rules so e.g. "Adaptation Log" stays write
         (r"Open Controller|Controller Info", "controller", "navigate"),
     ]
 ]
@@ -301,8 +301,7 @@ def control_risk(screen: Screen, c: Control) -> str:
     if screen.screen_id == "message":
         push_btns = [b for b in screen.controls if b.kind == "push" and b.visible]
         # Any two-choice dialog (OK/Cancel, Yes/No) is a decision; OK/Yes also fails closed on confirm words.
-        if label.lower() in ("ok", "yes") and not PORT_TEST_TEXT_RE.search(screen.message_text) and (
-                len(push_btns) > 1 or CONFIRM_WORDS.search(screen.message_text)):
+        if label.lower() in ("ok", "yes") and (len(push_btns) > 1 or CONFIRM_WORDS.search(screen.message_text)):
             return "write"
         return "navigate"
     if NAV_BUTTONS.match(label) or READ_TOOLS.match(label):

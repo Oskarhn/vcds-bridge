@@ -183,11 +183,33 @@ static long long jint(const char *line, const char *key, long long def) {
 
 /* --------------------------------------------------------------- utilities */
 
+static DWORD g_lcode_pid = 0;
+
+static int is_lcode_pid(DWORD pid) {
+    if (!pid) return 0;
+    if (pid == g_lcode_pid) return 1;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return 0;
+    WCHAR path[MAX_PATH];
+    DWORD n = MAX_PATH;
+    int ok = 0;
+    if (QueryFullProcessImageNameW(p, 0, path, &n) && n > 0) {
+        WCHAR *base = wcsrchr(path, L'\\');
+        base = base ? base + 1 : path;
+        if (!_wcsicmp(base, L"LCode.exe")) {
+            g_lcode_pid = pid;
+            ok = 1;
+        }
+    }
+    CloseHandle(p);
+    return ok;
+}
+
 static int owned(HWND h) {
     DWORD pid = 0;
     if (!h || !IsWindow(h)) return 0;
     GetWindowThreadProcessId(h, &pid);
-    return g_pid && pid == g_pid;
+    return g_pid && (pid == g_pid || is_lcode_pid(pid));
 }
 static HWND hwnd_arg(const char *line) {
     return (HWND)(ULONG_PTR)jint(line, "hwnd", 0);

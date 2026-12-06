@@ -651,3 +651,44 @@ def test_check_update_degrades_cleanly_when_offline(make_bridge, monkeypatch):
                         lambda *a, **k: (_ for _ in ()).throw(urllib.error.URLError("offline")))
     r = b.handle("check_update", {})
     assert r["ok"] and r["online"] is False and r["update_available"] is False
+
+
+def test_uds_diesel_readiness_pairs_by_control_id():
+    from vcds_bridge.flows import _label_values
+    from vcds_bridge.screens import Control, Screen
+
+    def st(hwnd, cid, text, rect):
+        return Control(hwnd=hwnd, window=10, cls="Static", text=text, id=cid, visible=True, enabled=True,
+                       rect=rect, kind="static")
+
+    ctrls = [
+        st(1, 1346, "MIL Status", [10, 80, 120, 96]),
+        st(2, 1347, "Comprehensive Components", [10, 100, 160, 116]),
+        st(3, 1236, "MIL OFF", [180, 80, 240, 96]),
+        st(4, 1237, "Passed", [180, 100, 240, 116]),
+        st(5, 1244, "00000000", [10, 30, 80, 46]),
+        st(6, 1245, "00001110", [90, 30, 160, 46]),
+    ]
+    scr = Screen(hwnd=10, title="View Readiness", screen_id="readiness", risk="read",
+                 owner=0, enabled=True, modal_over=None, controls=ctrls)
+    vals = _label_values(scr)
+    assert vals["MIL Status"] == "MIL OFF"
+    assert vals["Comprehensive Components"] == "Passed"
+    assert vals["Readiness Status"] == "00000000 00001110"
+
+
+def test_uds_adaptation_values_reads_stored_value_context():
+    from vcds_bridge.flows import _adaptation_values
+    from vcds_bridge.screens import Control, Screen
+    ctrls = [
+        Control(hwnd=1, window=20, cls="ComboBox", text="IDE00263-Injector 1 correction value", id=1415,
+                visible=True, enabled=True, rect=[10, 20, 300, 40], kind="combobox", context="Channel (7B)"),
+        Control(hwnd=2, window=20, cls="Static", text="ARZ3DS8", id=1530,
+                visible=True, enabled=True, rect=[10, 60, 150, 80], kind="static", context="Stored value"),
+        Control(hwnd=3, window=20, cls="Button", text="Do It!", id=1,
+                visible=True, enabled=False, rect=[10, 100, 80, 124], kind="push"),
+    ]
+    scr = Screen(hwnd=20, title="VCDS Release 26.9.0: 01-Engine,  UDS Adaptation", screen_id="adaptation",
+                 risk="write", owner=0, enabled=True, modal_over=None, controls=ctrls)
+    v = _adaptation_values(scr)
+    assert v["uds"] is True and v["stored_value"] == "ARZ3DS8" and v["channel"] == "IDE00263-Injector 1 correction value"

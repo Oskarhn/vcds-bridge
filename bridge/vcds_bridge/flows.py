@@ -125,11 +125,17 @@ def _read_all_listbox(sess: Session, ref: str) -> str:
 
 
 def _screen_text(sess: Session, s: Screen) -> str:
-    """Read the main output area of a screen: ListBox (real VCDS) or biggest Edit (sim/older)."""
+    """Read the main output area of a screen: ListBox (real VCDS), biggest Edit, or status Statics."""
     lb = _results_listbox(s)
     if lb is not None and lb.extra.get("items", 0) > 0:
         return _read_all_listbox(sess, lb.ref)
-    return _big_text(s)
+    big = _big_text(s)
+    if big.strip():
+        return big
+    skip = {"vcds", "basic settings", "label file:", "sample rate:", "0.0"}
+    lines = [c.text.strip() for c in sorted(s.controls, key=lambda c: (c.rect[1], c.rect[0]))
+             if c.kind == "static" and c.visible and c.text.strip() and c.text.strip().lower() not in skip]
+    return "\n".join(lines)
 
 
 POLL = 0.2  # s between reads while VCDS fills a screen
@@ -252,11 +258,12 @@ def open_module(sess: Session, address: str) -> dict:
         act = s.active()
         if act and act.screen_id == "message":
             return act
-        # VCDS shows the controller screen first ("CAN init..."), enables its functions once the ECU has
-        # answered, and may still give up with "No Response" while initialising.
+        # VCDS shows the controller screen first ("CAN init..."), populates Controller Info and enables
+        # functions once the ECU has answered, and may still give up with "No Response" while initialising.
         if act and act.screen_id == "controller" and not any(
                 c.kind == "static" and INIT_STATUS.search(c.text) for c in act.controls) and any(
-                c.kind == "push" and c.enabled and not c.label.lower().startswith("close") for c in act.controls):
+                c.kind == "push" and c.enabled and not c.label.lower().startswith("close") for c in act.controls) and (
+                controller_info(act)["controller_fields"]):
             return act
         return None
     res = sess.wait_for(opened, 60, what=f"controller {a}", check_current=True)
@@ -284,15 +291,26 @@ def _raise_for_message(sess: Session, msg: Screen, a: str) -> None:
 
 
 def _press_function(sess: Session, label: str, a: str, settle: float = 0.4) -> None:
-    """Press a controller function once VCDS has enabled it; a late "No Response" wins over the click."""
+    """Press a controller function once VCDS has enabled it; fail fast if ECU init is done and it stays disabled."""
     def ready(s: Session):
         act = s.active()
         if act and act.screen_id == "message":
             return act
         ctl = s.find("controller")
-        btn = ctl and next((c for c in ctl.controls if c.kind == "push" and c.label == label), None)
-        return ctl if btn and btn.enabled and ctl.enabled else None
+        if not (ctl and ctl.enabled):
+            return None
+        btn = next((c for c in ctl.controls if c.kind == "push" and c.label == label), None)
+        if btn and btn.enabled:
+            return ctl
+        # If Fault Codes - 02 is enabled and Controller Info is populated, VCDS finished init and this button is greyed out.
+        fc_ready = any(c.kind == "push" and c.enabled and c.label.lower().startswith("fault codes") for c in ctl.controls)
+        if btn and not btn.enabled and fc_ready and controller_info(ctl)["controller_fields"]:
+            return "disabled"
+        return None
     res = sess.wait_for(ready, 30, what=f"'{label}' on controller {a}", check_current=True)
+    if res == "disabled":
+        hint = " (on UDS controllers, use Adv. Meas. Values instead)" if "meas. blocks" in label.lower() else ""
+        raise BridgeError("unsupported", f"'{label}' is disabled on controller {a}{hint}")
     if res.screen_id == "message":
         _raise_for_message(sess, res, a)
     sess.press(label, screen="controller", settle=settle, fresh=True)
@@ -553,10 +571,12 @@ def amv_channels(sess: Session, address: str, search: str | None = None) -> dict
     truncated = len(hits) > cap
     out = {"ok": True, "address": a, "list_ref": ref, "source": page["source"],
            "owner_data": page["owner_data"], "total": len(chans), "declared_total": page["total"],
-           "complete": len(chans) == page["total"], "duplicates": dupes, "channels": hits[:cap],
+           "complete": len(chans) == page["total"], "duplicates": dupes[:5], "channels": hits[:cap],
            "matches": len(hits), "selected": [c["loc"] for c in chans if c["checked"]],
            "next_step": (f"Showing {cap} of {len(hits)} channels; pass search='...' to filter." if truncated
                          else "Pick up to 12 by loc or name with vcds_measure(action='select', channels=[..]).")}
+    if len(dupes) > 5:
+        out["duplicate_count"] = len(dupes)
     if truncated:
         out["truncated"] = True
     return out
@@ -584,12 +604,18 @@ READ_FUNCTIONS = {"advanced_id": ("Advanced ID - 1A", "advanced_id"),
 
 
 def _label_values(scr: Screen) -> dict:
-    """Pair each label with the static right below it (VCDS puts a label just above its value box).
-
-    Top-down, and a static taken as a value is never a label: a value box also sits just above the
-    next row's label."""
-    st = sorted((c for c in scr.controls if c.kind == "static" and c.visible and c.text.strip()),
-                key=lambda c: (c.rect[1], c.rect[0]))
+    """Pair each label with its value static on Readiness screens (both UDS diesel and classic layouts)."""
+    vis = [c for c in scr.controls if c.kind == "static" and c.visible and c.text.strip()]
+    by_id = {c.id: c.text.strip() for c in vis if c.id > 0}
+    # Live 26.9.0 UDS diesel Readiness: labels 1346..1360 pair with values 1236..1250 (-110 offset),
+    # and Readiness Status (1511) sits next to 4 binary byte boxes (1244..1247).
+    uds_pairs = {by_id[i]: by_id[i - 110] for i in range(1346, 1361) if i in by_id and (i - 110) in by_id}
+    if uds_pairs:
+        bits = [by_id[i] for i in range(1244, 1248) if i in by_id]
+        if bits:
+            uds_pairs["Readiness Status"] = " ".join(bits)
+        return uds_pairs
+    st = sorted(vis, key=lambda c: (c.rect[1], c.rect[0]))
     out, used = {}, set()
     for lab in st:
         if lab.hwnd in used:
@@ -606,8 +632,21 @@ def _label_values(scr: Screen) -> dict:
 ADAPT_PLACEHOLDER = re.compile(r"^documented adaptation channels", re.I)
 
 
+def _is_uds_adaptation(scr: Screen) -> bool:
+    return "uds adaptation" in scr.title.lower() or any(
+        c.kind == "push" and c.label.lower() == "do it!" for c in scr.controls)
+
+
 def _adaptation_values(scr: Screen) -> dict:
-    """What the Adaptation window shows for the current channel (live 26.9.0 layout, control text only)."""
+    """What the Adaptation window shows for the current channel (both classic and UDS 26.9.0 layouts)."""
+    if _is_uds_adaptation(scr):
+        combo = next((c for c in scr.controls if c.kind == "combobox" and c.visible
+                      and c.context.lower().startswith("channel")), None)
+        stored = next((c.text.strip() for c in scr.controls
+                       if c.kind == "static" and c.visible and c.context.lower() == "stored value"), "")
+        return {"channel": combo.text.strip() if combo else None, "available": True,
+                "stored_value": stored if stored and stored.lower() != "please select a channel" else None,
+                "uds": True}
     by_ctx = {c.context: c.text.strip() for c in scr.controls if c.kind in ("static", "edit") and c.context}
     texts = [c.text.strip() for c in sorted(scr.controls, key=lambda c: (c.rect[1], c.rect[0]))
              if c.kind == "static" and c.visible and not c.context and c.text.strip()]
@@ -630,10 +669,7 @@ def _adaptation_values(scr: Screen) -> dict:
 
 
 def adaptation_read(sess: Session, address: str, channel: str | None = None) -> dict:
-    """List the documented adaptation channels, or read one (by name or number) without writing.
-
-    Uses only the channel list, the channel field and Read (Ross-Tech manual: they pick and read a
-    channel). The window is opened fresh each time, so it starts at channel 00 with empty values."""
+    """List the documented adaptation channels, or read one (by name or number) without writing."""
     a = addr(address)
     number = None
     if channel is not None and channel.strip().isdigit():
@@ -646,27 +682,39 @@ def adaptation_read(sess: Session, address: str, channel: str | None = None) -> 
     if scr.screen_id == "message":
         _raise_for_message(sess, scr, a)
     try:
-        combo = next(c for c in scr.controls if c.kind == "combobox" and c.visible)
-        rows = [r[0] for r in sess.read_control(combo.ref, 0, 500)["rows"]]
+        uds = _is_uds_adaptation(scr)
+        combo = next((c for c in scr.controls if c.kind == "combobox" and c.visible
+                      and (not uds or c.context.lower().startswith("channel"))), None)
+        if combo is None:
+            combo = next(c for c in scr.controls if c.kind == "combobox" and c.visible)
+        rows = [r[0] for r in sess.read_control(combo.ref, 0, 2000)["rows"]]
         names = [r for r in rows if not ADAPT_PLACEHOLDER.match(r)]
         if channel is None:
-            return {"ok": True, "address": a, "channels": names, "source": "control_text"}
+            return {"ok": True, "address": a, "uds": uds, "channels": names, "source": "control_text"}
         name = None
         if number is not None:
+            if uds:
+                raise BridgeError("bad_request", "UDS Adaptation uses named channels, not 0..255 numbers",
+                                  channels=names[:50])
             _set_field(sess, "adaptation", number, context_hint="channel", settle=0)
             sess.press("Read", screen="adaptation", settle=0, fresh=True)
         else:
-            name = next((n for n in names if n.lower() == channel.strip().lower()), None)
+            q = channel.strip().lower()
+            name = (next((n for n in names if n.lower() == q), None)
+                    or next((n for n in names if q in n.lower()), None))
             if name is None:
                 raise BridgeError("not_found", f"no documented adaptation channel named {channel!r}",
-                                  channels=names)
+                                  channels=names[:60])
             sess.act("select", combo.ref, index=rows.index(name), settle=0, fresh=True)
         last = [None]
 
         def shown(s: Session):
             v = _adaptation_values(s.find("adaptation"))
-            ok = v["channel"] not in (None, "", "00") or number == "00"
-            ready = ok and (v.get("message") or v.get("stored_value") or v.get("min")) is not None
+            if uds:
+                ready = bool(v.get("stored_value"))
+            else:
+                ok = v["channel"] not in (None, "", "00") or number == "00"
+                ready = ok and (v.get("message") or v.get("stored_value") or v.get("min")) is not None
             same, last[0] = ready and v == last[0], v
             return v if same else None
         values = sess.wait_for(shown, 20, what="the adaptation channel's values")
@@ -681,8 +729,11 @@ def _leave_adaptation(sess: Session) -> None:
     sess.snapshot()
     for x in [x for x in sess.screens if x.screen_id == "channel_help"]:
         sess.act("close", f"c{x.hwnd}", fresh=True)
-    sess.press("Done, Go Back", screen="adaptation", settle=0.8, fresh=True)
-    _wait_screen(sess, {"controller"}, 20, "Open Controller")
+    adapt = sess.find("adaptation")
+    btn = adapt and _first_button(adapt, ["Done, Go Back", "Go Back"])
+    if btn:
+        sess.act("click", btn.ref, settle=0.8, fresh=True)
+        _wait_screen(sess, {"controller"}, 20, "Open Controller")
 
 
 def module_read(sess: Session, address: str, function: str) -> dict:
@@ -778,10 +829,11 @@ def measuring_blocks(sess: Session, address: str, groups: list) -> dict:
     if len(rows) < len(gs) or not all(go.enabled for _, go in rows[:len(gs)]):
         raise BridgeError("incomplete_data", "expected fresh group rows with enabled Go! buttons",
                           rows=[(e.text, go.enabled) for e, go in rows])
-    for (edit, go), g in zip(rows, gs, strict=False):
+    for idx, ((edit, go), g) in enumerate(zip(rows, gs, strict=False)):
         sess.act("set_text", edit.ref, text=g, settle=0, fresh=True)
         sess.act("click", go.ref, settle=0, fresh=True)
-        if sess.wait_for(lambda s, ref=go.ref: _go_used(s, ref), 20, what=f"VCDS to take group {g}").screen_id == "message":
+        if sess.wait_for(lambda s, ref=go.ref, i=idx, grp=g: _go_used(s, ref, i, grp), 20,
+                         what=f"VCDS to take group {g}").screen_id == "message":
             _raise_for_message(sess, sess.active(), a)
 
     def shown(s: Session):
@@ -791,9 +843,11 @@ def measuring_blocks(sess: Session, address: str, groups: list) -> dict:
         m = s.find("measuring_blocks")
         if m is None:
             return None
-        rs = _mb_rows(m)[:len(gs)]  # a used Go! turns grey; the field must still hold our group
-        ok = len(rs) == len(gs) and all(not go.enabled and e.text.strip() == g for (e, go), g in zip(rs, gs, strict=True))
-        return m if ok and all(any(f["value"] for f in r["fields"]) for r in _mb_read(m, gs)) else None
+        rs = _mb_rows(m)[:len(gs)]
+        # On available groups Go! turns grey; on "ERROR: Group N Not Available" VCDS keeps Go! enabled.
+        read = _mb_read(m, gs)
+        ok = len(rs) == len(gs) and all(e.text.strip() == g for (e, _), g in zip(rs, gs, strict=True))
+        return m if ok and all(any(f["value"] for f in r["fields"]) for r in read) else None
     res = sess.wait_for(shown, 20, what="measuring block values")
     if res.screen_id == "message":
         _raise_for_message(sess, res, a)
@@ -801,14 +855,20 @@ def measuring_blocks(sess: Session, address: str, groups: list) -> dict:
             "groups": _mb_read(res, gs)}
 
 
-def _go_used(s: Session, ref: str):
-    """A row's Go! turns grey once VCDS has taken its group (the click itself is only posted)."""
+def _go_used(s: Session, ref: str, row_idx: int = 0, group: str = ""):
+    """A row is taken once Go! turns grey OR VCDS fills its boxes (e.g. 'ERROR: Group N Not Available')."""
     act = s.active()
     if act and act.screen_id == "message":
         return act
     m = s.find("measuring_blocks")
     go = m and next((c for c in m.controls if c.ref == ref), None)
-    return m if go and not go.enabled else None
+    if go and not go.enabled:
+        return m
+    if m:
+        rows = _mb_read(m, [group] * (row_idx + 1))
+        if row_idx < len(rows) and any(f["value"] for f in rows[row_idx]["fields"]):
+            return m
+    return None
 
 
 AMV_MAX_CHANNELS = 12  # Ross-Tech: up to 12 values can be shown at once
@@ -961,9 +1021,10 @@ REQUIRED_PARAMS = {
 }
 
 
-def vehicle_identity(sess: Session) -> dict:
+def vehicle_identity(sess: Session, module: str | None = None) -> dict:
     v = sess.vehicle or {}
-    fields = (getattr(sess, "current_module", {}) or {}).get("controller_fields", {})
+    cur = getattr(sess, "current_module", {}) or {}
+    fields = cur.get("controller_fields", {}) if (not module or cur.get("address") == module) else {}
     return {"session": sess.id, "vin": v.get("vin"), "vin_redacted": redact_vin(v.get("vin")),
             "vin_hash": hashlib.sha256(v["vin"].encode()).hexdigest()[:12] if v.get("vin") else None,
             "part_no": fields.get("VAG Number") or fields.get("Part No")}
@@ -978,9 +1039,10 @@ def build_plan(sess: Session, kind: str, module: str | None, params: dict, expec
         raise BridgeError("bad_request", f"{kind} requires params: {', '.join(missing)}")
     if not module:
         raise BridgeError("bad_request", f"{kind} requires a module address")
-    return ChangePlan(kind=kind, module=addr(module) if module else None, vcds_function=CHANGE_KINDS[kind],
+    a = addr(module)
+    return ChangePlan(kind=kind, module=a, vcds_function=CHANGE_KINDS[kind],
                       params=params, expected_effect=expected_effect, preconditions=sorted(preconditions),
-                      vehicle=vehicle_identity(sess))
+                      vehicle=vehicle_identity(sess, a))
 
 
 def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: bool) -> dict:
@@ -1061,7 +1123,10 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         _press_function(sess, "Coding - 07", plan.module, settle=1.5)
         scr = _wait_screen(sess, {"coding", "long_coding"}, 20, "Coding screen")
         before["coding_screen_text"] = [c.text for c in scr.controls if c.kind == "edit"]
-        _set_field(sess, scr.screen_id, str(p["new_coding"]), context_hint="coding")
+        # Long Coding shows both "Current coding:" and "New coding:" edits; Short Coding shows "Software Coding".
+        edits = [c for c in scr.controls if c.kind == "edit" and c.visible and c.enabled]
+        hint = "new coding" if any("new coding" in _field_hint_text(scr, e) for e in edits) else "coding"
+        _set_field(sess, scr.screen_id, str(p["new_coding"]), context_hint=hint)
         sess.press("Do It!", screen=scr.screen_id, approved=True, settle=2.0, fresh=True)
         result = _after_commit(sess)
         go_main(sess, fresh=True)
@@ -1071,10 +1136,11 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         return result
     if plan.kind == "adaptation":
         _press_function(sess, "Adaptation - 10", plan.module, settle=1.5)
-        _wait_screen(sess, {"adaptation"}, 20, "Adaptation screen")
+        scr = _wait_screen(sess, {"adaptation"}, 20, "Adaptation screen")
+        uds = _is_uds_adaptation(scr)
         try:
             ch = str(p["channel"]).strip()
-            if re.fullmatch(r"\d{1,3}", ch) and 0 <= int(ch) <= 255:
+            if not uds and re.fullmatch(r"\d{1,3}", ch) and 0 <= int(ch) <= 255:
                 num = f"{int(ch):02d}"
                 _set_field(sess, "adaptation", num, context_hint="channel", settle=0)
                 sess.press("Read", screen="adaptation", settle=1.0, fresh=True)
@@ -1083,11 +1149,23 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
                 before["channel"] = _select_item(sess, "adaptation", ch)
             adapt = sess.find("adaptation")
             before["values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else []
-            _set_field(sess, "adaptation", str(p["new_value"]), context_hint="new")
-            # 26.9.0 has no Do It! here: Test sends the value for now, Save stores it (Ross-Tech manual).
-            # Not run on a car yet; both presses are part of the approved plan.
-            sess.press("Test", screen="adaptation", approved=True, settle=1.5, fresh=True)
-            sess.press(p.get("commit_button", "Save"), screen="adaptation", approved=True, settle=2.0, fresh=True)
+            new_val = str(p["new_value"])
+            new_combo = adapt and next((c for c in adapt.controls if c.kind == "combobox" and c.visible
+                                        and c.context.lower() == "new value"), None)
+            if new_combo:
+                rows = [r[0] for r in sess.read_control(new_combo.ref, 0, 500)["rows"]]
+                idx = next((i for i, r in enumerate(rows) if new_val.lower() in r.lower()), None)
+                if idx is None:
+                    raise BridgeError("not_found", f"no option matching {new_val!r} in New value", options=rows[:40])
+                sess.act("select", new_combo.ref, index=idx, settle=0.4, fresh=True)
+            else:
+                _set_field(sess, "adaptation", new_val, context_hint="new")
+            if uds:
+                sess.press(p.get("commit_button", "Do It!"), screen="adaptation", approved=True, settle=2.0, fresh=True)
+            else:
+                # Classic 26.9.0 Adaptation uses Test then Save (Ross-Tech manual).
+                sess.press("Test", screen="adaptation", approved=True, settle=1.5, fresh=True)
+                sess.press(p.get("commit_button", "Save"), screen="adaptation", approved=True, settle=2.0, fresh=True)
             result = _after_commit(sess)
             adapt = sess.find("adaptation")
             result["after_values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else None

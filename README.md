@@ -8,7 +8,7 @@ You plug in the interface, turn the ignition on, and write what you want in plai
 
 Reading never changes the car, so the agent reads freely. Writing is your call. By default the agent tells you what it wants to change and why, and waits for your yes. If you would rather let it work, give it full access with one click, and it codes, adapts and clears codes on its own until the session ends.
 
-> **Status:** tested on Fedora 45 with VCDS 26.9.0 under Wine 11.22, a HEX-V2 and an Audi A6 3.2 FSI (4F). Every read function has run against the car, and a real agent diagnosed the parking brake on its own. Writing to the car has so far run on the simulator only; the first live writes are next. [`logbook/what-is-proven.md`](logbook/what-is-proven.md) shows, row by row, what has run against the car and what has not.
+> **Status:** tested live on Fedora 45 with VCDS 26.9.0 under Wine 11.22, a HEX-V2, an **Audi A6 C6 (4F) 3.2 FSI** (TP2.0/KWP2000) and a **2012 VW Passat B7 (3C/7N0) 2.0 TDI CFFB** (both UDS and TP2.0). Full read coverage (Auto-Scan, 687-channel UDS AMV with live on-the-fly channel swaps, Measuring Blocks, UDS & classic Adaptation, Readiness, Advanced ID, OBD-II Mode 9, Long Coding Helper `LCode.EXE`) and live writes (reversible Adaptation write + read-back + restore, Clear Codes, and Output Tests) have all run against a real car. [`logbook/what-is-proven.md`](logbook/what-is-proven.md) tracks every row with evidence.
 
 ![VCDS main screen, captured by the bridge from its private display](logbook/img/01-main-screen-xvfb.png)
 
@@ -22,7 +22,7 @@ The bridge works through VCDS's own windows and the files VCDS writes. It does n
 | [`hands/`](hands/)                   | `vcdshelper.exe`, a small Win32 program that runs next to VCDS and does the reading and clicking.                              |
 | [`garage/`](garage/)                 | Things to run: the one-shot car check, CLI and MCP examples, and simulated cars for trying it all without one.                 |
 | [`logbook/`](logbook/)               | How it was built, what happened in the car, and what is proven. Screenshots included.                                          |
-| [`proving-ground/`](proving-ground/) | 141 tests against a simulated VCDS.                                                                                            |
+| [`proving-ground/`](proving-ground/) | 143 tests against a simulated VCDS.                                                                                            |
 | [`toolbox/`](toolbox/)               | Setup without root (Xvfb, MinGW, Wine fonts) and the tools behind the documentation.                                           |
 
 ## Install

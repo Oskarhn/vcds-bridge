@@ -37,7 +37,7 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
         (r"Controller Channels Map|Control Module Map", "channels_map", "read"),
         (r"Generic OBD-?2|Generic OBD-II", "obd2", "read"),
         (r"^About VCDS$|^VCDS( Release [\d.]+)?:\s+About$", "about", "read"),
-        (r"Long Coding Helper", "long_coding", "write"),
+        (r"Long Coding Helper|Long Coding\s*-\s*\d+\s*Bytes?", "long_coding", "write"),
         (r"Coding|Recode Module", "coding", "write"),
         (r"Adaptation", "adaptation", "write"),
         (r"Output Tests?", "output_tests", "write"),
@@ -89,6 +89,7 @@ SCREEN_BUTTONS = {
     "session_log_close": {"yes", "no"},  # closes or keeps the local log file
     "port_test_result": {"ok"},  # information window (see plain_box below)
     "save_dialog": {"ok"},  # its exact shape is checked in classify_window
+    "coding": {"long coding helper"},  # read-only bit calculator; Do It! still commits
 }
 PLAIN_BOX_SCREENS = ("port_test_result",)  # their OK counts only on an exactly plain box
 
@@ -304,6 +305,8 @@ def control_risk(screen: Screen, c: Control) -> str:
     if ALWAYS_WRITE.search(label) and not (screen.screen_id == "options" and label.lower() in ("test", "apply")):
         return "write"
     if screen.screen_id == "controller" and OPEN_FUNCTION_BUTTONS.match(label):
+        return "navigate"
+    if screen.screen_id == "coding" and label.lower() == "long coding helper":
         return "navigate"
     if screen.risk in ("read", "navigate", "config") and (
             READ_SCREEN_BUTTONS.match(label)

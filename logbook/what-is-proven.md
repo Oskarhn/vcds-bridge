@@ -1,6 +1,10 @@
 # Coverage matrix
 
-Scope: **VCDS 26.9.0 (x64), Wine 11.22, Fedora 45, HEX-V2 (CB 0.4713.4, FW 0.258), Audi A6 C6 (4F) 3.2 FSI**. Other versions and cars are not covered.
+Scope: **VCDS 26.9.0 (x64), Wine 11.22, Fedora 45, HEX-V2 (CB 0.4713.4, FW 0.258)** on:
+- **Audi A6 C6 (4F) 3.2 FSI** (TP2.0/KWP2000)
+- **2012 VW Passat B7 (3C/7N0) 2.0 TDI (CFFB)** (mixed UDS + TP2.0, 19 modules)
+
+Other versions and cars are not covered.
 
 Status words:
 
@@ -33,7 +37,8 @@ No row claims 100 %. Evidence: `logbook/in-the-car.md` (sections §1–§13, cit
 | Gateway Installation List                  | live (29 modules, consistent with Auto-Scan)                | a3 §9                                                   | via `vcds_act` + `vcds_read`                                       |
 | SRI values (17)                            | live (10 channels read)                                     | a3 §10, `img/51`                                        | –                                                                  |
 | Controller Channel Map                     | not run                                                     | a3 §9                                                   | _Maps_ window is fully gated (holds _Restore Adaptations_)         |
-| Adaptation values (read only) | live by hand (53: channel 01 not available, 20 and 21 read); read tool simulated | a3 §10, `img/53`; `test_adaptation_read_lists_and_reads_channels_without_writing` | `vcds_module read function=adaptation`; value *Up/Dn*, *Test*, *Save* gated; meaning of 20/21 open |
+| Adaptation values (read only) | live (Passat 01 UDS 9 channels + IDE00263; Passat 09 classic 8 channels + ch 31; Audi 53) | Passat B7 live + a3 §10 | `vcds_module read function=adaptation` supports both UDS and classic 0..255 |
+| Long Coding Helper (`LCode.EXE`) | live (Passat 09, 30-byte coding window enumerated & closed) | Passat B7 live (`vcdshelper.c` `is_lcode_pid`) | read/inspect/close proven; bit-edit write flow not run live yet |
 
 ## Write screens (gate)
 
@@ -49,9 +54,9 @@ Every screen below was opened, inspected and closed without a commit. One commit
 | SRI Reset (17)                             | _Perform SRI_   | `approval_required`              | a3 §10, `img/51`                            |
 | Readiness (01)                             | _Set Readiness_ | `approval_required`              | a3 §8, `img/48`                             |
 | Applications, Maps, Options                | none clicked    | classified `write` where unknown | a3 §8–§10                                   |
-| Change with the user's yes, end to end     | –               | simulated only                   | `test_approvals.py`; no car change was made |
+| Change with the user's yes, end to end     | Adaptation (`09` ch 31 `3→4→3`), Output Tests (`17` `IDE00286`) | **live** (Passat B7) + simulated | confirmed `"Are you SURE?"` dialog, verified read-back `4`, restored `3`; Segment test ran & stopped cleanly |
 | Full access: one desktop yes, lasts the session | –          | simulated only                   | `test_full_access_takes_one_yes_on_the_desktop_and_lasts_the_session` |
-| Clear codes                                | –               | simulated only (never run live)  | `test_clear_codes_needs_user_confirmation`; a3 §12 |
+| Clear codes                                | `09-Cent. Elect.` (`1 → 0`) | **live** (Passat B7) + simulated | cleared intermittent 2021 DRL fault `02746`; read before (`1`) and after (`0`) |
 
 ## Cross-cutting behaviour
 

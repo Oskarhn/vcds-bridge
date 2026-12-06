@@ -943,6 +943,17 @@ def amv_select(sess: Session, channels: list[str]) -> dict:
     selected = [c["loc"] for c in after if c["checked"]]
     if sorted(c["index"] for c in after if c["checked"]) != sorted(want):
         raise BridgeError("incomplete_data", "VCDS did not keep the requested selection", selected=selected)
+    # Wait briefly for VCDS's AMV ListView to finish swapping rows and clearing "Please Wait..."
+    # so the immediate next snapshot never reads a stale value shifted from the previous channel set.
+    scr = sess.find("amv")
+    lv = scr and next((c for c in scr.controls if c.kind == "listview" and c.visible), None)
+    if lv is not None and config.PACE > 0:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            rows = sess.read_control(lv.ref, 0, 50).get("rows", [])
+            if len(rows) == len(selected) and not any("please wait" in cell.lower() for r in rows for cell in r):
+                break
+            pause(0.08)
     return {"ok": True, "selected": selected,
             "next_step": "Read values with action='snapshot' or record them with action='log'."}
 

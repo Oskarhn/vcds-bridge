@@ -299,14 +299,32 @@ def _press_function(sess: Session, label: str, a: str, settle: float = 0.4) -> N
 
 
 def controller_info(s: Screen) -> dict:
-    texts = [norm(c.text) for c in s.controls if c.kind in ("static", "edit") and c.text.strip()]
+    vis = [c for c in s.controls if c.kind in ("static", "edit") and c.visible and c.text.strip()]
+    texts = [norm(c.text) for c in vis]
     joined = "\n".join(texts)
     fields = {}
-    for key in ("VAG Number", "Part No", "Component", "Soft. Coding", "Coding", "Shop #", "Extra", "VCID",
-                "Protocol", "Comm Status", "ASAM Dataset", "ROD", "Serial"):
-        m = re.search(re.escape(key) + r"[ \t]*:?[ \t]*([^:\s][^\n]*)", joined, re.I)  # value on the same line only
-        if m:
-            fields[key] = m.group(1).strip()
+    keys = ("VAG Number", "Part No", "Component", "Soft. Coding", "Coding", "Shop #", "Extra", "VCID",
+            "Protocol", "Comm Status", "ASAM Dataset", "ROD", "Serial")
+    # Real VCDS puts each label Static to the left of its value Static/Edit on the same row.
+    for key in keys:
+        kl = key.lower()
+        for lab in vis:
+            if lab.kind != "static" or lab.rect[2] <= lab.rect[0]:
+                continue
+            if norm(lab.text).rstrip(":").strip().lower() != kl:
+                continue
+            lcy = (lab.rect[1] + lab.rect[3]) / 2
+            right = [c for c in vis if c is not lab and c.rect[2] > c.rect[0]
+                     and abs((c.rect[1] + c.rect[3]) / 2 - lcy) <= 10 and c.rect[0] >= lab.rect[2] - 4]
+            if right:
+                val = norm(min(right, key=lambda c: c.rect[0]).text)
+                if val and not val.endswith(":"):
+                    fields[key] = val
+                    break
+        if key not in fields:
+            m = re.search(re.escape(key) + r"[ \t]*:?[ \t]*([^:\s][^\n]*)", joined, re.I)  # value on the same line only
+            if m:
+                fields[key] = m.group(1).strip()
     buttons = [c.label for c in s.controls if c.kind == "push" and c.visible]
     return {"controller_fields": fields, "controller_texts": texts[:80], "functions": buttons}
 
@@ -452,7 +470,7 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900) ->
     # The export starts with a file header (date, version, VIN) that the result list does not show.
     head = next((i for i in range(min(12, len(saved))) if shown and saved[i] == shown[0]), 0)
     body = saved[head:]
-    diff_at = next((i for i, (a, b) in enumerate(zip(shown, body)) if a != b), None)
+    diff_at = next((i for i, (a, b) in enumerate(zip(shown, body, strict=False)) if a != b), None)
     if diff_at is None and len(shown) != len(body):
         diff_at = min(len(shown), len(body))
     parsed = parse_autoscan(text or "")
@@ -549,7 +567,6 @@ def _to_controller(sess: Session, a: str) -> None:
             if not btn:
                 break
             sess.act("click", btn.ref, settle=0.8, fresh=True)
-            sess.snapshot()
     open_module(sess, a)
 
 
@@ -713,7 +730,7 @@ def _mb_read(scr: Screen, groups: list[str]) -> list[dict]:
     rows = _mb_rows(scr)
     statics = [c for c in scr.controls if c.kind == "static" and c.visible]
     out = []
-    for i, ((edit, go), g) in enumerate(zip(rows, groups)):
+    for i, ((edit, go), g) in enumerate(zip(rows, groups, strict=False)):
         top, bot, left = edit.rect[1], edit.rect[3], go.rect[2]
         below = min(rows[i + 1][0].rect[1] - 20 if i + 1 < len(rows) else bot + 60, bot + 60)
         mine = [c for c in statics if c.rect[0] >= left]
@@ -754,7 +771,7 @@ def measuring_blocks(sess: Session, address: str, groups: list) -> dict:
     if len(rows) < len(gs) or not all(go.enabled for _, go in rows[:len(gs)]):
         raise BridgeError("incomplete_data", "expected fresh group rows with enabled Go! buttons",
                           rows=[(e.text, go.enabled) for e, go in rows])
-    for (edit, go), g in zip(rows, gs):
+    for (edit, go), g in zip(rows, gs, strict=False):
         sess.act("set_text", edit.ref, text=g, settle=0, fresh=True)
         sess.act("click", go.ref, settle=0, fresh=True)
         if sess.wait_for(lambda s, ref=go.ref: _go_used(s, ref), 20, what=f"VCDS to take group {g}").screen_id == "message":
@@ -768,7 +785,7 @@ def measuring_blocks(sess: Session, address: str, groups: list) -> dict:
         if m is None:
             return None
         rs = _mb_rows(m)[:len(gs)]  # a used Go! turns grey; the field must still hold our group
-        ok = len(rs) == len(gs) and all(not go.enabled and e.text.strip() == g for (e, go), g in zip(rs, gs))
+        ok = len(rs) == len(gs) and all(not go.enabled and e.text.strip() == g for (e, go), g in zip(rs, gs, strict=True))
         return m if ok and all(any(f["value"] for f in r["fields"]) for r in _mb_read(m, gs)) else None
     res = sess.wait_for(shown, 20, what="measuring block values")
     if res.screen_id == "message":
@@ -806,11 +823,10 @@ def amv_select(sess: Session, channels: list[str]) -> dict:
         want.add(hit["index"])
     for c in chans:  # untick first, so the 12-value limit is never hit midway
         if c["checked"] and c["index"] not in want:
-            sess.act("check", ref, index=c["index"], checked=False, settle=0)
+            sess.act("check", ref, index=c["index"], checked=False, settle=0, fresh=True)
     for c in chans:
         if not c["checked"] and c["index"] in want:
-            sess.act("check", ref, index=c["index"], checked=True, settle=0)
-    sess.snapshot()
+            sess.act("check", ref, index=c["index"], checked=True, settle=0, fresh=True)
     _, after, _ = _read_channels(sess)
     selected = [c["loc"] for c in after if c["checked"]]
     if sorted(c["index"] for c in after if c["checked"]) != sorted(want):
@@ -985,6 +1001,22 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
     return {"ok": True, "plan_id": plan.plan_id, "state": plan.state, "before": before, "result": result}
 
 
+def _field_hint_text(scr: Screen, edit) -> str:
+    """Groupbox/label text plus any Static sitting directly left of or above an Edit."""
+    parts = [edit.context, edit.label]
+    if edit.rect[2] > edit.rect[0]:
+        ecy = (edit.rect[1] + edit.rect[3]) / 2
+        for s in scr.controls:
+            if s.kind != "static" or not s.visible or not s.text.strip() or s.rect[2] <= s.rect[0]:
+                continue
+            scy = (s.rect[1] + s.rect[3]) / 2
+            left = abs(scy - ecy) <= 12 and s.rect[2] <= edit.rect[0] + 6 and edit.rect[0] - s.rect[2] <= 120
+            above = 0 <= edit.rect[1] - s.rect[3] <= 28 and s.rect[0] <= edit.rect[2] and s.rect[2] >= edit.rect[0]
+            if left or above:
+                parts.append(s.text)
+    return " ".join(parts).lower()
+
+
 def _set_field(sess: Session, screen_id: str, value: str, context_hint: str | None = None,
                *, fresh: bool = True, settle: float = 0.4) -> None:
     if not fresh or not sess.screens:
@@ -992,7 +1024,8 @@ def _set_field(sess: Session, screen_id: str, value: str, context_hint: str | No
     scr = sess.find(screen_id)
     edits = [c for c in scr.controls if c.kind == "edit" and c.visible and c.enabled]
     if context_hint:
-        edits = [c for c in edits if context_hint.lower() in (c.context + " " + c.label).lower()] or edits
+        hint = context_hint.lower()
+        edits = [c for c in edits if hint in _field_hint_text(scr, c)] or edits
     if len(edits) != 1:
         raise BridgeError("ambiguous_control", f"{len(edits)} editable fields on {screen_id}",
                           candidates=[{"ref": c.ref, "context": c.context, "text": c.text} for c in edits])
@@ -1021,7 +1054,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         _press_function(sess, "Coding - 07", plan.module, settle=1.5)
         scr = _wait_screen(sess, {"coding", "long_coding"}, 20, "Coding screen")
         before["coding_screen_text"] = [c.text for c in scr.controls if c.kind == "edit"]
-        _set_field(sess, scr.screen_id, str(p["new_coding"]))
+        _set_field(sess, scr.screen_id, str(p["new_coding"]), context_hint="coding")
         sess.press("Do It!", screen=scr.screen_id, approved=True, settle=2.0, fresh=True)
         result = _after_commit(sess)
         go_main(sess, fresh=True)
@@ -1032,25 +1065,47 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
     if plan.kind == "adaptation":
         _press_function(sess, "Adaptation - 10", plan.module, settle=1.5)
         _wait_screen(sess, {"adaptation"}, 20, "Adaptation screen")
-        before["channel"] = _select_item(sess, "adaptation", str(p["channel"]))
-        adapt = sess.find("adaptation")
-        before["values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else []
-        _set_field(sess, "adaptation", str(p["new_value"]), context_hint="new")
-        # 26.9.0 has no Do It! here: Test sends the value for now, Save stores it (Ross-Tech manual).
-        # Not run on a car yet; both presses are part of the approved plan.
-        sess.press("Test", screen="adaptation", approved=True, settle=1.5, fresh=True)
-        sess.press(p.get("commit_button", "Save"), screen="adaptation", approved=True, settle=2.0, fresh=True)
-        result = _after_commit(sess)
-        adapt = sess.find("adaptation")
-        result["after_values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else None
-        go_main(sess, fresh=True)
-        return result
+        try:
+            ch = str(p["channel"]).strip()
+            if re.fullmatch(r"\d{1,3}", ch) and 0 <= int(ch) <= 255:
+                num = f"{int(ch):02d}"
+                _set_field(sess, "adaptation", num, context_hint="channel", settle=0)
+                sess.press("Read", screen="adaptation", settle=1.0, fresh=True)
+                before["channel"] = num
+            else:
+                before["channel"] = _select_item(sess, "adaptation", ch)
+            adapt = sess.find("adaptation")
+            before["values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else []
+            _set_field(sess, "adaptation", str(p["new_value"]), context_hint="new")
+            # 26.9.0 has no Do It! here: Test sends the value for now, Save stores it (Ross-Tech manual).
+            # Not run on a car yet; both presses are part of the approved plan.
+            sess.press("Test", screen="adaptation", approved=True, settle=1.5, fresh=True)
+            sess.press(p.get("commit_button", "Save"), screen="adaptation", approved=True, settle=2.0, fresh=True)
+            result = _after_commit(sess)
+            adapt = sess.find("adaptation")
+            result["after_values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else None
+            return result
+        finally:
+            if sess.find("adaptation"):
+                _leave_adaptation(sess)
+            go_main(sess, fresh=True)
     if plan.kind == "basic_settings":
         _press_function(sess, "Basic Settings - 04", plan.module, settle=1.5)
-        _wait_screen(sess, {"basic_settings"}, 20, "Basic Settings screen")
+        warnings = []
+        scr = _wait_screen(sess, {"basic_settings", "message"}, 20, "Basic Settings screen")
+        if scr.screen_id == "message":
+            ok_btn = _first_button(scr, ["OK"])
+            other_btns = [c for c in scr.controls if c.kind == "push" and c.visible and c.label.lower() != "ok"]
+            if not ok_btn or other_btns:
+                _raise_for_message(sess, scr, plan.module)
+            warnings.append(_message_text(scr))
+            sess.act("click", ok_btn.ref, approved=True, settle=1.0, fresh=True)
+            _wait_screen(sess, {"basic_settings"}, 20, "Basic Settings screen")
         before["selected"] = _select_item(sess, "basic_settings", str(p["procedure"]))
         sess.press(p.get("start_button", "Go!"), screen="basic_settings", approved=True, settle=2.0, fresh=True)
         result = {"status_text": _stable_text(sess, "basic_settings", float(p.get("observe_seconds", 20)))}
+        if warnings:
+            result["warnings"] = warnings
         go_main(sess, fresh=True)
         return result
     if plan.kind == "output_test":
@@ -1072,12 +1127,23 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
     raise BridgeError("unsupported", f"no flow for {plan.kind}")
 
 
+def _is_commit_dialog(s: Screen) -> bool:
+    """A plain modal dialog after a commit: 'message' or a titled Yes/No confirmation."""
+    if s.screen_id == "message":
+        return True
+    if s.screen_id != "unknown" or not s.modal_over:
+        return False
+    visible = [c for c in s.controls if c.visible]
+    btns = {c.label.lower() for c in visible if c.kind == "push"}
+    return bool(btns) and btns <= {"ok", "yes", "no", "cancel"} and all(c.kind in ("static", "push") for c in visible)
+
+
 def _after_commit(sess: Session) -> dict:
     """Read and acknowledge the dialog VCDS shows after a commit (approved already)."""
     out = {}
     for _ in range(3):
         act = sess.active()
-        if act and act.screen_id == "message":
+        if act and _is_commit_dialog(act):
             out.setdefault("dialogs", []).append(_message_text(act))
             b = _first_button(act, ["OK", "Yes"])
             if b:

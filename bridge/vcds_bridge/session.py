@@ -30,7 +30,7 @@ from .screens import (
 IGNORED_CLASSES = {"ime", "wine ime"}
 RISK_ORDER = ["read", "navigate", "staging", "clear_codes", "write"]
 BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
-MODELESS = ("session_log", "amv_selector")
+MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 
 
@@ -366,8 +366,12 @@ class Session:
     def active(self) -> Screen | None:
         """Topmost enabled VCDS screen (Z-order from EnumWindows: first is topmost).
 
-        Modeless helper windows (Session Log viewer, AMV channel selector) block nothing and stay on top,
-        so they only count when nothing else is open."""
+        Modeless helper windows (Session Log viewer, AMV channel selector, channel help) and
+        0-control tooltip popups block nothing and stay on top, so they only count when nothing
+        else is open."""
+        for s in self.screens:
+            if s.enabled and s.controls and s.screen_id not in MODELESS:
+                return s
         for s in self.screens:
             if s.enabled and s.screen_id not in MODELESS:
                 return s
@@ -520,6 +524,9 @@ class Session:
 
     def _settle(self, limit: float) -> None:
         """Wait up to `limit` s; stop early once the windows changed and held still for two polls."""
+        if limit <= 0:
+            self.snapshot()
+            return
         start, prev = self._window_signature(), None
         deadline = time.time() + limit * config.PACE
         while True:

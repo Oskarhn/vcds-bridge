@@ -4,7 +4,7 @@
 
 You own VCDS and a Ross-Tech interface. You may not know every module in your car, or which of forty fault codes matters, or what _Basic Settings_ on channel 010 actually does. An AI agent can search that out far faster than you can click through it. vcds-bridge lets Claude Code, Codex or Antigravity operate VCDS for you: every screen, button and field, the same way you would, just faster.
 
-You plug in the interface, turn the ignition on, and write what you want in plain language: _"find out what's wrong with my parking brake"_. The agent runs the port test and an Auto-Scan, then goes through every module that could matter: fault codes with freeze frames, live measuring values, adaptation channels. When a test would settle the question, it runs Output Tests or Basic Settings. Then it explains what it found in words you can act on, not as a list of codes.
+You plug in the interface, turn the ignition on, and write what you want in plain language: _"find out what's wrong with my parking brake"_. The agent runs the port test and an Auto-Scan, then digs into every module that matters: fault codes with freeze frames, live sensor values, adaptation channels. You can also take it for a drive and have it watch live readings in real time, swapping in new channels on the fly if something looks off. When a test would settle the question, it runs Output Tests or Basic Settings. Then it tells you what it found in plain language you can act on, not a raw wall of fault codes.
 
 Reading never changes the car, so the agent reads freely. Writing is your call. By default the agent tells you what it wants to change and why, and waits for your yes. If you would rather let it work, give it full access with one click, and it codes, adapts and clears codes on its own until the session ends.
 
@@ -22,7 +22,7 @@ The bridge works through VCDS's own windows and the files VCDS writes. It does n
 | [`hands/`](hands/)                   | `vcdshelper.exe`, a small Win32 program that runs next to VCDS and does the reading and clicking.                              |
 | [`garage/`](garage/)                 | Things to run: the one-shot car check, CLI and MCP examples, and simulated cars for trying it all without one.                 |
 | [`logbook/`](logbook/)               | How it was built, what happened in the car, and what is proven. Screenshots included.                                          |
-| [`proving-ground/`](proving-ground/) | 130 tests against a simulated VCDS.                                                                                            |
+| [`proving-ground/`](proving-ground/) | 136 tests against a simulated VCDS.                                                                                            |
 | [`toolbox/`](toolbox/)               | Setup without root (Xvfb, MinGW, Wine fonts) and the tools behind the documentation.                                           |
 
 ## Install
@@ -70,7 +70,7 @@ uv tool install --editable .
 vcds-bridge start; vcds-bridge status
 ```
 
-The bridge looks for `C:\Ross-Tech\VCDS\VCDS.EXE` and talks over a named pipe instead of a Unix socket. The full-access dialog still uses `zenity`, which Windows does not have, so on Windows the agent asks before every write for now.
+The bridge looks for `C:\Ross-Tech\VCDS\VCDS.EXE`, talks over a named pipe instead of a Unix socket, and uses a native Windows confirmation dialog for full-access approval.
 
 ### Mac
 
@@ -122,6 +122,7 @@ Plug the interface into the OBD port, turn the ignition on, and ask.
 
 - _"Check that VCDS sees the interface and the car."_ The agent starts VCDS and runs the port test, which tells the interface apart from car power.
 - _"Find out what's wrong with my parking brake."_ An Auto-Scan, then everything on the modules that matter: fault codes, freeze frames, live values, adaptation channels. If an Output Test or Basic Settings would prove the cause, the agent asks to run it.
+- _"Watch turbo boost and engine speed while I drive; if anything looks off, pull in DPF pressure too."_ The agent reads live values directly off the screen (no CSV wait) and swaps channels on the fly without dropping the module connection.
 - _"Clear the fault codes in module 53."_ The agent reads and reports the codes first, because clearing erases the freeze frames. Then it asks, clears, and reads again to see what comes back.
 - _"Put the rear brakes into service mode, I'm changing pads."_ The agent finds the procedure, says what it will press, and runs it once you say yes.
 - _"You don't need to ask me, do what you need."_ The agent asks for full access. A dialog appears on your screen once; click **Give full access**, and the agent works without asking until you stop the session or tell it to ask again.

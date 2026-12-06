@@ -387,12 +387,12 @@ class FakeVcds:
         def read():
             n = by_no.get(int(chan.text or 0))
             if n is None:
-                for box, t in zip(info, ["ERROR:", f"Channel {int(chan.text or 0):02d}", "Not", "Available"]):
+                for box, t in zip(info, ["ERROR:", f"Channel {int(chan.text or 0):02d}", "Not", "Available"], strict=True):
                     box.text = t
                 stored.text = unit.text = newv.text = ""
                 newv.enabled = test.enabled = save.enabled = False
                 return
-            for box, t in zip(info, ["Min. Value", "0", "Max. Value", "1"]):
+            for box, t in zip(info, ["Min. Value", "0", "Max. Value", "1"], strict=True):
                 box.text = t
             stored.text = newv.text = self.adapt[a][n]
             unit.text = "Count" if "Counter" in n else ""

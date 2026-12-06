@@ -68,11 +68,15 @@ class ChangePlan:
 
 
 class GuiApprover:
-    """zenity dialog on the user's own display (not the private Xvfb)."""
+    """Local approval dialog on the user's own display (zenity on Linux, MessageBoxW on Windows)."""
 
-    name = "zenity"
+    name = "windows" if os.name == "nt" else "zenity"
 
     def ask(self, title: str, text: str, timeout: int = 180) -> bool:
+        if os.name == "nt":
+            import ctypes
+            # MB_YESNO (0x04) | MB_ICONWARNING (0x30) | MB_SETFOREGROUND (0x10000); IDYES == 6.
+            return ctypes.windll.user32.MessageBoxW(0, text, title, 0x00010034) == 6
         exe = shutil.which("zenity")
         if not exe:
             raise BridgeError("approval_denied", "no local approval dialog available (install zenity)")

@@ -500,3 +500,124 @@ def test_measure_without_address_and_without_amv_asks_for_the_address(make_bridg
     for action in ("select", "snapshot", "log"):
         r = b.handle("measure", {"action": action, "channels": ["001-1"], "seconds": 0.1})
         assert r["error"] == "bad_request" and "address" in r["message"], r
+
+
+def test_controller_info_pairs_separate_label_and_value_controls():
+    # Live 26.9.0 puts labels in Static controls to the left of their value Static/Edit boxes.
+    from vcds_bridge.flows import controller_info
+    from vcds_bridge.screens import Control, Screen
+
+    def c(hwnd, kind, cls, text, rect):
+        return Control(hwnd=hwnd, window=10, cls=cls, text=text, id=hwnd, visible=True, enabled=True, rect=rect, kind=kind)
+
+    ctrls = [
+        c(1, "static", "Static", "VAG Number:", [10, 20, 90, 36]),
+        c(2, "static", "Static", "4F0 910 801 A", [96, 20, 220, 36]),
+        c(3, "static", "Static", "Component:", [10, 42, 90, 58]),
+        c(4, "static", "Static", "EPB  C63C0030   H03 0030", [96, 42, 260, 58]),
+        c(5, "static", "Static", "Soft. Coding:", [10, 64, 90, 80]),
+        c(6, "edit", "Edit", "0000321", [96, 64, 180, 80]),
+        c(7, "static", "Static", "Shop #:", [10, 86, 90, 102]),
+        c(8, "static", "Static", "WSC 02325", [96, 86, 180, 102]),
+        c(9, "push", "Button", "Fault Codes - 02", [10, 120, 140, 145]),
+    ]
+    scr = Screen(hwnd=10, title="Open Controller", screen_id="controller", risk="read",
+                 owner=0, enabled=True, modal_over=None, controls=ctrls)
+    info = controller_info(scr)
+    assert info["controller_fields"]["VAG Number"] == "4F0 910 801 A"
+    assert info["controller_fields"]["Component"] == "EPB C63C0030 H03 0030"
+    assert info["controller_fields"]["Soft. Coding"] == "0000321"
+    assert info["controller_fields"]["Shop #"] == "WSC 02325"
+
+
+def test_active_ignores_zero_control_tooltips_and_channel_help(make_bridge):
+    # Coding - 07 and Security Access - 16 pop up a 0-control tooltip above the real dialog;
+    # Adaptation - 10 pops up channel_help. active() must still return the real dialog, while
+    # keeping "busy" (also 0 controls) when VCDS is blocked.
+    from vcds_bridge.screens import Control, Screen
+    b = make_bridge()
+    tooltip = Screen(hwnd=99, title="Parking Brake (J540) Coding", screen_id="unknown", risk="write",
+                     owner=10, enabled=True, modal_over=None, controls=[])
+    coding = Screen(hwnd=10, title="Recode Module", screen_id="coding", risk="write",
+                    owner=0, enabled=True, modal_over=None,
+                    controls=[Control(hwnd=1, window=10, cls="Edit", text="0000321", id=101,
+                                      visible=True, enabled=True, rect=[120, 40, 220, 60], kind="edit")])
+    b.session.screens = [tooltip, coding]
+    assert b.session.active().screen_id == "coding"
+
+    help_win = Screen(hwnd=98, title="Service mode", screen_id="channel_help", risk="read",
+                      owner=11, enabled=True, modal_over=None,
+                      controls=[Control(hwnd=2, window=98, cls="Static", text="info", id=102,
+                                        visible=True, enabled=True, rect=[10, 10, 100, 30], kind="static")])
+    adapt = Screen(hwnd=11, title="Adaptation", screen_id="adaptation", risk="write",
+                   owner=0, enabled=True, modal_over=None,
+                   controls=[Control(hwnd=3, window=11, cls="Button", text="Read", id=103,
+                                     visible=True, enabled=True, rect=[10, 40, 80, 60], kind="push")])
+    b.session.screens = [help_win, adapt]
+    assert b.session.active().screen_id == "adaptation"
+
+    busy = Screen(hwnd=0, title="VCDS (busy)", screen_id="busy", risk="read",
+                  owner=0, enabled=True, modal_over=None, controls=[])
+    b.session.screens = [busy]
+    assert b.session.active().screen_id == "busy"
+
+
+def test_set_field_disambiguates_recode_module_by_adjacent_label():
+    # Live Recode Module has 4 enabled Edit boxes without groupboxes; _field_hint_text must pick Software Coding.
+    from vcds_bridge.flows import _field_hint_text
+    from vcds_bridge.screens import Control, Screen
+
+    def c(hwnd, kind, cls, text, rect):
+        return Control(hwnd=hwnd, window=10, cls=cls, text=text, id=hwnd, visible=True, enabled=True, rect=rect, kind=kind)
+
+    edits = [
+        c(1, "edit", "Edit", "0000321", [140, 40, 240, 60]),
+        c(2, "edit", "Edit", "02325", [140, 70, 240, 90]),
+        c(3, "edit", "Edit", "785", [140, 100, 240, 120]),
+        c(4, "edit", "Edit", "00200", [140, 130, 240, 150]),
+    ]
+    labels = [
+        c(5, "static", "Static", "Software Coding (0-8388607):", [10, 40, 135, 60]),
+        c(6, "static", "Static", "WorkShop Code (0-99999):", [10, 70, 135, 90]),
+        c(7, "static", "Static", "Importer Number (0-999):", [10, 100, 135, 120]),
+        c(8, "static", "Static", "Equipment Number (0-262143):", [10, 130, 135, 150]),
+    ]
+    scr = Screen(hwnd=10, title="Recode Module", screen_id="coding", risk="write",
+                 owner=0, enabled=True, modal_over=None, controls=labels + edits)
+    matches = [e for e in edits if "coding" in _field_hint_text(scr, e)]
+    assert [e.ref for e in matches] == ["c1"]
+
+
+def test_after_commit_recognizes_titled_yes_no_dialog():
+    # screens.py keeps titled Yes/No prompts as "unknown" so stray clicks cannot accept them,
+    # but _after_commit (for an already-approved change) must recognize and confirm them.
+    from vcds_bridge.flows import _is_commit_dialog
+    from vcds_bridge.screens import Control, Screen
+
+    def c(hwnd, kind, cls, text, rect):
+        return Control(hwnd=hwnd, window=20, cls=cls, text=text, id=hwnd, visible=True, enabled=True, rect=rect, kind=kind)
+
+    ctrls = [
+        c(1, "static", "Static", "Are you sure you want to save?", [10, 10, 260, 40]),
+        c(2, "push", "Button", "Yes", [40, 60, 100, 84]),
+        c(3, "push", "Button", "No", [120, 60, 180, 84]),
+    ]
+    yes_no = Screen(hwnd=20, title="Confirm Adaptation", screen_id="unknown", risk="write",
+                    owner=10, enabled=True, modal_over=10, controls=ctrls)
+    assert _is_commit_dialog(yes_no)
+    not_modal = Screen(hwnd=21, title="Confirm Adaptation", screen_id="unknown", risk="write",
+                       owner=0, enabled=True, modal_over=None, controls=ctrls)
+    assert not _is_commit_dialog(not_modal)
+
+
+def test_adaptation_change_by_channel_number(make_bridge):
+    # Approved adaptation changes must work with numeric channels ("1") as well as ComboBox names.
+    b = make_bridge()
+    prep = b.handle("change", {"action": "prepare", "kind": "adaptation", "module": "53",
+                               "params": {"channel": "1", "new_value": "on"},
+                               "expected_effect": "test numeric channel adaptation"})
+    assert prep["ok"], prep
+    res = b.handle("change", {"action": "execute", "plan_id": prep["plan"]["plan_id"], "user_confirmed": True})
+    assert res["ok"], res
+    assert res["before"]["channel"] == "01"
+    assert b.session.active().screen_id == "main"

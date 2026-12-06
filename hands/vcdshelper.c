@@ -222,13 +222,19 @@ static void get_text(HWND h, WCHAR *buf, int cap) {
 static WCHAR *get_text_dyn(HWND h, WCHAR *stack_buf, int stack_cap, int *heap_out) {
     *heap_out = 0;
     LRESULT len = 0;
-    if (send_to(h, WM_GETTEXTLENGTH, 0, 0, &len) && len >= stack_cap) {
-        int cap = (int)(len + 2 > MAX_TEXT_WCHARS ? MAX_TEXT_WCHARS : len + 2);
-        WCHAR *big = malloc((size_t)cap * sizeof(WCHAR));
-        if (big) {
-            get_text(h, big, cap);
-            *heap_out = 1;
-            return big;
+    if (send_to(h, WM_GETTEXTLENGTH, 0, 0, &len)) {
+        if (len == 0) {
+            stack_buf[0] = 0;
+            return stack_buf;
+        }
+        if (len >= stack_cap) {
+            int cap = (int)(len + 2 > MAX_TEXT_WCHARS ? MAX_TEXT_WCHARS : len + 2);
+            WCHAR *big = malloc((size_t)cap * sizeof(WCHAR));
+            if (big) {
+                get_text(h, big, cap);
+                *heap_out = 1;
+                return big;
+            }
         }
     }
     get_text(h, stack_buf, stack_cap);

@@ -796,3 +796,14 @@ def test_round2_p1_live_part_no_mismatch_invalidates_plan(make_bridge, monkeypat
     monkeypatch.setattr(flows, "open_module", swapped)
     res = b.handle("change", {"action": "execute", "plan_id": prep["plan"]["plan_id"], "user_confirmed": True})
     assert not res["ok"] and res["error"] == "approval_invalidated", res
+
+
+def test_round3_p1_empty_or_none_required_params_rejected(make_bridge):
+    b = make_bridge()
+    for bad in ("", "   ", None):
+        r = b.handle("change", {"action": "prepare", "kind": "output_test", "module": "53",
+                                "params": {"test": bad}})
+        assert not r["ok"] and r["error"] == "bad_request", (bad, r)
+        r2 = b.handle("change", {"action": "prepare", "kind": "coding", "module": "53",
+                                 "params": {"new_coding": bad}})
+        assert not r2["ok"] and r2["error"] == "bad_request", (bad, r2)

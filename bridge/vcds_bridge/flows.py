@@ -1062,9 +1062,9 @@ def build_plan(sess: Session, kind: str, module: str | None, params: dict, expec
                preconditions: list[str]) -> ChangePlan:
     if kind not in CHANGE_KINDS:
         raise BridgeError("bad_request", f"kind must be one of {sorted(CHANGE_KINDS)}")
-    missing = [k for k in REQUIRED_PARAMS[kind] if k not in params]
+    missing = [k for k in REQUIRED_PARAMS[kind] if params.get(k) is None or not str(params.get(k)).strip()]
     if missing:
-        raise BridgeError("bad_request", f"{kind} requires params: {', '.join(missing)}")
+        raise BridgeError("bad_request", f"{kind} requires non-empty params: {', '.join(missing)}")
     if not module:
         raise BridgeError("bad_request", f"{kind} requires a module address")
     a = addr(module)
@@ -1171,7 +1171,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
     expected_pn = (plan.vehicle or {}).get("part_no")
     live_fields = opened.get("controller_fields") or {}
     actual_pn = live_fields.get("VAG Number") or live_fields.get("Part No")
-    if expected_pn and actual_pn and actual_pn.strip().lower() != expected_pn.strip().lower():
+    if expected_pn and (not actual_pn or actual_pn.strip().lower() != expected_pn.strip().lower()):
         raise BridgeError("approval_invalidated",
                           f"controller part number changed ({expected_pn!r} -> {actual_pn!r}); prepare a new plan")
     if plan.kind == "coding":
@@ -1295,8 +1295,7 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
             raise BridgeError("bad_request", f"start_button must be one of {sorted(START_ALLOWED)}")
         _press_function(sess, "Output Tests - 03", plan.module, settle=1.5)
         _wait_screen(sess, {"output_tests"}, 20, "Output Tests screen")
-        if p.get("test"):
-            before["selected"] = _select_item(sess, "output_tests", str(p["test"]))
+        before["selected"] = _select_item(sess, "output_tests", str(p["test"]))
         sess.press(start_btn, screen="output_tests", approved=True, settle=1.0, fresh=True)
         pause(run_sec)
         sess.snapshot()
@@ -1355,4 +1354,8 @@ def _after_commit(sess: Session) -> dict:
                 sess.act("click", yes_btn.ref, approved=True, settle=1.0, fresh=True)
                 continue
         raise BridgeError("modal_blocked", f"unexpected dialog after commit: {text.strip()}", dialogs=dialogs)
+    act = sess.active()
+    if act and _is_commit_dialog(act):
+        raise BridgeError("modal_blocked", f"dialog still open after commit: {_message_text(act).strip()}",
+                          dialogs=dialogs)
     return {"dialogs": dialogs} if dialogs else {}

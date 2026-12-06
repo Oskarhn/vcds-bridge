@@ -22,7 +22,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define HELPER_VERSION "0.6.1"
+#define HELPER_VERSION "0.6.2"
 #define MSG_TIMEOUT_MS 1500
 
 static DWORD g_pid = 0;
@@ -202,8 +202,8 @@ static int is_lcode_pid(DWORD pid) {
     if (QueryFullProcessImageNameW(p, 0, path, &n) && n > 0) {
         WCHAR *base = wcsrchr(path, L'\\');
         if (base && !_wcsicmp(base + 1, L"LCode.exe")) {
-            /* Only accept LCode.exe from the same directory as the bound VCDS.EXE. */
-            if (!g_vcds_dir[0] || !_wcsnicmp(path, g_vcds_dir, wcslen(g_vcds_dir))) ok = 1;
+            /* Fail closed: only accept LCode.exe when bound VCDS directory is known and matches. */
+            if (g_vcds_dir[0] && !_wcsnicmp(path, g_vcds_dir, wcslen(g_vcds_dir))) ok = 1;
         }
     }
     CloseHandle(p);
@@ -451,7 +451,7 @@ static void op_bind(const char *line) {
     if (!p) { reply_error("no_process", "cannot open process"); return; }
     DWORD code = 0;
     GetExitCodeProcess(p, &code);
-    g_vcds_dir[0] = 0;
+    WCHAR dir[MAX_PATH] = {0};
     if (code == STILL_ACTIVE) {
         WCHAR path[MAX_PATH];
         DWORD n = MAX_PATH;
@@ -459,14 +459,16 @@ static void op_bind(const char *line) {
             WCHAR *slash = wcsrchr(path, L'\\');
             if (slash) {
                 slash[1] = 0;
-                wcsncpy(g_vcds_dir, path, MAX_PATH - 1);
-                g_vcds_dir[MAX_PATH - 1] = 0;
+                wcsncpy(dir, path, MAX_PATH - 1);
+                dir[MAX_PATH - 1] = 0;
             }
         }
     }
     CloseHandle(p);
     if (code != STILL_ACTIVE) { reply_error("no_process", "process has exited"); return; }
     g_pid = pid;
+    wcsncpy(g_vcds_dir, dir, MAX_PATH - 1);
+    g_vcds_dir[MAX_PATH - 1] = 0;
     op_ping();
 }
 

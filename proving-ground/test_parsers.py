@@ -369,4 +369,40 @@ def test_no_real_vins_in_repo_fixtures_and_logbook():
             for m in VIN_RE.findall(text):
                 if not m.endswith("000000"):
                     leaks.append((str(p.relative_to(root)), m))
-    assert leaks == [], f"unredacted VIN(s) found in repo: {leaks}"
+    assert leaks == [], f"unredacted VIN(s) in repo: {leaks}"
+
+
+def test_mqb_evo_4hex_addresses_and_european_decimal_commas():
+    scan = """\
+Chassis Type: E1-VW38 (5WA)
+Scan: 01 19 8123
+
+01-Engine -- Status: OK 0000
+8123-Application Server -- Status: OK 0000
+
+-------------------------------------------------------------------------------
+Address 8123: Application Server (J1264)       Labels: None
+   Part No SW: 10A 907 044 B    HW: 10A 907 044
+No fault code found.
+
+End----(Elapsed Time: 00:42, VBatt start/end: 12,4V/12,3V)----
+"""
+    r = parse_autoscan(scan)
+    assert r["complete"] is True
+    assert "8123" in r["modules"] and "8123" in r["scan_list"]
+    assert any(s["address"] == "8123" for s in r["status_list"])
+    assert r["end"]["vbatt_start"] == 12.4 and r["end"]["vbatt_end"] == 12.3
+
+    pt = parse_port_test("Port Status: OK\nInterface: Found!\nVBat: 12,14V, VIgn: 12,05V\nCAN: OK")
+    assert pt["vbat_v"] == 12.14 and pt["vign_v"] == 12.05 and pt["obd_power"] is True
+
+
+def test_legacy_kwp_slash_fault_code_and_csv_duplicate_channels():
+    fc = parse_faults("1 Fault Found:\n17965/P1557/005463 - Charge Pressure Control: Positive Deviation\n            35-10 - - - Intermittent\n")
+    assert fc["parsed_count"] == 1 and fc["faults"][0]["code"] == "17965/P1557/005463"
+
+    csv_text = "Marker,TIME,Temperature,TIME,Temperature\n,0.1,85.0,0.2,42.5\n"
+    res = parse_measure_csv(csv_text)
+    assert res["ok"] and res["duplicate_channel_names"] == ["Temperature"]
+    vals = res["samples"][0]["values"]
+    assert len(vals) == 2 and sorted(v["value"] for v in vals.values()) == [42.5, 85.0]

@@ -13,8 +13,8 @@ import time
 
 # ------------------------------------------------------------------ port test
 
-_PT_VBAT = re.compile(r"VBat:\s*([\d.]+)\s*V", re.I)
-_PT_VIGN = re.compile(r"Vign:\s*([\d.]+)\s*V", re.I)
+_PT_VBAT = re.compile(r"VBat:\s*([\d.,]+)\s*V", re.I)
+_PT_VIGN = re.compile(r"Vign:\s*([\d.,]+)\s*V", re.I)
 _PT_K1 = re.compile(r"K1:\s*([^,\n]+)", re.I)
 _PT_K2 = re.compile(r"K2:\s*([^,\n]+)", re.I)
 _PT_CAN = re.compile(r"CAN:\s*([^,\n]+)", re.I)
@@ -34,8 +34,8 @@ def parse_port_test(text: str) -> dict:
     vbat = grab(_PT_VBAT)
     vign = grab(_PT_VIGN)
     found = bool(_PT_FOUND.search(text))
-    vb = float(vbat) if vbat else None
-    vi = float(vign) if vign else None
+    vb = _num(vbat) if vbat else None
+    vi = _num(vign) if vign else None
     return {
         "port_status": grab(_PT_PORT),
         "interface_found": found,
@@ -54,7 +54,9 @@ def parse_port_test(text: str) -> dict:
 
 # ------------------------------------------------------------------- faults
 
-FAULT_HEAD = re.compile(r"^([A-Z]?[0-9A-F]{4,7}|P[0-9A-F]{4}|U[0-9A-F]{4}|B[0-9A-F]{4}|C[0-9A-F]{4})\s+-\s+(.+?)\s*$")
+FAULT_HEAD = re.compile(
+    r"^((?:[A-Z]?[0-9A-F]{4,7}|P[0-9A-F]{4}|U[0-9A-F]{4}|B[0-9A-F]{4}|C[0-9A-F]{4})(?:/[A-Z0-9]{4,7})*)\s+-\s+(.+?)\s*$"
+)
 COUNT_LINE = re.compile(r"^(\d+)\s+Faults?\s+Found:?", re.I)
 NO_FAULTS = re.compile(r"No fault code found|No Faults? Found|0 Faults? Found", re.I)
 STATUS_WORDS = re.compile(
@@ -113,16 +115,16 @@ def parse_faults(text: str) -> dict:
 
 # ---------------------------------------------------------------- auto-scan
 
-ADDR_HEAD = re.compile(r"^Address\s+([0-9A-F]{2}):\s*(.+?)(?:\s{2,}Labels?:\.?\s*(.*))?$", re.I)
-STATUS_LINE = re.compile(r"^([0-9A-F]{2})-(.+?)\s+--\s+Status:\s*(.+?)\s*([0-9A-F]{4})?\s*$", re.I)
-END_LINE = re.compile(r"^End-+\s*\(?(Elapsed Time:\s*[^,)]+)?(?:,\s*VBatt start/end:\s*([\d.]+)V/([\d.]+)V)?", re.I)
+ADDR_HEAD = re.compile(r"^Address\s+([0-9A-F]{2,4}):\s*(.+?)(?:\s{2,}Labels?:\.?\s*(.*))?$", re.I)
+STATUS_LINE = re.compile(r"^([0-9A-F]{2,4})-(.+?)\s+--\s+Status:\s*(.+?)\s*([0-9A-F]{4})?\s*$", re.I)
+END_LINE = re.compile(r"^End-+\s*\(?(Elapsed Time:\s*[^,)]+)?(?:,\s*VBatt start/end:\s*([\d.,]+)V/([\d.,]+)V)?", re.I)
 _VIN_RE = re.compile(r"VIN:\s*([A-HJ-NPR-Z0-9]{17})")
 _MILEAGE_RE = re.compile(r"Mileage:\s*([^\s]+)")
 _VCDS_VER_RE = re.compile(r"VCDS Version:\s*(.+)")
 _DATA_VER_RE = re.compile(r"Data version:\s*(.+)")
 _CHASSIS_RE = re.compile(r"^\s*Chassis Type:\s*(.+)$")
 _SCAN_RE = re.compile(r"^\s*Scan:\s*([0-9A-F ]+)$")
-_SCAN_CONT_RE = re.compile(r"^\s{4,}([0-9A-F]{2}(?:\s+[0-9A-F]{2})*)\s*$")
+_SCAN_CONT_RE = re.compile(r"^\s{4,}([0-9A-F]{2,4}(?:\s+[0-9A-F]{2,4})*)\s*$")
 _IDENT_RE = re.compile(
     r"^(Part No|Component|Coding|Shop #|Serial|ASAM Dataset|ROD|VCID|VINID|Long Coding|"
     r"Subsystem|Hardware|Software|Revision|Bootloader|Cannot be reached|"
@@ -165,8 +167,8 @@ def parse_autoscan(text: str) -> dict:
         if e := END_LINE.match(s):
             out["complete"] = True
             out["end"] = {"elapsed": (e.group(1) or "").replace("Elapsed Time:", "").strip() or None,
-                          "vbatt_start": float(e.group(2)) if e.group(2) else None,
-                          "vbatt_end": float(e.group(3)) if e.group(3) else None}
+                          "vbatt_start": _num(e.group(2)) if e.group(2) else None,
+                          "vbatt_end": _num(e.group(3)) if e.group(3) else None}
             cur = None
             continue
         if m := ADDR_HEAD.match(s):
@@ -257,19 +259,26 @@ def parse_measure_csv(text: str) -> dict:
         label = labels[i] if labels and i < len(labels) and labels[i] else None
         channels.append({"column": i, "name": label or name, "unit": units[i] if units and i < len(units) else None,
                          "time_column": time_col, **({"field": name} if label else {})})
+    names = [c["name"] for c in channels]
+    counts = Counter(names)
+    keys = []
+    for ch in channels:
+        if counts[ch["name"]] > 1:
+            key = f"{ch['name']} ({ch['field']})" if ch.get("field") else f"{ch['name']} [col {ch['column']}]"
+        else:
+            key = ch["name"]
+        keys.append(key)
     samples = []
     for r in rows[data_start:]:
         if not any(c.strip() for c in r):
             continue
         rec = {"marker": r[0].strip() if r else "", "values": {}}
-        for ch in channels:
+        for ch, key in zip(channels, keys, strict=True):
             c = ch["column"]
             raw = r[c].strip() if c < len(r) else ""
             t = r[ch["time_column"]].strip() if ch["time_column"] is not None and ch["time_column"] < len(r) else None
-            rec["values"][ch["name"]] = {"raw": raw, "value": _num(raw), "t": _num(t) if t else None}
+            rec["values"][key] = {"raw": raw, "value": _num(raw), "t": _num(t) if t else None}
         samples.append(rec)
-    names = [c["name"] for c in channels]
-    counts = Counter(names)
     return {"ok": True, "channels": channels, "channel_names": names, "duplicate_channel_names":
             sorted(n for n, cnt in counts.items() if cnt > 1), "sample_count": len(samples), "samples": samples,
             "preamble": preamble}

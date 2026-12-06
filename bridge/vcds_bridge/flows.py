@@ -31,7 +31,7 @@ END_RE = re.compile(r"^End-+", re.M)
 
 
 def addr(a: str | int | None) -> str:
-    if a is None or (isinstance(a, str) and not a.strip()):
+    if a is None or isinstance(a, bool) or (isinstance(a, str) and not a.strip()):
         raise BridgeError("bad_request", "module address is required (hex, e.g. '53')")
     s = str(a).strip()
     try:
@@ -973,7 +973,9 @@ def measure_log(sess: Session, seconds: float = 10.0) -> dict:
     # Clicks are posted, so Stop is handled before Done, Close; the file is ours once its size holds still.
     sess.press("Stop", screen="log", settle=0, fresh=True)
     sess.press("Done, Close", screen="log", settle=0, fresh=True)
-    _wait_screen(sess, {"amv"}, 15, "AMV after closing the log")
+    after_log = _wait_screen(sess, {"amv", "message"}, 15, "AMV after closing the log")
+    if after_log.screen_id == "message":
+        _raise_for_message(sess, after_log, (getattr(sess, "current_module", {}) or {}).get("address", "??"))
 
     def written() -> str:
         files = [target] if target and target.is_file() and target.stat().st_size > offset else \
@@ -1010,6 +1012,9 @@ def amv_snapshot(sess: Session) -> dict:
             r = sess.read_control(c.ref, 0, 500)
             out.append({"ref": c.ref, "columns": r.get("columns"), "rows": r["rows"], "total": r["total"]})
     r = {"ok": True, "tables": out, "read_at": time.time(), "source": "LVM_GETITEMTEXTW"}
+    pending = sum(1 for t in out for row in t["rows"] if any("please wait" in cell.lower() for cell in row))
+    if pending:
+        r["pending_channels"] = pending
     if not any(t["total"] for t in out):
         r["note"] = "no channels are shown: VCDS opens AMV with none selected; use action=select first"
     return r

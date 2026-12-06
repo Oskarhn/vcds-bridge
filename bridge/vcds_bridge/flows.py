@@ -63,8 +63,8 @@ def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False) -> dict:
             raise BridgeError("no_session", "VCDS has no windows")
         if act.screen_id == "main":
             return {"ok": True, "path": path}
-        if act.screen_id in ("message", "session_log_close"):  # "No" keeps the session log open
-            btn = _first_button(act, ["OK", "Close", "No", "Cancel"])
+        if act.screen_id in ("message", "session_log_close"):  # never confirm a choice when going back
+            btn = _first_button(act, ["Cancel", "No", "Close", "OK"])
             if btn is None:
                 raise BridgeError("modal_blocked", "dialog without a safe button", dialog=act.summary())
             sess.act("click", btn.ref, fresh=True)  # guard refuses OK/Yes on a confirmation that would commit
@@ -92,7 +92,7 @@ def _message_text(s: Screen) -> str:
 
 
 def _dismiss(sess: Session, s: Screen, *, fresh: bool = False) -> None:
-    btn = _first_button(s, ["OK", "Close", "Cancel", "No"])
+    btn = _first_button(s, ["Cancel", "No", "Close", "OK"])
     if btn:
         sess.act("click", btn.ref, fresh=fresh)
 
@@ -929,6 +929,8 @@ def amv_select(sess: Session, channels: list[str]) -> dict:
 
 def measure_log(sess: Session, seconds: float = 10.0) -> dict:
     """Log the currently selected AMV channels via Log -> Start/Stop; parse the CSV VCDS writes."""
+    if not 0.05 <= float(seconds) <= 600.0:
+        raise BridgeError("bad_request", "seconds must be between 0.05 and 600")
     sess.snapshot()
     if sess.find("amv") is None:
         raise BridgeError("bad_request", "AMV is not open: give address= (the module) and the bridge opens it")
@@ -1127,6 +1129,21 @@ def _set_field(sess: Session, screen_id: str, value: str, context_hint: str | No
     sess.act("set_text", edits[0].ref, text=value, settle=settle, fresh=True)
 
 
+def _match_row(rows: list[str], wanted: str, what: str) -> int:
+    """Exact case-insensitive match first; else require a unique substring match (never guess on ambiguity)."""
+    q = wanted.strip().lower()
+    exact = [i for i, r in enumerate(rows) if r.strip().lower() == q]
+    if len(exact) == 1:
+        return exact[0]
+    subs = [i for i, r in enumerate(rows) if q in r.lower()]
+    if len(subs) == 1:
+        return subs[0]
+    if len(subs) > 1:
+        raise BridgeError("ambiguous_control", f"multiple items match {wanted!r} in {what}; give an exact name",
+                          candidates=[rows[i] for i in subs[:20]])
+    raise BridgeError("not_found", f"no item matches {wanted!r} in {what}", options=rows[:40])
+
+
 def _select_item(sess: Session, screen_id: str, wanted: str, *, fresh: bool = True) -> str:
     if not fresh or not sess.screens:
         sess.snapshot()
@@ -1134,11 +1151,17 @@ def _select_item(sess: Session, screen_id: str, wanted: str, *, fresh: bool = Tr
     for c in scr.controls:
         if c.kind in ("combobox", "listbox") and c.visible:
             rows = [r[0] for r in sess.read_control(c.ref, 0, 2000)["rows"]]
-            idx = next((i for i, r in enumerate(rows) if wanted.lower() in r.lower()), None)
-            if idx is not None:
-                sess.act("select", c.ref, index=idx, settle=1.0, fresh=True)
-                return rows[idx]
-    raise BridgeError("not_found", f"no list item contains {wanted!r} on {screen_id}")
+            idx = _match_row(rows, wanted, screen_id)
+            sess.act("select", c.ref, index=idx, settle=1.0, fresh=True)
+            return rows[idx]
+    raise BridgeError("not_found", f"no list control on {screen_id}")
+
+
+BS_DONE_RE = re.compile(r"\b(finished|completed|correctly|aborted|not running|error|ok)\b", re.I)
+COMMIT_ALLOWED = {"save", "do it!"}
+START_ALLOWED = {"go!", "start", "on/off/next"}
+REJECT_RE = re.compile(r"\b(rejected|not accepted|out of range|invalid|failed|refused|not supported|error)\b", re.I)
+SAVE_CONFIRM_RE = re.compile(r"are you sure|save value|to channel|do you want to|confirm", re.I)
 
 
 def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
@@ -1157,7 +1180,11 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         result = _after_commit(sess)
         go_main(sess, fresh=True)
         reopened = open_module(sess, plan.module)
-        result["verify_controller_fields"] = reopened.get("controller_fields")
+        fields = reopened.get("controller_fields") or {}
+        result["verify_controller_fields"] = fields
+        actual = fields.get("Soft. Coding") or fields.get("Coding")
+        if actual and actual.lower() != "long coding":
+            result["verified"] = actual.strip().lower() == str(p["new_coding"]).strip().lower()
         go_main(sess, fresh=True)
         return result
     if plan.kind == "adaptation":
@@ -1169,7 +1196,16 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
             if not uds and re.fullmatch(r"\d{1,3}", ch) and 0 <= int(ch) <= 255:
                 num = f"{int(ch):02d}"
                 _set_field(sess, "adaptation", num, context_hint="channel", settle=0)
-                sess.press("Read", screen="adaptation", settle=1.0, fresh=True)
+                sess.press("Read", screen="adaptation", settle=0, fresh=True)
+                last = [None]
+
+                def _read_ready(s: Session):
+                    v = _adaptation_values(s.find("adaptation"))
+                    ok = v["channel"] not in (None, "", "00") or num == "00"
+                    ready = ok and (v.get("message") or v.get("stored_value") or v.get("min")) is not None
+                    same, last[0] = ready and v == last[0], v
+                    return v if same else None
+                sess.wait_for(_read_ready, 20, what="adaptation channel values")
                 before["channel"] = num
             else:
                 before["channel"] = _select_item(sess, "adaptation", ch)
@@ -1180,18 +1216,19 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
                                         and c.context.lower() == "new value"), None)
             if new_combo:
                 rows = [r[0] for r in sess.read_control(new_combo.ref, 0, 500)["rows"]]
-                idx = next((i for i, r in enumerate(rows) if new_val.lower() in r.lower()), None)
-                if idx is None:
-                    raise BridgeError("not_found", f"no option matching {new_val!r} in New value", options=rows[:40])
+                idx = _match_row(rows, new_val, "New value")
                 sess.act("select", new_combo.ref, index=idx, settle=0.4, fresh=True)
             else:
                 _set_field(sess, "adaptation", new_val, context_hint="new")
+            commit_btn = str(p.get("commit_button", "Do It!" if uds else "Save"))
+            if commit_btn.lower() not in COMMIT_ALLOWED:
+                raise BridgeError("bad_request", f"commit_button must be one of {sorted(COMMIT_ALLOWED)}")
             if uds:
-                sess.press(p.get("commit_button", "Do It!"), screen="adaptation", approved=True, settle=2.0, fresh=True)
+                sess.press(commit_btn, screen="adaptation", approved=True, settle=2.0, fresh=True)
             else:
                 # Classic 26.9.0 Adaptation uses Test then Save (Ross-Tech manual).
                 sess.press("Test", screen="adaptation", approved=True, settle=1.5, fresh=True)
-                sess.press(p.get("commit_button", "Save"), screen="adaptation", approved=True, settle=2.0, fresh=True)
+                sess.press(commit_btn, screen="adaptation", approved=True, settle=2.0, fresh=True)
             result = _after_commit(sess)
             adapt = sess.find("adaptation")
             result["after_values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else None
@@ -1201,6 +1238,12 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
                 _leave_adaptation(sess)
             go_main(sess, fresh=True)
     if plan.kind == "basic_settings":
+        observe = float(p.get("observe_seconds", 20))
+        if not 0.0 <= observe <= 300.0:
+            raise BridgeError("bad_request", "observe_seconds must be between 0 and 300")
+        start_btn = str(p.get("start_button", "Go!"))
+        if start_btn.lower() not in START_ALLOWED:
+            raise BridgeError("bad_request", f"start_button must be one of {sorted(START_ALLOWED)}")
         _press_function(sess, "Basic Settings - 04", plan.module, settle=1.5)
         warnings = []
         scr = _wait_screen(sess, {"basic_settings", "message"}, 20, "Basic Settings screen")
@@ -1213,19 +1256,42 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
             sess.act("click", ok_btn.ref, approved=True, settle=1.0, fresh=True)
             _wait_screen(sess, {"basic_settings"}, 20, "Basic Settings screen")
         before["selected"] = _select_item(sess, "basic_settings", str(p["procedure"]))
-        sess.press(p.get("start_button", "Go!"), screen="basic_settings", approved=True, settle=2.0, fresh=True)
-        result = {"status_text": _stable_text(sess, "basic_settings", float(p.get("observe_seconds", 20)))}
+        sess.press(start_btn, screen="basic_settings", approved=True, settle=2.0, fresh=True)
+        # Wait for explicit completion text (never quit early just because a long procedure holds steady text).
+        deadline = time.time() + observe * config.PACE
+        status_text, still_running = "", False
+        while True:
+            sess.snapshot()
+            bs = sess.find("basic_settings")
+            if bs is None:
+                break
+            status_text = _screen_text(sess, bs)
+            stop_btn = _first_button(bs, ["Stop"])
+            still_running = bool(stop_btn and stop_btn.enabled)
+            if status_text and BS_DONE_RE.search(status_text) and not still_running:
+                break
+            if time.time() >= deadline:
+                break
+            pause(0.5)
+        result = {"status_text": status_text, "still_running": still_running}
         if warnings:
             result["warnings"] = warnings
-        go_main(sess, fresh=True)
+        if not still_running:
+            go_main(sess, fresh=True)
         return result
     if plan.kind == "output_test":
+        run_sec = float(p.get("run_seconds", 5))
+        if not 0.0 <= run_sec <= 120.0:
+            raise BridgeError("bad_request", "run_seconds must be between 0 and 120")
+        start_btn = str(p.get("start_button", "Start"))
+        if start_btn.lower() not in START_ALLOWED:
+            raise BridgeError("bad_request", f"start_button must be one of {sorted(START_ALLOWED)}")
         _press_function(sess, "Output Tests - 03", plan.module, settle=1.5)
         _wait_screen(sess, {"output_tests"}, 20, "Output Tests screen")
         if p.get("test"):
             before["selected"] = _select_item(sess, "output_tests", str(p["test"]))
-        sess.press(p.get("start_button", "Start"), screen="output_tests", approved=True, settle=1.0, fresh=True)
-        pause(float(p.get("run_seconds", 5)))
+        sess.press(start_btn, screen="output_tests", approved=True, settle=1.0, fresh=True)
+        pause(run_sec)
         sess.snapshot()
         ot = sess.find("output_tests")
         stop = _first_button(ot, ["Stop"]) if ot else None
@@ -1258,15 +1324,28 @@ def _is_commit_dialog(s: Screen) -> bool:
 
 
 def _after_commit(sess: Session) -> dict:
-    """Read and acknowledge the dialog VCDS shows after a commit (approved already)."""
-    out = {}
+    """Read and acknowledge expected commit dialogs; refuse unexpected 2-choice warnings and raise on rejections."""
+    dialogs, confirmed_once = [], False
     for _ in range(3):
         act = sess.active()
-        if act and _is_commit_dialog(act):
-            out.setdefault("dialogs", []).append(_message_text(act))
-            b = _first_button(act, ["OK", "Yes"])
-            if b:
-                sess.act("click", b.ref, approved=True, settle=1.0, fresh=True)
+        if not (act and _is_commit_dialog(act)):
+            break
+        text = _message_text(act)
+        dialogs.append(text)
+        btns = [c for c in act.controls if c.kind == "push" and c.visible]
+        if REJECT_RE.search(text):
+            ok_btn = _first_button(act, ["OK", "Close", "Cancel"])
+            if ok_btn:
+                sess.act("click", ok_btn.ref, approved=True, settle=0.8, fresh=True)
+            raise BridgeError("rejected", text.strip(), dialogs=dialogs)
+        if len(btns) == 1 and btns[0].label.lower() in ("ok", "close"):
+            sess.act("click", btns[0].ref, approved=True, settle=1.0, fresh=True)
+            continue
+        if not confirmed_once and SAVE_CONFIRM_RE.search(text):
+            yes_btn = _first_button(act, ["Yes", "OK"])
+            if yes_btn:
+                confirmed_once = True
+                sess.act("click", yes_btn.ref, approved=True, settle=1.0, fresh=True)
                 continue
-        break
-    return out
+        raise BridgeError("modal_blocked", f"unexpected dialog after commit: {text.strip()}", dialogs=dialogs)
+    return {"dialogs": dialogs} if dialogs else {}

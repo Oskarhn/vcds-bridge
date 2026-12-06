@@ -76,19 +76,26 @@ class GuiApprover:
     def ask(self, title: str, text: str, timeout: int = 180) -> bool:
         if os.name == "nt":
             import ctypes
-            # MB_YESNO (0x04) | MB_ICONWARNING (0x30) | MB_SETFOREGROUND (0x10000); IDYES == 6.
-            return ctypes.windll.user32.MessageBoxW(0, text, title, 0x00010034) == 6
+            # MB_YESNO (0x04) | MB_ICONWARNING (0x30) | MB_DEFBUTTON2 (0x100) | MB_SETFOREGROUND (0x10000); IDYES == 6.
+            return ctypes.windll.user32.MessageBoxW(0, text, title, 0x00010134) == 6
         exe = shutil.which("zenity")
         if not exe:
             raise BridgeError("approval_denied", "no local approval dialog available (install zenity)")
         env = dict(os.environ)
         try:
-            r = subprocess.run([exe, "--question", "--no-markup", f"--title={title}", f"--text={text}",
-                                "--ok-label=Give full access", "--cancel-label=Keep asking", "--width=640",
-                                f"--timeout={timeout}"], env=env, timeout=timeout + 10)
+            r = subprocess.run([exe, "--question", "--no-markup", "--default-cancel", f"--title={title}",
+                                f"--text={text}", "--ok-label=Give full access", "--cancel-label=Keep asking",
+                                "--width=640", f"--timeout={timeout}"], env=env, capture_output=True, text=True,
+                               timeout=timeout + 10)
         except subprocess.TimeoutExpired:
             return False
-        return r.returncode == 0
+        if r.returncode == 0:
+            return True
+        if r.returncode in (1, 5):  # 1 = Cancel/closed, 5 = timeout
+            return False
+        err = (r.stderr or "").strip().splitlines()
+        raise BridgeError("approval_denied",
+                          f"could not display the local approval dialog (zenity exit {r.returncode}: {err[-1] if err else 'no display'})")
 
 
 class ScriptedApprover:

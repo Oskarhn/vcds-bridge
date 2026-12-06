@@ -5,8 +5,10 @@ client at a time (lease), and holds change plans and approvals.
 """
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -20,8 +22,16 @@ from .errors import BridgeError
 from .screens import parse_ref, resolve
 from .session import Session, TESTED_VCDS_VERSION
 
-BRIDGE_VERSION = "0.1.0"
+try:
+    BRIDGE_VERSION = importlib.metadata.version("vcds-bridge")
+except importlib.metadata.PackageNotFoundError:
+    BRIDGE_VERSION = "0.1.0"
 RELEASES_URL = "https://api.github.com/repos/Oskarhn/vcds-bridge/releases/latest"
+
+
+def _ver_tuple(v: str) -> tuple[int, ...]:
+    nums = re.findall(r"\d+", v or "")
+    return tuple(int(x) for x in nums) if nums else (0,)
 READ_ONLY_OPS = {"status", "inspect", "read", "screenshot", "events", "artifact", "lease",
                  "accessibility", "check_update"}
 LEASE_TTL = 120.0
@@ -83,8 +93,16 @@ class Bridge:
             if self.session:
                 self.session.log("error", op=op, code=e.code, message=e.message)
             res = e.to_dict()
-        except (TypeError, ValueError) as e:
+        except ValueError as e:
             res = BridgeError("bad_request", str(e)).to_dict()
+        except TypeError as e:
+            # Distinguish bad op arguments from internal bugs inside flow code.
+            code = "bad_request" if f"op_{op}()" in str(e) else "internal_error"
+            res = BridgeError(code, str(e)).to_dict()
+        except Exception as e:
+            if self.session:
+                self.session.log("error", op=op, code="internal_error", message=str(e))
+            res = BridgeError("internal_error", f"{type(e).__name__}: {e}").to_dict()
         if self.session:  # per-op cost, read back with the events op
             self.session.log("op", op=op, ms=round((time.perf_counter() - t0) * 1000, 1),
                              helper_calls=self.session.helper_calls - calls0, ok=res.get("ok", True))
@@ -177,9 +195,8 @@ class Bridge:
                     "note": f"Offline or unreachable ({e}); continuing with local bridge and dynamic screen fallback."}
         tag = str(rel.get("tag_name") or "").lstrip("v")
         return {**base, "online": True, "latest_release": rel.get("tag_name"),
-                "update_available": bool(tag and tag != BRIDGE_VERSION),
-                "release_url": rel.get("html_url"), "release_name": rel.get("name"),
-                "notes": (rel.get("body") or "")[:600]}
+                "update_available": bool(tag and _ver_tuple(tag) > _ver_tuple(BRIDGE_VERSION)),
+                "release_url": rel.get("html_url"), "release_name": rel.get("name")}
 
     def op_access(self, mode: str) -> dict:
         """'full': the agent writes without asking, after one yes in a dialog on the user's desktop.

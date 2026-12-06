@@ -14,7 +14,7 @@ Local CLI + MCP bridge that lets AI agents drive Ross-Tech VCDS (Windows / Linux
 ## Commands
 
 ```bash
-uv run pytest -q                                            # 141 tests on simulator
+uv run pytest -q                                            # proving-ground tests on simulator
 uvx ruff check bridge proving-ground garage toolbox --select F,E9,B
 ./hands/build.sh                                            # rebuild vcdshelper.exe after editing hands/vcdshelper.c
 vcds-bridge start && vcds-bridge status && vcds-bridge stop # live smoke test (no car needed)

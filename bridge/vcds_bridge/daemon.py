@@ -122,8 +122,13 @@ def serve() -> None:
 
     def on_term(*_):
         try:
-            if bridge.session:
-                bridge.session.stop()
+            acquired = bridge.lock.acquire(timeout=5)
+            try:
+                if bridge.session:
+                    bridge.session.stop()
+            finally:
+                if acquired:
+                    bridge.lock.release()
         finally:
             os._exit(0)
     signal.signal(signal.SIGTERM, on_term)

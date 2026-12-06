@@ -102,7 +102,8 @@ def plain_box(screen: "Screen") -> bool:
 
 # Words in a dialog that make its OK/Yes a commit.
 CONFIRM_WORDS = re.compile(
-    r"clear|erase|delete|reset|write|code|coding|adapt|save|transfer|activate|basic setting|output test", re.I)
+    r"clear|erase|delete|reset|write|code|coding|adapt|save|transfer|activate|basic setting|output test|"
+    r"proceed|continue|start|run|procedure|learn|calibrat|flash|restore|default", re.I)
 
 
 def norm(text: str) -> str:
@@ -155,14 +156,14 @@ def classify_window(title: str, control_texts: list[str], *, control_kinds: list
     if (SESSION_LOG_CLOSE_RE.match(norm(message)) and sorted(x.lower() for x in texts) == ["no", "yes"]
             and set(control_kinds or []) <= {"static", "push"}):
         return "session_log_close", "navigate"
-    if any(CLOSE_CONTROLLER_RE.match(x) for x in texts):
-        return "controller", "navigate"
     for pat, sid, risk in SCREEN_RULES:
         if pat.search(t):
             # Only the toggle button proves the shared window is in read-only Measuring Blocks mode.
             if sid == "basic_settings" and "switch to basic settings" in (x.lower() for x in texts):
                 return "measuring_blocks", "read"
             return sid, risk
+    if any(CLOSE_CONTROLLER_RE.match(x) for x in texts):
+        return "controller", "navigate"
     # Fallback by control fingerprint: keeps working if a future VCDS update changes a window title.
     kinds = set(control_kinds or [])
     if {"select", "auto-scan", "options"} <= labels:
@@ -298,8 +299,10 @@ def control_risk(screen: Screen, c: Control) -> str:
     if CLEAR_CODES.search(label):
         return "clear_codes"
     if screen.screen_id == "message":
-        if label.lower() in ("ok", "yes") and CONFIRM_WORDS.search(screen.message_text) and \
-                not PORT_TEST_TEXT_RE.search(screen.message_text):
+        push_btns = [b for b in screen.controls if b.kind == "push" and b.visible]
+        # Any two-choice dialog (OK/Cancel, Yes/No) is a decision; OK/Yes also fails closed on confirm words.
+        if label.lower() in ("ok", "yes") and not PORT_TEST_TEXT_RE.search(screen.message_text) and (
+                len(push_btns) > 1 or CONFIRM_WORDS.search(screen.message_text)):
             return "write"
         return "navigate"
     if NAV_BUTTONS.match(label) or READ_TOOLS.match(label):

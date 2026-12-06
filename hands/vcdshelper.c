@@ -183,11 +183,17 @@ static long long jint(const char *line, const char *key, long long def) {
 
 /* --------------------------------------------------------------- utilities */
 
-static DWORD g_lcode_pid = 0;
+static WCHAR g_vcds_dir[MAX_PATH] = {0};
+
+static int is_vcds_window(HWND h) {
+    DWORD pid = 0;
+    if (!h || !IsWindow(h)) return 0;
+    GetWindowThreadProcessId(h, &pid);
+    return g_pid && pid == g_pid;
+}
 
 static int is_lcode_pid(DWORD pid) {
-    if (!pid) return 0;
-    if (pid == g_lcode_pid) return 1;
+    if (!pid || !g_pid) return 0;
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!p) return 0;
     WCHAR path[MAX_PATH];
@@ -195,10 +201,9 @@ static int is_lcode_pid(DWORD pid) {
     int ok = 0;
     if (QueryFullProcessImageNameW(p, 0, path, &n) && n > 0) {
         WCHAR *base = wcsrchr(path, L'\\');
-        base = base ? base + 1 : path;
-        if (!_wcsicmp(base, L"LCode.exe")) {
-            g_lcode_pid = pid;
-            ok = 1;
+        if (base && !_wcsicmp(base + 1, L"LCode.exe")) {
+            /* Only accept LCode.exe from the same directory as the bound VCDS.EXE. */
+            if (!g_vcds_dir[0] || !_wcsnicmp(path, g_vcds_dir, wcslen(g_vcds_dir))) ok = 1;
         }
     }
     CloseHandle(p);
@@ -210,6 +215,11 @@ static int owned(HWND h) {
     if (!h || !IsWindow(h)) return 0;
     GetWindowThreadProcessId(h, &pid);
     return g_pid && (pid == g_pid || is_lcode_pid(pid));
+}
+
+static int root_enabled(HWND h) {
+    HWND root = GetAncestor(h, GA_ROOT);
+    return !root || IsWindowEnabled(root);
 }
 static HWND hwnd_arg(const char *line) {
     return (HWND)(ULONG_PTR)jint(line, "hwnd", 0);
@@ -329,7 +339,7 @@ static void describe_tab(sbuf *s, HWND h) {
     send_to(h, TCM_GETCURSEL, 0, 0, &sel);
     sb_printf(s, ",\"selected\":%lld,\"tabs\":[", (long long)sel);
     rmem m = {0};
-    if (count > 0 && rmem_open(&m, sizeof(TCITEMW) + 512)) {
+    if (count > 0 && is_vcds_window(h) && rmem_open(&m, sizeof(TCITEMW) + 512)) {
         for (int i = 0; i < count && i < 64; i++) {
             TCITEMW it = {0};
             it.mask = TCIF_TEXT;
@@ -444,6 +454,19 @@ static void op_bind(const char *line) {
     CloseHandle(p);
     if (code != STILL_ACTIVE) { reply_error("no_process", "process has exited"); return; }
     g_pid = pid;
+    g_vcds_dir[0] = 0;
+    {
+        WCHAR path[MAX_PATH];
+        DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameW(p, 0, path, &n) && n > 0) {
+            WCHAR *slash = wcsrchr(path, L'\\');
+            if (slash) {
+                slash[1] = 0;
+                wcsncpy(g_vcds_dir, path, MAX_PATH - 1);
+                g_vcds_dir[MAX_PATH - 1] = 0;
+            }
+        }
+    }
     op_ping();
 }
 
@@ -579,7 +602,9 @@ static void ok_simple(const char *extra) {
 static void op_click(const char *line) {
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "control no longer exists"); return; }
-    if (!IsWindowVisible(h) || !IsWindowEnabled(h)) { reply_error("not_actionable", "control is hidden or disabled"); return; }
+    if (!IsWindowVisible(h) || !IsWindowEnabled(h) || !root_enabled(h)) {
+        reply_error("not_actionable", "control or its window is hidden or disabled"); return;
+    }
     /* Posted, not sent: a click that opens a modal dialog would otherwise block. */
     if (!PostMessageW(h, BM_CLICK, 0, 0)) { reply_error("post_failed", "PostMessage failed"); return; }
     ok_simple(",\"delivery\":\"posted\"");
@@ -589,6 +614,7 @@ static void op_command(const char *line) {
     /* WM_COMMAND to a window, e.g. a menu item id or IDOK/IDCANCEL on a dialog. */
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "window no longer exists"); return; }
+    if (!root_enabled(h)) { reply_error("not_actionable", "window is disabled"); return; }
     WPARAM id = (WPARAM)jint(line, "id", 0);
     if (!PostMessageW(h, WM_COMMAND, MAKEWPARAM(id, 0), 0)) { reply_error("post_failed", "PostMessage failed"); return; }
     ok_simple(",\"delivery\":\"posted\"");
@@ -598,6 +624,12 @@ static void op_set_text(const char *line) {
     HWND h = hwnd_arg(line);
     WCHAR text[4096] = {0};
     if (!owned(h)) { reply_error("stale_view", "control no longer exists"); return; }
+    if (!IsWindowVisible(h) || !IsWindowEnabled(h) || !root_enabled(h)) {
+        reply_error("not_actionable", "control or its window is hidden or disabled"); return;
+    }
+    if (GetWindowLongW(h, GWL_STYLE) & ES_READONLY) {
+        reply_error("not_actionable", "edit control is read-only"); return;
+    }
     jstr(line, "text", text, 4096);
     LRESULT r = 0;
     if (!send_to(h, WM_SETTEXT, 0, (LPARAM)text, &r)) { reply_error("unknown_outcome", "WM_SETTEXT timed out"); return; }
@@ -613,6 +645,9 @@ static void op_set_text(const char *line) {
 static void op_select(const char *line) {
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "control no longer exists"); return; }
+    if (!IsWindowVisible(h) || !IsWindowEnabled(h) || !root_enabled(h)) {
+        reply_error("not_actionable", "control or its window is hidden or disabled"); return;
+    }
     int idx = (int)jint(line, "index", -1);
     WCHAR cls[64] = {0};
     GetClassNameW(h, cls, 64);
@@ -620,6 +655,7 @@ static void op_select(const char *line) {
     int id = GetDlgCtrlID(h);
     LRESULT r = -1;
     if (!_wcsicmp(cls, L"SysTabControl32")) {
+        if (!is_vcds_window(h)) { reply_error("unsupported", "cross-process tab select only supported for VCDS"); return; }
         /* VCDS swaps the page only on a click: TCM_SETCURFOCUS moves the selection, but VCDS never sees
            the change under Wine. So click the middle of the tab itself, synchronously. */
         RECT rc = {0};
@@ -637,13 +673,16 @@ static void op_select(const char *line) {
         send_to(h, TCM_GETCURSEL, 0, 0, &r);
     } else if (!_wcsicmp(cls, L"ListBox")) {
         if (!send_to(h, LB_SETCURSEL, idx, 0, &r)) { reply_error("unknown_outcome", "timeout"); return; }
+        if (r == LB_ERR) { reply_error("bad_request", "invalid ListBox index"); return; }
         PostMessageW(parent, WM_COMMAND, MAKEWPARAM(id, LBN_SELCHANGE), (LPARAM)h);
         send_to(h, LB_GETCURSEL, 0, 0, &r);
     } else if (!_wcsicmp(cls, L"ComboBox")) {
         if (!send_to(h, CB_SETCURSEL, idx, 0, &r)) { reply_error("unknown_outcome", "timeout"); return; }
+        if (r == CB_ERR) { reply_error("bad_request", "invalid ComboBox index"); return; }
         PostMessageW(parent, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), (LPARAM)h);
         send_to(h, CB_GETCURSEL, 0, 0, &r);
     } else if (!_wcsicmp(cls, L"SysListView32")) {
+        if (!is_vcds_window(h)) { reply_error("unsupported", "cross-process ListView select only supported for VCDS"); return; }
         rmem m = {0};
         if (!rmem_open(&m, sizeof(LVITEMW))) { reply_error("memory", "VirtualAllocEx failed"); return; }
         LVITEMW it = {0};
@@ -700,6 +739,9 @@ static void op_items(const char *line) {
     if (cols < 1) cols = 1;
     LONG style = GetWindowLongW(h, GWL_STYLE);
     const SIZE_T textcap = 1024;
+    if (!is_vcds_window(h)) {
+        free(s.buf); reply_error("unsupported", "cross-process ListView read only supported for VCDS"); return;
+    }
     rmem m = {0};
     if (!rmem_open(&m, sizeof(LVITEMW) + sizeof(HDITEMW) + textcap * sizeof(WCHAR))) {
         free(s.buf); reply_error("memory", "VirtualAllocEx failed"); return;
@@ -777,7 +819,10 @@ static void op_check(const char *line) {
     LRESULT ex = 0, count = 0, st = 0;
     if (_wcsicmp(cls, L"SysListView32") || !send_to(h, LVM_GETEXTENDEDLISTVIEWSTYLE, 0, 0, &ex) ||
         !(ex & LVS_EX_CHECKBOXES)) { reply_error("unsupported", "not a checkbox list view"); return; }
-    if (!IsWindowVisible(h) || !IsWindowEnabled(h)) { reply_error("not_actionable", "control is hidden or disabled"); return; }
+    if (!is_vcds_window(h)) { reply_error("unsupported", "cross-process ListView check only supported for VCDS"); return; }
+    if (!IsWindowVisible(h) || !IsWindowEnabled(h) || !root_enabled(h)) {
+        reply_error("not_actionable", "control or its window is hidden or disabled"); return;
+    }
     int idx = (int)jint(line, "index", -1), want = jint(line, "checked", 1) ? 2 : 1;
     send_to(h, LVM_GETITEMCOUNT, 0, 0, &count);
     if (idx < 0 || idx >= count) { reply_error("bad_request", "index out of range"); return; }

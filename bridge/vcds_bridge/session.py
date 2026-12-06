@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+import json
 import os
 import re
 import select
@@ -311,7 +312,13 @@ class Session:
         return any(p["pid"] == self.pid for p in procs)
 
     def log(self, event: str, **data) -> None:
-        self.events.append({"t": round(time.time(), 3), "event": event, **data})
+        entry = {"t": round(time.time(), 3), "event": event, **data}
+        self.events.append(entry)
+        try:
+            with (self.run_dir / "events.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+        except OSError:
+            pass
 
     def ensure_helper(self) -> None:
         if self.helper is None:
@@ -476,7 +483,7 @@ class Session:
             elif len(buttons) == 1:
                 risk = control_risk(s, buttons[0])
             else:
-                risk = "write" if s.risk == "unknown" else "navigate"
+                risk = "write" if s.risk in ("write", "unknown") else "navigate"
         if risk in ("write", "clear_codes") and not approved:
             msg = ("Clearing fault codes goes through vcds_clear_codes" if risk == "clear_codes"
                    else f"'{c.label or c.cls}' on '{s.title}' can change the car")

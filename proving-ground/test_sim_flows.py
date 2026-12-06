@@ -692,3 +692,51 @@ def test_uds_adaptation_values_reads_stored_value_context():
                  risk="write", owner=0, enabled=True, modal_over=None, controls=ctrls)
     v = _adaptation_values(scr)
     assert v["uds"] is True and v["stored_value"] == "ARZ3DS8" and v["channel"] == "IDE00263-Injector 1 correction value"
+
+
+def test_two_choice_message_dialog_treats_ok_as_write_and_title_beats_close_button():
+    from vcds_bridge.screens import Control, Screen, classify_window, control_risk
+
+    def c(hwnd, kind, text):
+        return Control(hwnd=hwnd, window=10, cls="Button" if kind == "push" else "Static", text=text,
+                       id=hwnd, visible=True, enabled=True, rect=[0, 0, 100, 24], kind=kind)
+
+    msg = Screen(hwnd=10, title="VCDS", screen_id="message", risk="navigate", owner=1, enabled=True, modal_over=1,
+                 controls=[c(1, "static", "Brake pads will be moved to service position. Proceed?"),
+                           c(2, "push", "OK"), c(3, "push", "Cancel")],
+                 message_text="Brake pads will be moved to service position. Proceed?")
+    assert control_risk(msg, msg.controls[1]) == "write"
+    assert control_risk(msg, msg.controls[2]) == "navigate"
+    # Title rule ("Output Tests") must win even if a Close Controller button exists.
+    assert classify_window("Output Tests", ["Start", "Close Controller, Go Back - 06"],
+                           control_kinds=["push"]) == ("output_tests", "write")
+
+
+def test_match_row_refuses_ambiguous_substring_like_activated_vs_not_activated():
+    import pytest
+    from vcds_bridge.errors import BridgeError
+    from vcds_bridge.flows import _match_row
+    rows = ["Not activated", "Activated"]
+    assert _match_row(rows, "Activated", "New value") == 1
+    assert _match_row(rows, "Not activated", "New value") == 0
+    with pytest.raises(BridgeError) as e:
+        _match_row(["Not activated (mode A)", "Activated (mode B)"], "activated", "New value")
+    assert e.value.code == "ambiguous_control"
+
+
+def test_events_logged_to_disk_and_semver_update_check(make_bridge, monkeypatch):
+    import io
+    import json
+    import urllib.request
+    b = make_bridge()
+    b.handle("status", {})
+    log_path = b.session.run_dir / "events.jsonl"
+    assert log_path.is_file() and len(log_path.read_text().splitlines()) >= 1
+
+    def fake_urlopen(req, timeout=5):
+        payload = json.dumps({"tag_name": "v0.0.9", "html_url": "https://example.com", "body": "ignore me"}).encode()
+        return io.BytesIO(payload)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    r = b.handle("check_update", {})
+    assert r["ok"] and r["update_available"] is False and "notes" not in r

@@ -248,3 +248,82 @@ def test_dict_key_redaction_and_private_run_dir_and_strict_addr(make_bridge):
     assert addr("8123") == "8123"
     fc = parse_faults("1 Fault Found:\n00257/P0101/000 - Mass Air Flow Sensor\n")
     assert fc["parsed_count"] == 1 and fc["faults"][0]["code"] == "00257/P0101/000"
+
+
+def test_real_concurrent_emergency_stop_semantics(make_bridge, monkeypatch):
+    """Real multi-threaded proofs for R6-1 (unknown_outcome), R6-2 (stop during start), R6-3 (RO inversion)."""
+    import threading
+    from vcds_bridge.bridge import Bridge
+    from vcds_bridge.config import Config
+    from vcds_bridge.approval import ScriptedApprover
+
+    # R6-1: Emergency stop mid-write must return unknown_outcome (not helper_failed).
+    b = make_bridge()
+    owner = b.lease["client"]
+    entered, release = threading.Event(), threading.Event()
+    orig_call = b.session.helper.call
+
+    def slow_click(op, **kw):
+        if op == "click":
+            entered.set()
+            release.wait(timeout=10)
+            raise BridgeError("helper_failed", "helper exited")
+        return orig_call(op, **kw)
+
+    monkeypatch.setattr(b.session.helper, "call", slow_click)
+    view = b.handle("inspect", {"include_static": False}, client=owner)
+    btn = next(c for c in view["screens"][0]["controls"] if c["kind"] == "push" and c["text"] == "Select")
+    out = {}
+    t = threading.Thread(target=lambda: out.update(b.handle("act", {"action": "click", "ref": btn["ref"]}, client=owner)))
+    t.start()
+    assert entered.wait(timeout=5)
+    stop_res = b.handle("stop", {}, client=owner)
+    assert stop_res["ok"] and stop_res.get("forced") is True
+    release.set()
+    t.join(timeout=10)
+    assert not out["ok"] and out["error"] == "unknown_outcome", out
+
+    # R6-3: Read-only poll in flight must NOT let monitor steal force-stop from lease owner.
+    b2 = make_bridge()
+    ro_entered, ro_release = threading.Event(), threading.Event()
+    orig_snap = b2.session.snapshot
+
+    def slow_status_snap(*a, **kw):
+        ro_entered.set()
+        ro_release.wait(timeout=10)
+        return orig_snap(*a, **kw)
+
+    monkeypatch.setattr(b2.session, "snapshot", slow_status_snap)
+    t2 = threading.Thread(target=lambda: b2.handle("status", {}, client="monitor"))
+    t2.start()
+    assert ro_entered.wait(timeout=5)
+    r_mon = b2.handle("stop", {}, client="monitor")
+    assert not r_mon["ok"] and r_mon["error"] == "session_busy", r_mon
+    ro_release.set()
+    t2.join(timeout=10)
+    assert b2.session is not None
+
+    # R6-2: Emergency stop during op_start must never leave a live unleased session behind.
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        b3 = Bridge(Config(backend="sim", runs_dir=td), approver=ScriptedApprover([]))
+        st_entered, st_release = threading.Event(), threading.Event()
+        from vcds_bridge.session import Session
+        orig_start = Session.start
+
+        def slow_start(self, *a, **kw):
+            st_entered.set()
+            st_release.wait(timeout=10)
+            return orig_start(self, *a, **kw)
+
+        monkeypatch.setattr(Session, "start", slow_start)
+        res3 = {}
+        t3 = threading.Thread(target=lambda: res3.update(b3.handle("start", {}, client="owner3")))
+        t3.start()
+        assert st_entered.wait(timeout=5)
+        st_stop = b3.handle("stop", {}, client="owner3")
+        assert st_stop["ok"] and st_stop.get("forced") is True
+        st_release.set()
+        t3.join(timeout=10)
+        assert not res3["ok"] and res3["error"] == "unknown_outcome", res3
+        assert b3.session is None and b3.lease is None

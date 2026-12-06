@@ -48,6 +48,8 @@ class Bridge:
         self.lock = threading.RLock()
         self._lease_lock = threading.Lock()
         self._in_flight_client: str | None = None
+        self._stop_epoch = 0
+        self._starting_session: Session | None = None
         self.session: Session | None = None
         self.lease: dict | None = None
         self.helper_factory = helper_factory
@@ -84,41 +86,56 @@ class Bridge:
             lock_timeout = 5 if op in ("status", "stop", "lease", "events", "check_update") else 30
             if not self.lock.acquire(timeout=lock_timeout):
                 if op == "stop":
-                    # Emergency stop: only the lease/in-flight owner may force-stop a wedged session.
+                    # Emergency stop: only the lease owner (or anyone if no active lease/mutating op) may force-stop.
                     with self._lease_lock:
                         now = time.time()
                         owner_ok = (
-                            self._in_flight_client == client
+                            (self._in_flight_client is not None and self._in_flight_client == client)
                             or (self._in_flight_client is None
                                 and (not self.lease or self.lease["client"] == client or self.lease["expires"] <= now))
                         )
-                    if owner_ok:
-                        s = self.session
-                        if s:
-                            try:
-                                s.stop(force=True)
-                            except Exception:
-                                pass
-                        self.session = None
-                        with self._lease_lock:
+                        if owner_ok:
+                            self._stop_epoch += 1
+                            s = self.session
+                            s_start = self._starting_session
+                            self.session = None
+                            self._starting_session = None
                             self.lease = None
+                    if owner_ok:
+                        for target in (s, s_start):
+                            if target is not None:
+                                try:
+                                    target.stop(force=True)
+                                except Exception:
+                                    pass
                         self.book.plans.clear()
                         return {"ok": True, "stopped": True, "forced": True}
                 raise BridgeError("session_busy", "another operation is running", lease=self.lease)
+            mutating = op not in READ_ONLY_OPS
+            with self._lease_lock:
+                epoch0 = self._stop_epoch
             try:
-                if op not in READ_ONLY_OPS:
+                if mutating:
                     self._take_lease(client)
-                with self._lease_lock:
-                    self._in_flight_client = client
-                sess_before = self.session
+                    with self._lease_lock:
+                        self._in_flight_client = client
                 res = fn(**args)
-                if op not in ("stop", "start") and sess_before is not None and sess_before.stopped:
+                with self._lease_lock:
+                    stopped_mid = (self._stop_epoch != epoch0)
+                if op != "stop" and stopped_mid:
                     raise BridgeError("unknown_outcome", "session was stopped mid-operation")
+            except BridgeError as e:
+                with self._lease_lock:
+                    stopped_mid = (self._stop_epoch != epoch0)
+                if op != "stop" and mutating and stopped_mid and e.code != "unknown_outcome":
+                    raise BridgeError("unknown_outcome", "session was stopped mid-operation",
+                                      original_error=e.code) from None
+                raise
             finally:
                 with self._lease_lock:
-                    if self._in_flight_client == client:
+                    if mutating and self._in_flight_client == client:
                         self._in_flight_client = None
-                    if self.lease and self.lease["client"] == client:
+                    if mutating and self.lease and self.lease["client"] == client:
                         self.lease["expires"] = time.time() + LEASE_TTL
                 self.lock.release()
             if isinstance(res, dict) and "ok" not in res:
@@ -195,7 +212,20 @@ class Bridge:
             self.session = None
         helper = self.helper_factory() if self.helper_factory else None
         s = Session(self.cfg, helper=helper)
-        info = s.attach(pid) if attach else s.start(visible=visible)
+        with self._lease_lock:
+            epoch0 = self._stop_epoch
+            self._starting_session = s
+        try:
+            info = s.attach(pid) if attach else s.start(visible=visible)
+        finally:
+            with self._lease_lock:
+                if self._starting_session is s:
+                    self._starting_session = None
+        with self._lease_lock:
+            aborted = (self._stop_epoch != epoch0) or s.stopped
+        if aborted:
+            s.stop(force=True)
+            raise BridgeError("unknown_outcome", "session was stopped during start")
         self.session = s
         out = {"started": not attach, "redact_vin": s.redact_vin, "vcds_version": s.vcds_version,
                "tested_vcds_version": TESTED_VCDS_VERSION, **info}
@@ -259,6 +289,8 @@ class Bridge:
         return (user_confirmed is True) or (self.session is not None and self.session.access == "full")
 
     def op_stop(self) -> dict:
+        with self._lease_lock:
+            self._stop_epoch += 1
         if self.session:
             self.session.stop()
         self.session = None

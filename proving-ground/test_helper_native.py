@@ -75,21 +75,15 @@ def test_helper_ping_version_and_json_fuzz_survival():
             resp = ask(line)
             assert isinstance(resp, dict) and "ok" in resp
 
-        # 3. Line > 65536 bytes: helper must stay alive and still answer ping afterwards
-        proc.stdin.write('{"op":"ping","pad":"' + ("A" * 70000) + '"}\n')
-        proc.stdin.flush()
-        proc.stdin.write('{"op":"ping"}\n')
-        proc.stdin.flush()
-        got_ping = False
-        for _ in range(5):
-            out = proc.stdout.readline()
-            if not out:
-                break
-            d = json.loads(out)
-            if d.get("ok") and "version" in d:
-                got_ping = True
-                break
-        assert got_ping, "helper did not recover after >64KB line"
+        # 3. Line > 65536 bytes must drain and emit EXACTLY ONE bad_request (never desync IPC)
+        over = ask('{"op":"ping","pad":"' + ("A" * 70000) + '"}')
+        assert over["ok"] is False and over["error"] == "bad_request", over
+        after = ask('{"op":"ping"}')
+        assert after["ok"] is True and "version" in after, after
+
+        # 4. Overlong op/string fields must stay NUL-terminated and never crash
+        long_op = ask('{"op":"' + ("x" * 3000) + '"}')
+        assert long_op["ok"] is False and long_op["error"] == "bad_request", long_op
     finally:
         proc.terminate()
         try:

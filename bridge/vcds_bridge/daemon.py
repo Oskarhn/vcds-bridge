@@ -49,15 +49,27 @@ def _private_runtime_dir() -> Path:
 
 
 def authkey() -> bytes:
-    p = state_dir() / f"daemon{_suffix()}.key"
+    d = state_dir()
+    p = d / f"daemon{_suffix()}.key"
     if not p.exists():
+        tmp = d / f".daemon{_suffix()}.key.{os.getpid()}.{secrets.token_hex(4)}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as f:
                 f.write(secrets.token_bytes(32))
-        except FileExistsError:
-            pass
-    return p.read_bytes()
+            try:
+                os.link(tmp, p)
+            except FileExistsError:
+                pass
+        finally:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+    key = p.read_bytes()
+    if len(key) != 32:
+        raise BridgeError("bad_request", f"corrupt daemon key at {p} (expected 32 bytes, got {len(key)})")
+    return key
 
 
 def _acquire_daemon_lock():

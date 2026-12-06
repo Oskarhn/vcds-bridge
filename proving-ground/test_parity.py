@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from vcds_bridge.errors import BridgeError
-from vcds_bridge.flows import addr
-from vcds_bridge.parsers import VIN_RE
-from vcds_bridge.screens import Control, Screen
+from vcds_bridge.flows import _set_field, addr
+from vcds_bridge.parsers import VIN_RE, redact_license, redact_vins
+from vcds_bridge.screens import Control, Screen, control_risk
 
 
 def test_address_normalization_accepts_common_formats_and_rejects_bad():
@@ -71,3 +71,65 @@ def test_no_real_vins_in_any_git_tracked_text_file():
             if not m.endswith("000000") and "XXXXXXXX" not in m and m not in ("WAUZZZ4F05N012345", "0A1B2C3D4E5F60718"):
                 leaks.append((rel, m))
     assert leaks == [], f"unredacted VIN(s) in git-tracked files: {leaks}"
+
+
+def test_options_screen_gates_save_and_apply_as_write():
+    opt = Screen(hwnd=20, title="VCDS: Program Options", screen_id="options", risk="config",
+                 owner=0, enabled=True, modal_over=None, controls=[])
+    def btn(txt):
+        return Control(hwnd=1, window=20, cls="Button", text=txt, id=1,
+                       visible=True, enabled=True, rect=[0, 0, 80, 24], kind="push")
+    assert control_risk(opt, btn("Test")) == "navigate"
+    assert control_risk(opt, btn("Cancel")) == "navigate"
+    assert control_risk(opt, btn("Save")) == "write"
+    assert control_risk(opt, btn("Apply")) == "write"
+
+
+def test_lowercase_vin_and_always_on_license_redaction():
+    # Lowercase VIN is redacted; mixed-case base64 token is not a VIN.
+    s = "vin=wvwzzz3czce000000 tok=eWgv2Svx4DRUeuDEn serial=abc123-def456-1234-5678-90ab-cdef Registered to: Test User"
+    masked = redact_vins(s)
+    assert "wvwzzz3czce000000" not in masked
+    assert "eWgv2Svx4DRUeuDEn" in masked
+    assert "abc123-def456" not in masked
+    assert "Test User" not in masked
+    # Even when VIN display is enabled (show_vin), license serial & owner PII stay redacted.
+    lic_only = redact_license(s)
+    assert "wvwzzz3czce000000" in lic_only
+    assert "abc123-def456" not in lic_only
+    assert "Test User" not in lic_only
+
+
+def test_set_field_fails_closed_on_context_hint_miss(make_bridge):
+    b = make_bridge()
+    e1 = Control(hwnd=101, window=30, cls="Edit", text="12345", id=1,
+                 visible=True, enabled=True, rect=[10, 10, 100, 30], kind="edit", context="Workshop Code")
+    scr = Screen(hwnd=30, title="VCDS: Recode Module", screen_id="coding", risk="write",
+                 owner=0, enabled=True, modal_over=None, controls=[e1])
+    b.session.screens = [scr]
+    with pytest.raises(BridgeError) as e:
+        _set_field(b.session, "coding", "0000173", context_hint="new coding", fresh=True)
+    assert e.value.code == "not_found"
+
+
+def test_revalidate_rejects_stale_snapshot_id_and_op_read_bounds(make_bridge):
+    b = make_bridge()
+    b.session.snapshot()
+    s = b.session.active()
+    btn = next(c for c in s.controls if c.kind == "push")
+    with pytest.raises(BridgeError) as e:
+        b.session.revalidate(btn.ref, snapshot_id=b.session.generation - 1, fresh=True)
+    assert e.value.code == "stale_view"
+
+    for bad in ({"offset": -1}, {"limit": 0}, {"limit": 2001}, {"offset": True}, {"limit": False}):
+        r = b.handle("read", {"ref": btn.ref, **bad})
+        assert not r["ok"] and r["error"] == "bad_request", (bad, r)
+
+
+def test_op_stop_clears_approval_book(make_bridge):
+    b = make_bridge()
+    plan = b.handle("change", {"action": "prepare", "kind": "coding", "module": "53",
+                               "params": {"new_coding": "0000173"}})
+    assert plan["ok"] and b.book.plans
+    assert b.handle("stop", {})["ok"]
+    assert not b.book.plans

@@ -11,7 +11,7 @@ from mcp.server import MCPServer
 
 from .daemon import DaemonClient
 from .errors import BridgeError
-from .parsers import redact_vins
+from .parsers import redact_license, redact_vins
 
 logging.basicConfig(stream=sys.stderr, level=logging.INFO)
 
@@ -57,7 +57,7 @@ def call(op: str, **args) -> dict[str, Any]:
                 elif op == "stop" and res.get("stopped"):
                     _last_session = None
                     _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
-            return redact_vins(res) if _redact_vin else res
+            return redact_vins(res) if _redact_vin else redact_license(res)
         except (EOFError, OSError):
             _client = None
             return BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; the outcome is unknown, "

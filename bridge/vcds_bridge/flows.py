@@ -698,6 +698,21 @@ def _adaptation_values(scr: Screen) -> dict:
     return out
 
 
+def _read_all_rows(sess: Session, ref: str, page: int = 2000) -> list[str]:
+    """Read every row from a ComboBox/ListBox/ListView, paginating past the 2000-row helper cap."""
+    rows: list[str] = []
+    offset = 0
+    while True:
+        r = sess.read_control(ref, offset, page)
+        chunk = [row[0] for row in r.get("rows", [])]
+        rows.extend(chunk)
+        total = int(r.get("total") or 0)
+        offset += len(chunk)
+        if not chunk or offset >= total:
+            break
+    return rows
+
+
 def adaptation_read(sess: Session, address: str, channel: str | None = None) -> dict:
     """List the documented adaptation channels, or read one (by name or number) without writing."""
     a = addr(address)
@@ -707,7 +722,7 @@ def adaptation_read(sess: Session, address: str, channel: str | None = None) -> 
             raise BridgeError("bad_request", "adaptation channel numbers are 0..255")
         number = f"{int(channel):02d}"
     _to_controller(sess, a)
-    _press_function(sess, "Adaptation - 10", a, settle=1.5)
+    _press_function(sess, "Adaptation - 10", a, settle=0)
     scr = _wait_screen(sess, {"adaptation", "message"}, 30, "Adaptation screen")
     if scr.screen_id == "message":
         _raise_for_message(sess, scr, a)
@@ -717,7 +732,7 @@ def adaptation_read(sess: Session, address: str, channel: str | None = None) -> 
                       and (not uds or c.context.lower().startswith("channel"))), None)
         if combo is None:
             combo = next(c for c in scr.controls if c.kind == "combobox" and c.visible)
-        rows = [r[0] for r in sess.read_control(combo.ref, 0, 2000)["rows"]]
+        rows = _read_all_rows(sess, combo.ref)
         names = [r for r in rows if not ADAPT_PLACEHOLDER.match(r)]
         if channel is None:
             return {"ok": True, "address": a, "uds": uds, "channels": names, "source": "control_text"}
@@ -773,7 +788,7 @@ def module_read(sess: Session, address: str, function: str) -> dict:
     label, sid = READ_FUNCTIONS[function]
     a = addr(address)
     _to_controller(sess, a)
-    _press_function(sess, label, a, settle=1.0)
+    _press_function(sess, label, a, settle=0)
     scr = _wait_screen(sess, {sid, "message"}, 30, label)
     if scr.screen_id == "message":
         _raise_for_message(sess, scr, a)
@@ -945,7 +960,13 @@ def measure_log(sess: Session, seconds: float = 10.0) -> dict:
     dlg = _wait_screen(sess, {"log"}, 15, "Log dialog")
     # VCDS reuses the default file name and appends to it: remember where this run's data begins.
     named = next((c.text.strip() for c in dlg.controls if c.kind == "edit" and c.text.strip()), "")
-    target = sess.cfg.vcds_dir() / named.replace("\\", "/") if named and sess.cfg.vcds_dir() else None
+    vdir = sess.cfg.vcds_dir()
+    target = None
+    if named and vdir:
+        cand = (vdir / named.replace("\\", "/")).resolve()
+        logs_root = (vdir / "Logs").resolve()
+        if cand.is_relative_to(logs_root):
+            target = cand
     offset = target.stat().st_size if target and target.is_file() else 0
     sess.press("Start", screen="log", settle=0, fresh=True)
     pause(seconds)
@@ -1132,7 +1153,11 @@ def _set_field(sess: Session, screen_id: str, value: str, context_hint: str | No
     edits = [c for c in scr.controls if c.kind == "edit" and c.visible and c.enabled]
     if context_hint:
         hint = context_hint.lower()
-        edits = [c for c in edits if hint in _field_hint_text(scr, c)] or edits
+        matched = [c for c in edits if hint in _field_hint_text(scr, c)]
+        if not matched:
+            raise BridgeError("not_found", f"no editable field matching {context_hint!r} on {screen_id}",
+                              candidates=[{"ref": c.ref, "context": c.context, "text": c.text} for c in edits])
+        edits = matched
     if len(edits) != 1:
         raise BridgeError("ambiguous_control", f"{len(edits)} editable fields on {screen_id}",
                           candidates=[{"ref": c.ref, "context": c.context, "text": c.text} for c in edits])
@@ -1160,7 +1185,7 @@ def _select_item(sess: Session, screen_id: str, wanted: str, *, fresh: bool = Tr
     scr = sess.find(screen_id)
     for c in scr.controls:
         if c.kind in ("combobox", "listbox") and c.visible:
-            rows = [r[0] for r in sess.read_control(c.ref, 0, 2000)["rows"]]
+            rows = _read_all_rows(sess, c.ref)
             idx = _match_row(rows, wanted, screen_id)
             sess.act("select", c.ref, index=idx, settle=1.0, fresh=True)
             return rows[idx]
@@ -1187,12 +1212,13 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
                           f"controller part number changed ({expected_pn!r} -> {actual_pn!r}); prepare a new plan")
     if plan.kind == "coding":
         before["controller"] = getattr(sess, "current_module", {})
-        _press_function(sess, "Coding - 07", plan.module, settle=1.5)
+        _press_function(sess, "Coding - 07", plan.module, settle=0)
         scr = _wait_screen(sess, {"coding", "long_coding"}, 20, "Coding screen")
         before["coding_screen_text"] = [c.text for c in scr.controls if c.kind == "edit"]
         # Long Coding shows both "Current coding:" and "New coding:" edits; Short Coding shows "Software Coding".
         edits = [c for c in scr.controls if c.kind == "edit" and c.visible and c.enabled]
-        hint = "new coding" if any("new coding" in _field_hint_text(scr, e) for e in edits) else "coding"
+        hint = ("new coding" if any("new coding" in _field_hint_text(scr, e) for e in edits)
+                else ("coding" if len(edits) > 1 else None))
         _set_field(sess, scr.screen_id, str(p["new_coding"]), context_hint=hint)
         sess.press("Do It!", screen=scr.screen_id, approved=True, settle=2.0, fresh=True)
         result = _after_commit(sess)

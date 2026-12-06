@@ -228,16 +228,18 @@ class Bridge:
             self.session.stop()
         self.session = None
         self.lease = None
+        self.book.plans.clear()
         return {"stopped": True}
 
     def op_lease(self, action: str = "status", *, client: str) -> dict:
-        if action == "release":
-            self.release_lease(client)
+        if action == "release" and self.lease and self.lease["client"] == client:
+            self.lease = None
         return {"lease": self.lease}
 
     def release_lease(self, client: str) -> None:
-        if self.lease and self.lease["client"] == client:
-            self.lease = None
+        with self.lock:
+            if self.lease and self.lease["client"] == client:
+                self.lease = None
 
     # ------------------------------------------------------------- UI ops
     def op_inspect(self, screen: str | None = None, include_static: bool = True) -> dict:
@@ -264,6 +266,10 @@ class Bridge:
         return s.act(action, ref, snapshot_id=snapshot_id, fresh=fresh, approved=self._consent(user_confirmed), **extra)
 
     def op_read(self, ref: str, offset: int = 0, limit: int = 200) -> dict:
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise BridgeError("bad_request", "offset must be a non-negative integer")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 2000:
+            raise BridgeError("bad_request", "limit must be an integer between 1 and 2000")
         return self._sess().read_control(ref, offset, limit)
 
     def op_screenshot(self, ref: str | None = None) -> dict:

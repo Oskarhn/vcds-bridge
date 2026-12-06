@@ -78,12 +78,21 @@ class HelperProcess:
         self._start()
 
     def kill(self) -> None:
-        if self._proc and self._proc.poll() is None:
-            self._proc.kill()
+        proc = self._proc
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.kill()
             try:
-                self._proc.wait(timeout=5)
+                proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
     def close(self) -> None:
         if self.alive:

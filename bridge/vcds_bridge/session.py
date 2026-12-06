@@ -35,7 +35,7 @@ BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
 MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 TESTED_VCDS_VERSION = "26.9.0"
-MIN_HELPER_VERSION = (0, 6, 2)
+MIN_HELPER_VERSION = (0, 6, 3)
 VCDS_RELEASE_RE = re.compile(r"\bRelease\s+(\d+\.\d+(?:\.\d+)?)\b", re.I)
 NON_ENGLISH_VCDS_RE = re.compile(r"Hauptbildschirm|Steuergeräte|Fehlerspeicher|Écran Principal|Sélection", re.I)
 
@@ -456,6 +456,8 @@ class Session:
         raise BridgeError("stale_view", f"{ref} is not in the current snapshot")
 
     def revalidate(self, ref: str, snapshot_id: int | None, *, fresh: bool = False) -> tuple[Screen, Control]:
+        if snapshot_id is not None and snapshot_id != self.generation:
+            raise BridgeError("stale_view", f"snapshot {snapshot_id} is stale (current is {self.generation})")
         old_sig = None
         try:
             _, c0 = self.control(ref)

@@ -22,10 +22,11 @@
 #include <string.h>
 #include <wchar.h>
 
-#define HELPER_VERSION "0.6.2"
+#define HELPER_VERSION "0.6.3"
 #define MSG_TIMEOUT_MS 1500
 
 static DWORD g_pid = 0;
+static HANDLE g_proc = NULL;
 
 /* ------------------------------------------------------------------ output */
 
@@ -80,8 +81,17 @@ static void sb_wstr(sbuf *s, const WCHAR *w) {
     sb_puts(s, "\"");
 }
 static void sb_astr(sbuf *s, const char *a) {
+    if (!a) { sb_puts(s, "\"\""); return; }
     WCHAR w[2048];
-    MultiByteToWideChar(CP_UTF8, 0, a, -1, w, 2048);
+    int n = MultiByteToWideChar(CP_UTF8, 0, a, -1, w, 2048);
+    if (n <= 0) {
+        size_t alen = strlen(a);
+        if (alen > 2047) alen = 2047;
+        n = MultiByteToWideChar(CP_UTF8, 0, a, (int)alen, w, 2047);
+        w[n > 0 ? n : 0] = 0;
+    } else {
+        w[2047] = 0;
+    }
     sb_wstr(s, w);
 }
 static void emit(sbuf *s) {
@@ -141,6 +151,8 @@ static int is_hex(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 static int jstr(const char *line, const char *key, WCHAR *out, int cap) {
+    if (!out || cap <= 0) return 0;
+    out[0] = 0;
     const char *p = jfind(line, key);
     if (!p || *p != '"') return 0;
     p++;
@@ -169,7 +181,14 @@ static int jstr(const char *line, const char *key, WCHAR *out, int cap) {
         } else tmp[n++] = *p++;
     }
     tmp[n] = 0;
-    MultiByteToWideChar(CP_UTF8, 0, tmp, -1, out, cap);
+    int got = MultiByteToWideChar(CP_UTF8, 0, tmp, -1, out, cap);
+    if (got <= 0) {
+        int trunc = n < cap - 1 ? n : cap - 1;
+        got = trunc > 0 ? MultiByteToWideChar(CP_UTF8, 0, tmp, trunc, out, cap - 1) : 0;
+        out[got > 0 && got < cap ? got : 0] = 0;
+    } else {
+        out[cap - 1] = 0;
+    }
     return 1;
 }
 static long long jint(const char *line, const char *key, long long def) {
@@ -185,15 +204,20 @@ static long long jint(const char *line, const char *key, long long def) {
 
 static WCHAR g_vcds_dir[MAX_PATH] = {0};
 
+static int bound_alive(void) {
+    DWORD code = 0;
+    return g_pid && g_proc && GetExitCodeProcess(g_proc, &code) && code == STILL_ACTIVE;
+}
+
 static int is_vcds_window(HWND h) {
     DWORD pid = 0;
-    if (!h || !IsWindow(h)) return 0;
+    if (!h || !IsWindow(h) || !bound_alive()) return 0;
     GetWindowThreadProcessId(h, &pid);
-    return g_pid && pid == g_pid;
+    return pid == g_pid;
 }
 
 static int is_lcode_pid(DWORD pid) {
-    if (!pid || !g_pid) return 0;
+    if (!pid || !bound_alive()) return 0;
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!p) return 0;
     WCHAR path[MAX_PATH];
@@ -213,9 +237,9 @@ static int is_lcode_pid(DWORD pid) {
 
 static int owned(HWND h) {
     DWORD pid = 0;
-    if (!h || !IsWindow(h)) return 0;
+    if (!h || !IsWindow(h) || !bound_alive()) return 0;
     GetWindowThreadProcessId(h, &pid);
-    return g_pid && (pid == g_pid || is_lcode_pid(pid));
+    return pid == g_pid || is_lcode_pid(pid);
 }
 
 static int root_enabled(HWND h) {
@@ -465,8 +489,9 @@ static void op_bind(const char *line) {
             }
         }
     }
-    CloseHandle(p);
-    if (code != STILL_ACTIVE) { reply_error("no_process", "process has exited"); return; }
+    if (code != STILL_ACTIVE) { CloseHandle(p); reply_error("no_process", "process has exited"); return; }
+    if (g_proc) CloseHandle(g_proc);
+    g_proc = p;
     g_pid = pid;
     wcsncpy(g_vcds_dir, dir, MAX_PATH - 1);
     g_vcds_dir[MAX_PATH - 1] = 0;
@@ -478,7 +503,7 @@ typedef struct { sbuf *s; int first; DWORD busy_tid; } topctx;
 static BOOL CALLBACK top_cb(HWND h, LPARAM lp) {
     topctx *c = (topctx *)lp;
     if (!owned(h)) return TRUE;
-    WCHAR title[512], cls[128] = {0};
+    WCHAR title[512] = {0}, cls[128] = {0};
     GetWindowTextW(h, title, 512);
     GetClassNameW(h, cls, 128);
     RECT r = {0};
@@ -630,7 +655,10 @@ static void op_set_text(const char *line) {
     if (!IsWindowVisible(h) || !IsWindowEnabled(h) || !root_enabled(h)) {
         reply_error("not_actionable", "control or its window is hidden or disabled"); return;
     }
-    if (GetWindowLongW(h, GWL_STYLE) & ES_READONLY) {
+    WCHAR cls[64] = {0};
+    GetClassNameW(h, cls, 64);
+    if ((!_wcsicmp(cls, L"Edit") || !_wcsnicmp(cls, L"RichEdit", 8)) &&
+        (GetWindowLongW(h, GWL_STYLE) & ES_READONLY)) {
         reply_error("not_actionable", "edit control is read-only"); return;
     }
     jstr(line, "text", text, 4096);
@@ -708,6 +736,7 @@ static void op_items(const char *line) {
     int off = (int)jint(line, "offset", 0), lim = (int)jint(line, "limit", 200);
     if (off < 0) off = 0;
     if (lim < 0) lim = 0;
+    if (lim > 2000) lim = 2000;
     WCHAR cls[64] = {0};
     GetClassNameW(h, cls, 64);
     sbuf s = {0};
@@ -717,14 +746,15 @@ static void op_items(const char *line) {
         send_to(h, combo ? CB_GETCOUNT : LB_GETCOUNT, 0, 0, &count);
         sb_printf(&s, "{\"ok\":true,\"source\":\"%s\",\"total\":%lld,\"offset\":%d,\"rows\":[",
                   combo ? "CB_GETLBTEXT" : "LB_GETTEXT", (long long)count, off);
-        for (int i = off; i < count && i < off + lim; i++) {
+        for (int i = off; i < count && (i - off) < lim; i++) {
+            if (g_quiet) break;
             LRESULT len = 0;
             send_to(h, combo ? CB_GETLBTEXTLEN : LB_GETTEXTLEN, i, 0, &len);
             WCHAR *buf = calloc((size_t)(len > 0 ? len : 0) + 2, sizeof(WCHAR));
-            if (len >= 0) send_to(h, combo ? CB_GETLBTEXT : LB_GETTEXT, i, (LPARAM)buf, NULL);
+            if (buf && len >= 0) send_to(h, combo ? CB_GETLBTEXT : LB_GETTEXT, i, (LPARAM)buf, NULL);
             if (i > off) sb_puts(&s, ",");
             sb_puts(&s, "[");
-            sb_wstr(&s, buf);
+            sb_wstr(&s, buf ? buf : L"");
             sb_puts(&s, "]");
             free(buf);
         }
@@ -769,7 +799,8 @@ static void op_items(const char *line) {
         sb_wstr(&s, txt);
     }
     sb_puts(&s, "],\"rows\":[");
-    for (int i = off; i < count && i < off + lim; i++) {
+    for (int i = off; i < count && (i - off) < lim; i++) {
+        if (g_quiet) break;
         if (i > off) sb_puts(&s, ",");
         sb_puts(&s, "[");
         for (int c = 0; c < cols; c++) {
@@ -800,7 +831,8 @@ static void op_items(const char *line) {
     send_to(h, LVM_GETEXTENDEDLISTVIEWSTYLE, 0, 0, &ex);
     if (ex & LVS_EX_CHECKBOXES) {
         sb_puts(&s, ",\"checked\":[");
-        for (int i = off; i < count && i < off + lim; i++) {
+        for (int i = off; i < count && (i - off) < lim; i++) {
+            if (g_quiet) break;
             LRESULT st = 0;
             send_to(h, LVM_GETITEMSTATE, i, LVIS_STATEIMAGEMASK, &st);
             sb_printf(&s, "%s%d", i > off ? "," : "", ((st & LVIS_STATEIMAGEMASK) >> 12) == 2);
@@ -1158,6 +1190,13 @@ int main(void) {
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);
     fprintf(stderr, "vcdshelper %s ready\n", HELPER_VERSION);
     while (fgets(line, 65536, stdin)) {
+        size_t llen = strlen(line);
+        if (llen == 65535 && line[llen - 1] != '\n') {
+            int ch;
+            while ((ch = fgetc(stdin)) != EOF && ch != '\n') {}
+            reply_error("bad_request", "request line exceeds 64KB limit");
+            continue;
+        }
         WCHAR op[64] = {0};
         if (!jstr(line, "op", op, 64)) { reply_error("bad_request", "missing op"); continue; }
         g_quiet = 0;  /* every op starts by talking to VCDS normally */

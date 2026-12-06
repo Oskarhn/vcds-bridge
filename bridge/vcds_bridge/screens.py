@@ -85,7 +85,7 @@ OBD_READ_MODES = re.compile(r"^mode (1|1-01|2|3|5|6|7|9|a)\b", re.I)
 # Buttons that are harmless only on one screen (seen live on 26.9.0 or described by Ross-Tech).
 SCREEN_BUTTONS = {
     "autoscan": {"clear"}, "amv_selector": {"clear"},  # Ross-Tech: [Clear] only empties the view/filter
-    "options": {"test", "apply"},  # port test, local settings
+    "options": {"test"},  # port test only; Save/Apply change local VCDS config and stay gated as write
     "session_log_close": {"yes", "no"},  # closes or keeps the local log file
     "port_test_result": {"ok"},  # information window (see plain_box below)
     "save_dialog": {"ok"},  # its exact shape is checked in classify_window
@@ -306,17 +306,17 @@ def control_risk(screen: Screen, c: Control) -> str:
         return "navigate"
     if NAV_BUTTONS.match(label) or READ_TOOLS.match(label):
         return "navigate"
-    if ALWAYS_WRITE.search(label) and not (screen.screen_id == "options" and label.lower() in ("test", "apply")):
+    if ALWAYS_WRITE.search(label) and not (screen.screen_id == "options" and label.lower() == "test"):
         return "write"
     if screen.screen_id == "controller" and OPEN_FUNCTION_BUTTONS.match(label):
         return "navigate"
     if screen.screen_id == "coding" and label.lower() == "long coding helper":
         return "navigate"
-    if screen.risk in ("read", "navigate", "config") and (
-            READ_SCREEN_BUTTONS.match(label)
-            or (label.lower() in SCREEN_BUTTONS.get(screen.screen_id, ())
-                and (screen.screen_id not in PLAIN_BOX_SCREENS or plain_box(screen)))
-            or (screen.screen_id == "obd2" and OBD_READ_MODES.match(label))):
+    if (screen.risk in ("read", "navigate") and READ_SCREEN_BUTTONS.match(label)) or (
+            screen.risk in ("read", "navigate", "config") and (
+                (label.lower() in SCREEN_BUTTONS.get(screen.screen_id, ())
+                 and (screen.screen_id not in PLAIN_BOX_SCREENS or plain_box(screen)))
+                or (screen.screen_id == "obd2" and OBD_READ_MODES.match(label)))):
         return "navigate"
     if screen.screen_id == "adaptation" and adaptation_reads(screen, c):
         return "navigate"

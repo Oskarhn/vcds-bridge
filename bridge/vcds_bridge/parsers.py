@@ -277,9 +277,13 @@ def parse_measure_csv(text: str) -> dict:
 # ------------------------------------------------------------- live values
 
 
-# 17 characters, no I/O/Q, at least one letter and one digit (ISO 3779 VIN shape).
-VIN_RE = re.compile(r"(?<![A-Za-z0-9])(?=[A-HJ-NPR-Z0-9]*[A-HJ-NPR-Z])(?=[A-HJ-NPR-Z0-9]*[0-9])"
-                    r"[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])")
+# 17 characters, no I/O/Q, at least one letter and one digit (ISO 3779 VIN shape; all-upper or all-lower, not mixed-case base64).
+VIN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"(?=[A-HJ-NPR-Z0-9]*[A-HJ-NPR-Z])(?=[A-HJ-NPR-Z0-9]*[0-9])[A-HJ-NPR-Z0-9]{17}"
+    r"|(?=[a-hj-npr-z0-9]*[a-hj-npr-z])(?=[a-hj-npr-z0-9]*[0-9])[a-hj-npr-z0-9]{17}"
+    r")(?![A-Za-z0-9])"
+)
 
 
 def redact_vin(vin: str | None) -> str | None:
@@ -288,6 +292,17 @@ def redact_vin(vin: str | None) -> str | None:
 
 # VCDS's About screen: the license serial and the owner's name and town.
 LICENSE_RE = re.compile(r"(?<![\w-])[a-z0-9]{6,7}(?:-[a-z0-9]{4,6}){5}(?![\w-])|(?<=Registered to:)[^\n]*", re.I)
+
+
+def redact_license(obj):
+    """Always mask Ross-Tech license serials and owner PII, even when VIN display is enabled."""
+    if isinstance(obj, str):
+        return LICENSE_RE.sub(" [redacted]", obj)
+    if isinstance(obj, dict):
+        return {k: redact_license(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [redact_license(v) for v in obj]
+    return obj
 
 
 def redact_vins(obj):

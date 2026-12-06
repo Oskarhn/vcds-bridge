@@ -84,7 +84,7 @@ def _wait_screen(sess: Session, ids: set[str], timeout: float, what: str, *, che
     def pred(s: Session):
         act = s.active()
         return act if act and act.screen_id in ids else None
-    return sess.wait_for(pred, timeout, what=what, check_current=check_current)
+    return sess.wait_for(pred, timeout, interval=0.25, what=what, check_current=check_current)
 
 
 def _message_text(s: Screen) -> str:
@@ -488,7 +488,8 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900) ->
             "export_matches_screen": diff_at is None if export else None,
             "first_difference_line": diff_at, "screen_lines": len(shown), "export_scan_lines": len(saved),
             "export_header_lines": head,
-            "chassis_selected": chosen, "screenshot": shot["path"], "vin_redacted": redact_vin(parsed["vin"]),
+            "chassis_selected": chosen, "screenshot": shot["path"], "vin": parsed["vin"],
+            "vin_redacted": redact_vin(parsed["vin"]),
             "chassis": parsed["chassis"], "complete": parsed["complete"], "end": parsed["end"],
             "module_count": parsed["module_count"], "fault_total": parsed["fault_total"],
             "unreachable": reach,
@@ -957,7 +958,7 @@ REQUIRED_PARAMS = {
 def vehicle_identity(sess: Session) -> dict:
     v = sess.vehicle or {}
     fields = (getattr(sess, "current_module", {}) or {}).get("controller_fields", {})
-    return {"session": sess.id, "vin_redacted": redact_vin(v.get("vin")),
+    return {"session": sess.id, "vin": v.get("vin"), "vin_redacted": redact_vin(v.get("vin")),
             "vin_hash": hashlib.sha256(v["vin"].encode()).hexdigest()[:12] if v.get("vin") else None,
             "part_no": fields.get("VAG Number") or fields.get("Part No")}
 

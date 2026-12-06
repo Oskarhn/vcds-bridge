@@ -333,3 +333,40 @@ def test_license_serial_and_owner_never_reach_the_agent():
     labels = [c["label"] for c in out["controls"]]
     assert "000123" not in labels[0] and "Nordmann" not in labels[1]
     assert labels[1].startswith("Registered to:") and labels[2] == "Release 26.9.0 x64"
+
+
+def test_classify_window_falls_back_to_control_fingerprint_on_renamed_titles():
+    # If a future VCDS update renames a window title, control fingerprints still classify known screens,
+    # while genuinely unknown dialogs continue to fail closed.
+    from vcds_bridge.screens import classify_window
+    assert classify_window("VCDS 27 Home", ["Select", "Auto-Scan", "Options", "Exit"],
+                           control_kinds=["push"]) == ("main", "read")
+    assert classify_window("Live Data", ["Switch To Basic Settings", "Go!", "Done, Go Back"],
+                           control_kinds=["push", "edit"]) == ("measuring_blocks", "read")
+    assert classify_window("Service Mode", ["Switch To Meas. Blocks", "Go!", "Done, Go Back"],
+                           control_kinds=["push", "edit"]) == ("basic_settings", "write")
+    assert classify_window("ECU DTCs", ["Clear Codes - 05", "Copy Codes", "Done, Go Back"],
+                           control_kinds=["push", "listbox"]) == ("fault_codes", "read")
+    assert classify_window("Channel Config", ["Read", "Test", "Save", "Done, Go Back"],
+                           control_kinds=["push", "combobox", "edit"]) == ("adaptation", "write")
+    assert classify_window("Brand New Dialog", ["Flash ECU", "Cancel"],
+                           control_kinds=["push"]) == ("unknown", "unknown")
+
+
+def test_no_real_vins_in_repo_fixtures_and_logbook():
+    # Real VINs belong in the user's local runs and chat, never committed into the Git repository.
+    from pathlib import Path
+    from vcds_bridge.parsers import VIN_RE
+    root = Path(__file__).resolve().parent.parent
+    leaks = []
+    for folder in (root / "proving-ground" / "fixtures", root / "logbook"):
+        if not folder.exists():
+            continue
+        for p in folder.rglob("*"):
+            if not p.is_file() or p.suffix.lower() in (".png", ".jpg", ".bmp", ".exe"):
+                continue
+            text = p.read_text(errors="ignore")
+            for m in VIN_RE.findall(text):
+                if not m.endswith("000000"):
+                    leaks.append((str(p.relative_to(root)), m))
+    assert leaks == [], f"unredacted VIN(s) found in repo: {leaks}"

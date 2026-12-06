@@ -61,8 +61,10 @@ def call(op: str, **args) -> dict[str, Any]:
         try:
             if _client is None:
                 _client = DaemonClient(os.environ.get("VCDS_BRIDGE_CLIENT", f"mcp-{os.getpid()}"))
-            # Agent output leaves this PC: no VIN in it (the local CLI shows everything).
-            return redact_vins(_client.call(op, **{k: v for k, v in args.items() if v is not None}))
+            res = _client.call(op, **{k: v for k, v in args.items() if v is not None})
+            # Real VINs are kept by default so the user and agent can identify each car;
+            # set VCDS_BRIDGE_REDACT_VIN=1 to mask VINs and license serials in MCP output.
+            return redact_vins(res) if os.environ.get("VCDS_BRIDGE_REDACT_VIN") == "1" else res
         except (EOFError, OSError):
             _client = None
             return BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; the outcome is unknown, "

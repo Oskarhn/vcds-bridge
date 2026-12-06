@@ -51,7 +51,7 @@ class ChangePlan:
         v = self.vehicle
         lines = [
             f"Plan {self.plan_id}  (digest {self.digest()})",
-            f"Vehicle session: {v.get('session')}  VIN: {v.get('vin_redacted') or 'unknown'}",
+            f"Vehicle session: {v.get('session')}  VIN: {v.get('vin') or v.get('vin_redacted') or 'unknown'}",
             f"Module: {self.module or '-'}   Part No: {v.get('part_no') or 'unknown'}",
             f"VCDS function: {self.vcds_function}",
             "Parameters: " + json.dumps(self.params, ensure_ascii=False),

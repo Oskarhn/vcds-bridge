@@ -162,6 +162,26 @@ def classify_window(title: str, control_texts: list[str], *, control_kinds: list
             if sid == "basic_settings" and "switch to basic settings" in (x.lower() for x in texts):
                 return "measuring_blocks", "read"
             return sid, risk
+    # Fallback by control fingerprint: keeps working if a future VCDS update changes a window title.
+    kinds = set(control_kinds or [])
+    if {"select", "auto-scan", "options"} <= labels:
+        return "main", "read"
+    if "switch to basic settings" in labels:
+        return "measuring_blocks", "read"
+    if "switch to meas. blocks" in labels or "switch to measuring blocks" in labels:
+        return "basic_settings", "write"
+    if {"read", "test", "save"} <= labels and "combobox" in kinds:
+        return "adaptation", "write"
+    if "do it!" in labels and "long coding helper" in labels:
+        return "coding", "write"
+    if any(CLEAR_CODES.match(x) for x in labels) and ("done, go back" in labels or "copy codes" in labels):
+        return "fault_codes", "read"
+    if "start" in labels and "clear" in labels and ("save" in labels or "copy" in labels) and "combobox" in kinds:
+        return "autoscan", "read"
+    if "log" in labels and "listview" in kinds and "done, go back" in labels:
+        return "amv", "read"
+    if "gateway installation list" in labels or "controller channel map" in labels:
+        return "applications", "write"
     low_texts = [x.lower() for x in texts if x]
     # Standard Win32 MessageBox (titled or untitled): only Statics and standard dialog buttons.
     if (control_kinds and all(k in ("static", "push") for k in control_kinds)

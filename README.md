@@ -22,7 +22,7 @@ The bridge works through VCDS's own windows and the files VCDS writes. It does n
 | [`hands/`](hands/)                   | `vcdshelper.exe`, a small Win32 program that runs next to VCDS and does the reading and clicking.                              |
 | [`garage/`](garage/)                 | Things to run: the one-shot car check, CLI and MCP examples, and simulated cars for trying it all without one.                 |
 | [`logbook/`](logbook/)               | How it was built, what happened in the car, and what is proven. Screenshots included.                                          |
-| [`proving-ground/`](proving-ground/) | 136 tests against a simulated VCDS.                                                                                            |
+| [`proving-ground/`](proving-ground/) | 138 tests against a simulated VCDS.                                                                                            |
 | [`toolbox/`](toolbox/)               | Setup without root (Xvfb, MinGW, Wine fonts) and the tools behind the documentation.                                           |
 
 ## Install
@@ -167,7 +167,7 @@ The car is the one thing here that cannot be rolled back with git, so the bridge
 - In the default mode, a write goes through only when the agent passes `user_confirmed=true`, which it is told to do only after you said yes in the chat. With full access, it goes through without asking.
 - Full access takes a click in a dialog on your own desktop. The agent cannot give it to itself, so a web page or file that tries to talk the agent into it gets no further than the chat. It lasts until the session stops, and saying "ask me again" takes it back.
 - Before it changes coding or an adaptation value, the bridge saves what was there. Afterwards it reads the value back. Each plan runs once, and is refused if the car, the module or the values changed since you saw it.
-- Every action is logged with what was on screen. The VIN, measurements and logs stay on your PC in `~/.local/state/vcds-bridge/`, and the VIN is redacted from everything sent to the agent.
+- Every action is logged with what was on screen. Scans, measurements and logs stay on your PC in `~/.local/state/vcds-bridge/`. The agent sees the real VIN so you can tell cars apart across sessions; if you ever want VINs masked in MCP output, set `VCDS_BRIDGE_REDACT_VIN=1`.
 
 What it cannot protect against: in the default mode the bridge trusts the agent's word that you said yes. An agent that can also run any shell command on your PC can do anything you can. Watch the first writes, and keep the car in a safe state (in Park, handbrake on, wheels free where a test needs it) when the agent runs Output Tests or Basic Settings.
 

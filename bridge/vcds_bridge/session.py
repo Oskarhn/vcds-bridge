@@ -530,7 +530,7 @@ class Session:
         start, prev = self._window_signature(), None
         deadline = time.time() + limit * config.PACE
         while True:
-            pause(0.05)
+            pause(0.03)
             self.snapshot()
             sig = self._window_signature()
             if (sig != start and sig == prev) or time.time() >= deadline:
@@ -552,7 +552,7 @@ class Session:
         # Time VCDS spends blocked on the car (screen "busy") is not ours to count, up to BUSY_GRACE.
         start = last = time.time()
         deadline, cap = start + timeout, start + timeout + BUSY_GRACE
-        step = min(0.1, interval)  # quick first looks, then back off to `interval`
+        step = min(0.05, interval)  # quick first looks, then back off to `interval`
         while (now := time.time()) < deadline:
             self.snapshot()
             if hit := pred(self):

@@ -59,7 +59,7 @@ Every screen below was opened, inspected and closed without a commit. One commit
 | ------------------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------- |
 | Unknown button on a read screen is `write` (fail closed)            | live + simulated           | a3 §8; `test_unknown_button_on_a_read_screen_fails_closed`       |
 | Read mode of the shared MB/BS window proven only by its toggle      | live                       | a3 §6, §10                                                       |
-| VIN redacted in every MCP result                                    | live (0 leaks)             | a3 §2                                                            |
+| Optional VIN redaction in MCP (`VCDS_BRIDGE_REDACT_VIN=1`, off by default) | live + unit tested         | a3 §2; `test_parsers.py`                                         |
 | Busy VCDS: helper probe, busy-aware waits                           | live                       | a3 §3; helper 0.5.0+                                             |
 | Modeless windows (Session Log, AMV selector) never block navigation | live + simulated           | a3 §2, §5.1                                                      |
 | Adopted VCDS/Xvfb signalled through pidfd                           | simulated (real processes) | a3 §7; `test_orphans.py`                                         |

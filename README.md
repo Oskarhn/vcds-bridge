@@ -22,7 +22,7 @@ The bridge works through VCDS's own windows and the files VCDS writes. It does n
 | [`hands/`](hands/)                   | `vcdshelper.exe`, a small Win32 program that runs next to VCDS and does the reading and clicking.                              |
 | [`garage/`](garage/)                 | Things to run: the one-shot car check, CLI and MCP examples, and simulated cars for trying it all without one.                 |
 | [`logbook/`](logbook/)               | How it was built, what happened in the car, and what is proven. Screenshots included.                                          |
-| [`proving-ground/`](proving-ground/) | 161 tests against a simulated VCDS and native Wine helper fuzzing.                                                             |
+| [`proving-ground/`](proving-ground/) | 180 tests against a simulated VCDS, native Wine helper fuzzing, concurrency proofs and Unix-socket daemon tests. |
 | [`toolbox/`](toolbox/)               | Setup without root (Xvfb, MinGW, Wine fonts) and the tools behind the documentation.                                           |
 
 ## Install
@@ -145,13 +145,13 @@ vcds-bridge stop                   # closes VCDS and the session
 | MCP tool           | CLI                                                       | What it does                                                                                                 |
 | ------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `vcds_status`      | `status`                                                  | session, interface, vehicle, access mode                                                                     |
-| `vcds_session`     | `start`, `stop`, `access full/ask`                        | start VCDS hidden or visible, attach to one you opened, set full access or ask mode                          |
+| `vcds_session`     | `start`, `stop`, `access full/ask`, `vin show/hide`, `check-update` | start/attach/stop VCDS, set full access or ask mode, toggle VIN masking, check updates                       |
 | `vcds_inspect`     | `inspect`                                                 | every window and control on screen, with a `ref` and what pressing it would do                               |
 | `vcds_act`         | `act click/set_text/select/check/key/mouse/close/command` | any button, field, tab, list or menu command, including _Do It!_, _Go!_ and _Start_                          |
 | `vcds_read`        | `read REF`, `artifact PATH`                               | page through lists, tables, text and saved exports                                                           |
 | `vcds_screenshot`  | `screenshot`                                              | PNG of one VCDS window, saved on your PC; the agent gets the path, not the picture                           |
 | `vcds_port_test`   | `port-test`                                               | interface found vs. car power (VBat, Vign, K-line, CAN)                                                      |
-| `vcds_autoscan`    | `autoscan`                                                | full scan, saved and parsed                                                                                  |
+| `vcds_autoscan`    | `autoscan [--gateway-only]`                               | full scan (saved and parsed), or 4-second CAN Gateway Installation List                                      |
 | `vcds_module`      | `module open/close/faults/read ADDR`                      | faults with status and freeze frame; Advanced ID, Readiness, Supported Codes, adaptation values              |
 | `vcds_measure`     | `measure channels/select/snapshot/log/blocks`             | Advanced Measuring Values (1–12 at a time, snapshot or CSV log) and Measuring Blocks                         |
 | `vcds_clear_codes` | `clear-codes ADDR`                                        | clear one module's codes, reading them before and after                                                      |
@@ -170,7 +170,7 @@ The car is the one thing here that cannot be rolled back with git, so the bridge
 - Every action is logged to `events.jsonl` in `~/.local/state/vcds-bridge/runs/...`. Scans, measurements and logs stay locally on your PC with the real VIN intact. In MCP replies to the AI agent, the VIN is masked by default so it does not leave your PC unless you say so; tell the agent to show the VIN for the session (`vcds_session(action="show_vin")`) whenever you want it visible in chat.
 - On startup, the bridge reads the Ross-Tech VCDS release number off the main screen. If VCDS has been updated past the tested version (`26.9.0`), the agent checks GitHub for a matching bridge release and, if none exists yet, falls back to dynamic screen inspection.
 
-What it cannot protect against: in the default mode the bridge trusts the agent's word that you said yes. An agent that can also run any shell command on your PC can do anything you can. Watch the first writes, and keep the car in a safe state (in Park, handbrake on, wheels free where a test needs it) when the agent runs Output Tests or Basic Settings.
+What it cannot protect against: in the default mode the bridge trusts the agent's word that you said yes. The daemon socket and run logs are private (`0600`/`0700`) to your OS user, while client IDs and leases are cooperative coordination between your own local tools (CLI, MCP, scripts) rather than a security boundary. An agent that can also run any shell command on your PC can do anything you can. Watch the first writes, and keep the car in a safe state (in Park, handbrake on, wheels free where a test needs it) when the agent runs Output Tests or Basic Settings.
 
 ## Tests
 

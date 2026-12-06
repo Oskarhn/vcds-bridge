@@ -164,10 +164,17 @@ class Session:
         self.vcds_proc: subprocess.Popen | None = None
         self.helper = helper
         self.pid: int | None = None
+        self.stopped = False
         self.generation = 0
         self.screens: list[Screen] = []
         self.run_dir = Path(cfg.runs_dir) / time.strftime("%Y%m%d-%H%M%S") / self.id
         self.run_dir.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            try:
+                os.chmod(self.run_dir.parent, 0o700)
+                os.chmod(self.run_dir, 0o700)
+            except OSError:
+                pass
         self.started_by_us = False
         self.events: deque[dict] = deque(maxlen=500)
         self.adapter: dict | None = None
@@ -298,9 +305,13 @@ class Session:
             step = min(step * 1.5, 0.5)
         return False
 
-    def stop(self) -> None:
+    def stop(self, *, force: bool = False) -> None:
+        self.stopped = True
         if self.helper:
-            self.helper.close()
+            if force and hasattr(self.helper, "kill"):
+                self.helper.kill()
+            else:
+                self.helper.close()
         if self.started_by_us and self.vcds_proc and self.vcds_proc.poll() is None:
             self.vcds_proc.terminate()
             try:
@@ -331,8 +342,8 @@ class Session:
             pass
 
     def ensure_helper(self) -> None:
-        if self.helper is None:
-            raise BridgeError("no_session")
+        if self.stopped or self.helper is None:
+            raise BridgeError("no_session", "session was stopped")
         if not self.helper.alive:
             # Restart after a crash or timeout; the old op's effect stays unknown.
             self.helper.restart()
@@ -353,7 +364,7 @@ class Session:
     def _fetch_windows_with_controls(self) -> list[dict]:
         return self.call("snapshot")["windows"]  # every window with its controls in one round trip (helper 0.4+)
 
-    def snapshot(self) -> "Session":
+    def snapshot(self, *, bump: bool = True) -> "Session":
         wins = self._fetch_windows_with_controls()
         screens: list[Screen] = []
         disabled = {w["hwnd"] for w in wins if not w["enabled"]}
@@ -394,7 +405,8 @@ class Session:
                         if c.kind == "static" and (m := VCDS_RELEASE_RE.search(c.text)):
                             self.vcds_version = m.group(1)
                             break
-        self.generation += 1
+        if bump:
+            self.generation += 1
         self.screens = screens
         return self
 

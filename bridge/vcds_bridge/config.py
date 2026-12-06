@@ -48,6 +48,11 @@ def state_dir() -> Path:
     else:
         base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "vcds-bridge"
     base.mkdir(parents=True, exist_ok=True)
+    if platform.system() != "Windows":
+        try:
+            os.chmod(base, 0o700)
+        except OSError:
+            pass
     return base
 
 
@@ -157,4 +162,9 @@ def load_config() -> Config:
         _from_desktop(cfg)
         cfg.wine = cfg.wine or "wine"
     Path(cfg.runs_dir).mkdir(parents=True, exist_ok=True)
+    if platform.system() != "Windows":
+        try:
+            os.chmod(cfg.runs_dir, 0o700)
+        except OSError:
+            pass
     return cfg

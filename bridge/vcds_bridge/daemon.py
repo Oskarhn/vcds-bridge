@@ -127,12 +127,15 @@ def serve() -> None:
             pass
         finally:
             conn.close()
+            to_release: list[str] = []
             with conns_lock:
                 for client in seen:
                     open_conns[client] -= 1
                     if not open_conns[client]:
                         del open_conns[client]
-                        bridge.release_lease(client)
+                        to_release.append(client)
+            for client in to_release:
+                bridge.release_lease(client)
 
     def on_term(*_):
         try:

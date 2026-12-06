@@ -173,3 +173,78 @@ def test_stop_force_unblocks_when_lock_is_wedged(make_bridge, monkeypatch):
     r_owner = b.handle("stop", {}, client=owner)
     assert r_owner["ok"] and r_owner.get("stopped") is True and r_owner.get("forced") is True
     assert b.session is None and b.lease is None
+
+
+def test_in_flight_op_protected_and_stopped_session_never_restarts_helper(make_bridge, monkeypatch):
+    b = make_bridge()
+    owner = b.lease["client"]
+    sess = b.session
+    b._in_flight_client = owner
+    # Expire the lease TTL while an op is still in flight: another client MUST be rejected.
+    b.lease["expires"] = 0.0
+
+    class _InstantLock:
+        def acquire(self, timeout=None):
+            return False
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(b, "lock", _InstantLock())
+    r_other = b.handle("stop", {}, client="intruder")
+    assert not r_other["ok"] and r_other["error"] == "session_busy"
+    assert b.session is sess
+
+    # Once stopped, ensure_helper() must NEVER revive the helper process.
+    sess.stop(force=True)
+    with pytest.raises(BridgeError) as e:
+        sess.ensure_helper()
+    assert e.value.code == "no_session"
+
+
+def test_release_lease_never_blocks_on_bridge_lock(make_bridge, monkeypatch):
+    b = make_bridge()
+    owner = b.lease["client"]
+
+    class _DeadlockIfTouched:
+        def acquire(self, *a, **kw):
+            raise AssertionError("release_lease must not acquire bridge.lock")
+
+        def __enter__(self):
+            raise AssertionError("release_lease must not acquire bridge.lock")
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(b, "lock", _DeadlockIfTouched())
+    b.release_lease(owner)
+    assert b.lease is None
+
+
+def test_status_poll_does_not_invalidate_other_clients_snapshot_id(make_bridge):
+    b = make_bridge()
+    owner = b.lease["client"]
+    view = b.handle("inspect", {"include_static": False}, client=owner)
+    sid = view["snapshot_id"]
+    btn = next(c for c in view["screens"][0]["controls"] if c["kind"] == "push" and c["text"] == "Select")
+    # Another client polls status: must NOT bump generation or cause stale_view.
+    assert b.handle("status", {}, client="monitor")["ok"]
+    res = b.handle("act", {"action": "click", "ref": btn["ref"], "snapshot_id": sid}, client=owner)
+    assert res["ok"], res
+
+
+def test_dict_key_redaction_and_private_run_dir_and_strict_addr(make_bridge):
+    import os
+    from vcds_bridge.parsers import parse_faults
+    b = make_bridge()
+    if os.name != "nt":
+        assert (b.session.run_dir.stat().st_mode & 0o077) == 0
+    masked = redact_vins({"WVWZZZ3CZCE000000": "ok"})
+    assert "WVWZZZ3CZCE000000" not in next(iter(masked.keys()))
+    for bad in ("7FF", "08123", "123"):
+        with pytest.raises(BridgeError) as e:
+            addr(bad)
+        assert e.value.code == "bad_request"
+    assert addr("8123") == "8123"
+    fc = parse_faults("1 Fault Found:\n00257/P0101/000 - Mass Air Flow Sensor\n")
+    assert fc["parsed_count"] == 1 and fc["faults"][0]["code"] == "00257/P0101/000"

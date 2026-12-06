@@ -34,13 +34,16 @@ def addr(a: str | int | None) -> str:
     if a is None or isinstance(a, bool) or (isinstance(a, str) and not a.strip()):
         raise BridgeError("bad_request", "module address is required (hex, e.g. '53')")
     s = str(a).strip()
+    raw = s[2:] if s.lower().startswith("0x") else s
+    if not raw or len(raw) not in (1, 2, 4):
+        raise BridgeError("bad_request", f"module address must be 2 or 4 hex digits: {a!r}")
     try:
-        n = int(s, 16)
+        n = int(raw, 16)
     except ValueError:
         raise BridgeError("bad_request", f"invalid hex module address: {a!r}") from None
     if not 0 <= n <= 0xFFFF:
         raise BridgeError("bad_request", f"module address out of range: {a!r}")
-    return f"{n:02X}"
+    return f"{n:04X}" if len(raw) == 4 else f"{n:02X}"
 
 
 # ----------------------------------------------------------------- helpers

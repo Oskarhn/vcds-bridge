@@ -55,7 +55,7 @@ def parse_port_test(text: str) -> dict:
 # ------------------------------------------------------------------- faults
 
 FAULT_HEAD = re.compile(
-    r"^((?:[A-Z]?[0-9A-F]{4,7}|P[0-9A-F]{4}|U[0-9A-F]{4}|B[0-9A-F]{4}|C[0-9A-F]{4})(?:/[A-Z0-9]{4,7})*)\s+-\s+(.+?)\s*$"
+    r"^((?:[A-Z]?[0-9A-F]{4,7}|P[0-9A-F]{4}|U[0-9A-F]{4}|B[0-9A-F]{4}|C[0-9A-F]{4})(?:/[A-Z0-9]{3,7})*)\s+-\s+(.+?)\s*$"
 )
 COUNT_LINE = re.compile(r"^(\d+)\s+Faults?\s+Found:?", re.I)
 NO_FAULTS = re.compile(r"No fault code found|No Faults? Found|0 Faults? Found", re.I)
@@ -308,7 +308,7 @@ def redact_license(obj):
     if isinstance(obj, str):
         return LICENSE_RE.sub(" [redacted]", obj)
     if isinstance(obj, dict):
-        return {k: redact_license(v) for k, v in obj.items()}
+        return {(redact_license(k) if isinstance(k, str) else k): redact_license(v) for k, v in obj.items()}
     if isinstance(obj, list):
         return [redact_license(v) for v in obj]
     return obj
@@ -319,7 +319,7 @@ def redact_vins(obj):
     if isinstance(obj, str):
         return LICENSE_RE.sub(" [redacted]", VIN_RE.sub(lambda m: redact_vin(m.group()), obj))
     if isinstance(obj, dict):
-        return {k: redact_vins(v) for k, v in obj.items()}
+        return {(redact_vins(k) if isinstance(k, str) else k): redact_vins(v) for k, v in obj.items()}
     if isinstance(obj, list):
         return [redact_vins(v) for v in obj]
     return obj

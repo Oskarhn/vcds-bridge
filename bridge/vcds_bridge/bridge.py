@@ -9,6 +9,8 @@ import json
 import os
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from . import flows
@@ -16,10 +18,12 @@ from .approval import ApprovalBook, GuiApprover, ScriptedApprover
 from .config import Config, load_config
 from .errors import BridgeError
 from .screens import parse_ref, resolve
-from .session import Session
+from .session import Session, TESTED_VCDS_VERSION
 
+BRIDGE_VERSION = "0.1.0"
+RELEASES_URL = "https://api.github.com/repos/Oskarhn/vcds-bridge/releases/latest"
 READ_ONLY_OPS = {"status", "inspect", "read", "screenshot", "events", "artifact", "lease",
-                 "accessibility"}
+                 "accessibility", "check_update"}
 LEASE_TTL = 120.0
 FULL_ACCESS_TEXT = (
     "Give the AI agent full access to VCDS for this session?\n\n"
@@ -114,10 +118,17 @@ class Bridge:
                 active = a.summary() if a else None
             except BridgeError as e:
                 active = {"error": e.code}
-        return {"session": s.id, "backend": self.cfg.backend, "vcds_pid": s.pid, "helper_alive": alive, "vcds_running": running,
-                "display": s.display.name if s.display else None, "active_screen": active,
-                "adapter": s.adapter, "vehicle": {k: v for k, v in s.vehicle.items() if k != "vin"},
-                "access": s.access, "lease": self.lease, "run_dir": str(s.run_dir)}
+        veh = dict(s.vehicle) if not s.redact_vin else {k: v for k, v in s.vehicle.items() if k != "vin"}
+        out = {"session": s.id, "backend": self.cfg.backend, "vcds_pid": s.pid, "helper_alive": alive,
+               "vcds_running": running, "display": s.display.name if s.display else None, "active_screen": active,
+               "adapter": s.adapter, "vehicle": veh, "access": s.access, "redact_vin": s.redact_vin,
+               "vcds_version": s.vcds_version, "tested_vcds_version": TESTED_VCDS_VERSION,
+               "lease": self.lease, "run_dir": str(s.run_dir)}
+        if s.vcds_version and s.vcds_version != TESTED_VCDS_VERSION:
+            out["version_notice"] = (
+                f"VCDS {s.vcds_version} differs from tested {TESTED_VCDS_VERSION}. Call check_update to see if a "
+                f"newer bridge release supports it; if not, adapt via inspect + act.")
+        return out
 
     def op_start(self, visible: bool = False, attach: bool = False, pid: int | None = None) -> dict:
         if self.session:
@@ -129,7 +140,46 @@ class Bridge:
         s = Session(self.cfg, helper=helper)
         info = s.attach(pid) if attach else s.start(visible=visible)
         self.session = s
-        return {"started": not attach, **info}
+        out = {"started": not attach, "redact_vin": s.redact_vin, "vcds_version": s.vcds_version,
+               "tested_vcds_version": TESTED_VCDS_VERSION, **info}
+        if s.vcds_version and s.vcds_version != TESTED_VCDS_VERSION:
+            out["version_notice"] = (
+                f"VCDS {s.vcds_version} differs from tested {TESTED_VCDS_VERSION}. Call check_update to see if a "
+                f"newer bridge release supports it; if not, adapt via inspect + act.")
+        return out
+
+    def op_vin(self, mode: str) -> dict:
+        """'show': include the real VIN in MCP replies for this session. 'hide': mask it again (default)."""
+        s = self._sess()
+        if mode not in ("show", "hide"):
+            raise BridgeError("bad_request", "mode must be show or hide")
+        s.redact_vin = (mode == "hide")
+        s.log("vin", mode=mode)
+        return {"redact_vin": s.redact_vin}
+
+    def op_check_update(self) -> dict:
+        """Check GitHub Releases for a newer bridge release; degrades cleanly when offline."""
+        detected = self.session.vcds_version if self.session else None
+        base = {"current_version": BRIDGE_VERSION, "tested_vcds_version": TESTED_VCDS_VERSION,
+                "detected_vcds_version": detected, "update_command": "git pull && uv tool install --editable ."}
+        req = urllib.request.Request(RELEASES_URL, headers={"Accept": "application/vnd.github+json",
+                                                            "User-Agent": f"vcds-bridge/{BRIDGE_VERSION}"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                rel = json.loads(resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return {**base, "online": True, "latest_release": None, "update_available": False,
+                        "note": "No GitHub release published yet; pull main or adapt dynamically with inspect + act."}
+            return {**base, "online": False, "update_available": False, "note": f"GitHub returned HTTP {e.code}"}
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            return {**base, "online": False, "update_available": False,
+                    "note": f"Offline or unreachable ({e}); continuing with local bridge and dynamic screen fallback."}
+        tag = str(rel.get("tag_name") or "").lstrip("v")
+        return {**base, "online": True, "latest_release": rel.get("tag_name"),
+                "update_available": bool(tag and tag != BRIDGE_VERSION),
+                "release_url": rel.get("html_url"), "release_name": rel.get("name"),
+                "notes": (rel.get("body") or "")[:600]}
 
     def op_access(self, mode: str) -> dict:
         """'full': the agent writes without asking, after one yes in a dialog on the user's desktop.

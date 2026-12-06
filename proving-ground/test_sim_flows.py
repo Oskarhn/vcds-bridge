@@ -621,3 +621,33 @@ def test_adaptation_change_by_channel_number(make_bridge):
     assert res["ok"], res
     assert res["before"]["channel"] == "01"
     assert b.session.active().screen_id == "main"
+
+
+def test_vin_visibility_defaults_hidden_and_toggles_per_session(make_bridge):
+    b = make_bridge()
+    st = b.handle("status", {})
+    assert st["redact_vin"] is True
+    r = b.handle("vin", {"mode": "show"})
+    assert r["ok"] and r["redact_vin"] is False
+    assert b.handle("status", {})["redact_vin"] is False
+    r = b.handle("vin", {"mode": "hide"})
+    assert r["ok"] and r["redact_vin"] is True
+    assert b.handle("vin", {"mode": "bogus"})["error"] == "bad_request"
+
+
+def test_vcds_version_mismatch_emits_version_notice(make_bridge):
+    b = make_bridge()
+    b.session.vcds_version = "27.1.0"
+    st = b.handle("status", {})
+    assert st["vcds_version"] == "27.1.0"
+    assert "27.1.0" in st["version_notice"] and "check_update" in st["version_notice"]
+
+
+def test_check_update_degrades_cleanly_when_offline(make_bridge, monkeypatch):
+    import urllib.error
+    import urllib.request
+    b = make_bridge()
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda *a, **k: (_ for _ in ()).throw(urllib.error.URLError("offline")))
+    r = b.handle("check_update", {})
+    assert r["ok"] and r["online"] is False and r["update_available"] is False

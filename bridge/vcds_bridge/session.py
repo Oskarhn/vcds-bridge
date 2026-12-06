@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 import os
+import re
 import select
 import shutil
 import signal
@@ -32,6 +33,8 @@ RISK_ORDER = ["read", "navigate", "staging", "clear_codes", "write"]
 BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
 MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
+TESTED_VCDS_VERSION = "26.9.0"
+VCDS_RELEASE_RE = re.compile(r"\bRelease\s+(\d+\.\d+(?:\.\d+)?)\b", re.I)
 
 
 def _worst_risk(risks) -> str:
@@ -151,6 +154,8 @@ class Session:
         self.cfg = cfg
         self.id = uuid.uuid4().hex[:12]
         self.access = "ask"  # "full" only after the user said yes in the desktop dialog (Bridge.op_access)
+        self.redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"  # local files keep VIN; MCP masks by default
+        self.vcds_version: str | None = None
         self.display: Display | None = None
         self.vcds_proc: subprocess.Popen | None = None
         self.helper = helper
@@ -359,6 +364,13 @@ class Session:
             for x in screens[:i]:  # EnumWindows order: earlier is higher in Z-order
                 if x.screen_id == "unknown" and x.title in chosen and not x.controls:
                     x.screen_id, x.risk = "channel_help", "read"
+        if self.vcds_version is None:
+            for s in screens:
+                if s.screen_id == "main":
+                    for c in s.controls:
+                        if c.kind == "static" and (m := VCDS_RELEASE_RE.search(c.text)):
+                            self.vcds_version = m.group(1)
+                            break
         self.generation += 1
         self.screens = screens
         return self

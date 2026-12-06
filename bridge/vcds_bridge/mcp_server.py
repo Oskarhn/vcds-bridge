@@ -21,6 +21,13 @@ like the user would, only faster. Do not ask the user to click, copy codes or ta
 
 Reading never changes the car, so read freely and widely. When the user asks you to find something out:
 1. vcds_status, then vcds_session(action="start") if there is no session.
+   - VIN privacy: VIN is always saved locally on the user's PC, but masked from MCP/chat by default. At the
+     start of a session, briefly ask once if they want to keep the VIN hidden (default) or share it for this
+     session (vcds_session(action="show_vin")) to tell cars apart. Never post or commit a VIN online unless
+     the user explicitly asks.
+   - VCDS version: if status/start returns 'version_notice' (a different Ross-Tech VCDS version than 26.9.0),
+     tell the user, call vcds_session(action="check_update") to see if a newer bridge release exists on GitHub,
+     and offer to update if one is available. If not (or offline), adapt dynamically via vcds_inspect + vcds_act.
 2. vcds_port_test: 'interface_found' is the adapter; 'obd_power'/'ignition_on' (VBat/Vign) is the car side.
    An adapter that is found does not mean the control modules answer.
 3. vcds_autoscan: the installed modules and every stored fault. It decides which modules exist; never assume.
@@ -53,18 +60,22 @@ Errors carry 'error' and 'next_step'. Never repeat an action that returned unkno
 mcp = MCPServer("vcds-bridge", instructions=INSTRUCTIONS, version="0.1.0")
 _client: DaemonClient | None = None
 _lock = threading.Lock()
+_redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
 
 
 def call(op: str, **args) -> dict[str, Any]:
-    global _client
+    global _client, _redact_vin
     with _lock:
         try:
             if _client is None:
                 _client = DaemonClient(os.environ.get("VCDS_BRIDGE_CLIENT", f"mcp-{os.getpid()}"))
             res = _client.call(op, **{k: v for k, v in args.items() if v is not None})
-            # Real VINs are kept by default so the user and agent can identify each car;
-            # set VCDS_BRIDGE_REDACT_VIN=1 to mask VINs and license serials in MCP output.
-            return redact_vins(res) if os.environ.get("VCDS_BRIDGE_REDACT_VIN") == "1" else res
+            if isinstance(res, dict):
+                if isinstance(res.get("redact_vin"), bool):
+                    _redact_vin = res["redact_vin"]
+                elif op == "stop" and res.get("stopped"):
+                    _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
+            return redact_vins(res) if _redact_vin else res
         except (EOFError, OSError):
             _client = None
             return BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; the outcome is unknown, "
@@ -75,20 +86,29 @@ def call(op: str, **args) -> dict[str, Any]:
 
 @mcp.tool()
 def vcds_status() -> dict[str, Any]:
-    """Session, adapter (last port test) and vehicle state, plus who holds the session lease."""
+    """Session, adapter (last port test), vehicle state, VIN privacy mode, VCDS version and session lease."""
     return call("status")
 
 
 @mcp.tool()
-def vcds_session(action: Literal["start", "attach", "stop", "full_access", "ask"] = "start",
-                 visible: bool = False, pid: int | None = None) -> dict[str, Any]:
-    """Start VCDS (hidden private display by default; visible=true shows it on the user's desktop),
-    attach to an already running VCDS, or stop the session. full_access: only when the user said you may
-    write without asking; they confirm once in a dialog on their desktop. ask: back to asking before writes."""
+def vcds_session(
+    action: Literal["start", "attach", "stop", "full_access", "ask", "show_vin", "hide_vin", "check_update"] = "start",
+    visible: bool = False,
+    pid: int | None = None,
+) -> dict[str, Any]:
+    """Manage the VCDS session.
+    - start / attach / stop: launch hidden (or visible=true), attach to running VCDS, or stop.
+    - full_access / ask: give full write access after one desktop yes, or go back to asking before writes.
+    - show_vin / hide_vin: show or mask the VIN in MCP replies for this session (masked by default; always kept locally).
+    - check_update: check GitHub Releases for a newer bridge release (useful if Ross-Tech updated VCDS)."""
     if action == "stop":
         return call("stop")
     if action in ("full_access", "ask"):
         return call("access", mode="full" if action == "full_access" else "ask")
+    if action in ("show_vin", "hide_vin"):
+        return call("vin", mode="show" if action == "show_vin" else "hide")
+    if action == "check_update":
+        return call("check_update")
     return call("start", visible=visible, attach=action == "attach", pid=pid)
 
 

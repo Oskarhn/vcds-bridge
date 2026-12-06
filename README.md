@@ -22,7 +22,7 @@ The bridge works through VCDS's own windows and the files VCDS writes. It does n
 | [`hands/`](hands/)                   | `vcdshelper.exe`, a small Win32 program that runs next to VCDS and does the reading and clicking.                              |
 | [`garage/`](garage/)                 | Things to run: the one-shot car check, CLI and MCP examples, and simulated cars for trying it all without one.                 |
 | [`logbook/`](logbook/)               | How it was built, what happened in the car, and what is proven. Screenshots included.                                          |
-| [`proving-ground/`](proving-ground/) | 155 tests against a simulated VCDS.                                                                                            |
+| [`proving-ground/`](proving-ground/) | 161 tests against a simulated VCDS and native Wine helper fuzzing.                                                             |
 | [`toolbox/`](toolbox/)               | Setup without root (Xvfb, MinGW, Wine fonts) and the tools behind the documentation.                                           |
 
 ## Install

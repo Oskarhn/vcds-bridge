@@ -146,6 +146,10 @@ class Bridge:
             out["version_notice"] = (
                 f"VCDS {s.vcds_version} differs from tested {TESTED_VCDS_VERSION}. Call check_update to see if a "
                 f"newer bridge release supports it; if not, adapt via inspect + act.")
+        if s.non_english_ui:
+            out["language_notice"] = (
+                "Non-English VCDS UI detected. vcds-bridge currently expects English Ross-Tech VCDS; "
+                "install the English build alongside your localized build for full flow support.")
         return out
 
     def op_start(self, visible: bool = False, attach: bool = False, pid: int | None = None) -> dict:
@@ -164,6 +168,10 @@ class Bridge:
             out["version_notice"] = (
                 f"VCDS {s.vcds_version} differs from tested {TESTED_VCDS_VERSION}. Call check_update to see if a "
                 f"newer bridge release supports it; if not, adapt via inspect + act.")
+        if s.non_english_ui:
+            out["language_notice"] = (
+                "Non-English VCDS UI detected. vcds-bridge currently expects English Ross-Tech VCDS; "
+                "install the English build alongside your localized build for full flow support.")
         return out
 
     def op_vin(self, mode: str) -> dict:

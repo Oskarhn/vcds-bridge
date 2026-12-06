@@ -202,8 +202,9 @@ static int is_lcode_pid(DWORD pid) {
     if (QueryFullProcessImageNameW(p, 0, path, &n) && n > 0) {
         WCHAR *base = wcsrchr(path, L'\\');
         if (base && !_wcsicmp(base + 1, L"LCode.exe")) {
-            /* Fail closed: only accept LCode.exe when bound VCDS directory is known and matches. */
-            if (g_vcds_dir[0] && !_wcsnicmp(path, g_vcds_dir, wcslen(g_vcds_dir))) ok = 1;
+            /* Exact directory match (reject subdirectories and prefix lookalikes). */
+            size_t dlen = wcslen(g_vcds_dir);
+            if (dlen > 0 && (size_t)(base - path + 1) == dlen && !_wcsnicmp(path, g_vcds_dir, dlen)) ok = 1;
         }
     }
     CloseHandle(p);

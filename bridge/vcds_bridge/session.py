@@ -37,6 +37,7 @@ CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 TESTED_VCDS_VERSION = "26.9.0"
 MIN_HELPER_VERSION = (0, 6, 2)
 VCDS_RELEASE_RE = re.compile(r"\bRelease\s+(\d+\.\d+(?:\.\d+)?)\b", re.I)
+NON_ENGLISH_VCDS_RE = re.compile(r"Hauptbildschirm|Steuergeräte|Fehlerspeicher|Écran Principal|Sélection", re.I)
 
 
 def _worst_risk(risks) -> str:
@@ -158,6 +159,7 @@ class Session:
         self.access = "ask"  # "full" only after the user said yes in the desktop dialog (Bridge.op_access)
         self.redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"  # local files keep VIN; MCP masks by default
         self.vcds_version: str | None = None
+        self.non_english_ui: bool = False
         self.display: Display | None = None
         self.vcds_proc: subprocess.Popen | None = None
         self.helper = helper
@@ -379,6 +381,12 @@ class Session:
             for x in screens[:i]:  # EnumWindows order: earlier is higher in Z-order
                 if x.screen_id == "unknown" and x.title in chosen and not x.controls:
                     x.screen_id, x.risk = "channel_help", "read"
+        if not self.non_english_ui:
+            for s in screens:
+                if NON_ENGLISH_VCDS_RE.search(s.title) or any(
+                        NON_ENGLISH_VCDS_RE.search(c.text) for c in s.controls if c.kind == "push"):
+                    self.non_english_ui = True
+                    break
         if self.vcds_version is None:
             for s in screens:
                 if s.screen_id == "main":

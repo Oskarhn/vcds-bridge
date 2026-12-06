@@ -313,7 +313,7 @@ def test_time_vcds_spends_busy_does_not_count_against_a_flow_wait(make_bridge, m
     def tick():  # every clock read is half a second later, as live polling is
         clock[0] += 0.5
         return clock[0]
-    monkeypatch.setattr(sess_mod, "time", types.SimpleNamespace(time=tick))
+    monkeypatch.setattr(sess_mod, "time", types.SimpleNamespace(time=tick, monotonic=tick))
     r = b.handle("module", {"action": "open", "address": "53"})
     assert r["ok"], r
 

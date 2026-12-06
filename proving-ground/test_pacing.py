@@ -12,6 +12,7 @@ def clock(monkeypatch):
     now = [1_000_000.0]
     monkeypatch.setattr(config, "PACE", 1.0)
     monkeypatch.setattr(time, "time", lambda: now[0])
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
     monkeypatch.setattr(time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
 
     def spent(fn):

@@ -406,3 +406,72 @@ def test_legacy_kwp_slash_fault_code_and_csv_duplicate_channels():
     assert res["ok"] and res["duplicate_channel_names"] == ["Temperature"]
     vals = res["samples"][0]["values"]
     assert len(vals) == 2 and sorted(v["value"] for v in vals.values()) == [42.5, 85.0]
+
+
+def test_multilingual_autoscan_faults_and_csv_parsers():
+    from vcds_bridge.screens import classify_window
+
+    de_scan = """\
+VCDS DRV: 26.9.0
+Datenstand: 20261117 DS378.1
+Fahrzeugtyp: 3C-VW46
+Scan: 01 53
+Fahrzeug-Ident.-Nr.: WVWZZZ3CZCE000000   Kilometerstand: 185000km
+
+01-Motorelektronik -- Status: Fehler 0010
+53-Feststellbremse -- Status: nicht erreichbar 1100
+
+-------------------------------------------------------------------------------
+Adresse 01: Motorelektronik       Labeldatei: 03L-906-018-CFF.clb
+   Teilenummer SW: 03L 906 018 PA    HW: 03L 907 309 AE
+   Bauteil: R4 2.0l TDI   H25 9978
+   Codierung: 001D0012042401080000
+1 Fehler gefunden:
+4891 - Ventil für Abgasrückführung (N18)
+          P0403 00 [039] - Fehlfunktion
+          Unbestätigt - Geprüft seit letzter Löschung
+             Umgebungsbedingungen:
+                    Fehlerstatus: 00000001
+                    Kilometerstand: 184990 km
+
+-------------------------------------------------------------------------------
+Adresse 53: Feststellbremse
+   nicht erreichbar
+
+Ende----(Dauer: 01:12, UBatt: 12,4V/12,2V)----
+"""
+    r = parse_autoscan(de_scan)
+    assert r["complete"] is True and r["vin"] == "WVWZZZ3CZCE000000" and r["mileage"] == "185000km"
+    assert r["modules"]["01"]["faults"]["parsed_count"] == 1
+    assert r["modules"]["01"]["faults"]["faults"][0]["freeze_frame"]["Fehlerstatus"] == "00000001"
+    assert r["modules"]["53"]["reachable"] is False
+    assert r["end"]["vbatt_start"] == 12.4 and r["end"]["vbatt_end"] == 12.2
+
+    # French, Spanish, Polish, Dutch, Danish, Swedish fault blocks
+    fr = parse_faults("1 Code défaut trouvé:\n01316 - Calculateur de freins\n   Capture:\n      Statut: 00000001\n")
+    assert fr["parsed_count"] == 1 and fr["complete"] and fr["faults"][0]["freeze_frame"]["Statut"] == "00000001"
+    pl = parse_faults("Znaleziono 1 błąd:\n01316 - Sterownik ABS\n   Ramka zamrożona:\n      Stan: 00000001\n")
+    assert pl["parsed_count"] == 1 and pl["complete"] and pl["faults"][0]["freeze_frame"]["Stan"] == "00000001"
+    for nf in ("No se encontraron averías.", "Geen foutcode gevonden.", "Ingen fejlkoder fundet.",
+               "Inga felkoder hittades.", "Aucun code défaut trouvé.", "Kein Fehlercode gefunden."):
+        assert parse_faults(nf)["no_faults_reported"] is True, nf
+
+    # German CSV log header (MARKE / ZEIT)
+    de_csv = "Marke,ZEIT,Motordrehzahl\n,0.10,850\n"
+    csv_r = parse_measure_csv(de_csv)
+    assert csv_r["ok"] and csv_r["samples"][0]["values"]["Motordrehzahl"]["value"] == 850.0
+
+    # Localized sub-screen titles across DE/FR/ES/PL
+    for title, want in [
+        ("VCDS DRV 26.9.0: Fehlerspeicher", "fault_codes"),
+        ("VCDS DRV 26.9.0: Anpassung", "adaptation"),
+        ("VCDS DRV 26.9.0: Grundeinstellung", "basic_settings"),
+        ("VCDS DRV 26.9.0: Stellglieddiagnose", "output_tests"),
+        ("VCDS DRV 26.9.0: Codierung", "coding"),
+        ("VCDS DRV 26.9.0: Zugriffsberechtigung", "security_access"),
+        ("VCDS FRM 26.9.0: Codes Défauts", "fault_codes"),
+        ("VCDS FRM 26.9.0: Réglage de base", "basic_settings"),
+        ("VCDS EST 26.9.0: Códigos de Avería", "fault_codes"),
+        ("VCDS AKP 26.9.0: Kody Błędów", "fault_codes"),
+    ]:
+        assert classify_window(title, [])[0] == want, title

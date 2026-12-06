@@ -17,35 +17,35 @@ from .errors import BridgeError
 # VCDS settings; write = can change the car's state.
 SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
     (re.compile(pat, re.I), sid, risk) for pat, sid, risk in [
-        (r"Main Screen", "main", "read"),
-        (r"Program Options", "options", "config"),
-        (r"^VCDS( Release [\d.]+)?:\s+Port Test$", "port_test_result", "read"),  # result when an interface answers
-        (r"Select Control Module", "select_module", "navigate"),
+        (r"Main Screen|Hauptmenü|Hauptbildschirm|Écran Principal|Pantalla Principal|Ekran Główny|Hoofdscherm", "main", "read"),
+        (r"Program Options|Einstellungen|Options du programme|Opciones|Opcje|Instellingen", "options", "config"),
+        (r"^VCDS(?: (?:Release|DRV|FRM|EST|AKP|NEZ|PRI) [\d.]+)?:\s+(?:Port Test|Anschlusstest|Test du port|Prueba de puerto)", "port_test_result", "read"),
+        (r"Select Control Module|Steuergeräte?auswahl|Sélection du calculateur|Selección de módulo|Wybór sterownika", "select_module", "navigate"),
         (r"Auto-?Scan", "autoscan", "read"),
-        (r"Fault Codes?", "fault_codes", "read"),
-        (r"Adv(anced|\.)\s*Meas", "amv", "read"),
+        (r"Fault Codes?|Fehlerspeicher|Codes? Défauts?|Códigos? de Avería|Kody Błędów|Foutcodes?", "fault_codes", "read"),
+        (r"Adv(anced|\.)\s*Meas|Erweiterte\s+Messwerte|Mesures\s+Avancées|Valores\s+de\s+Medición\s+Avanz|Pomiary\s+rozszerzone", "amv", "read"),
         # "Measuring Blocks / Basic Settings" is one window: match write first (mode check in classify_window).
-        (r"Basic Settings", "basic_settings", "write"),
-        (r"Measuring Blocks", "measuring_blocks", "read"),
-        (r"^Session Log$", "session_log", "read"),  # viewer of the file Auto-Scan Save wrote
-        (r"Advanced Identification|Adv\.?\s*ID", "advanced_id", "read"),
-        (r"Readiness", "readiness", "read"),
-        (r"Supported Codes|Supp\.? Codes", "supported_codes", "read"),
-        (r"Single Reading", "single_reading", "read"),
-        (r"Installation List", "installation_list", "read"),
-        (r"Controller Channels Map|Control Module Map|:\s+Maps$", "channels_map", "write"),
+        (r"Basic Settings|Grundeinstellung|Réglages? de base|Ajuste Básico|Nastawy Podstawowe|Basisinstellingen", "basic_settings", "write"),
+        (r"Measuring Blocks|Messwertblöcke|Blocs de mesure|Bloques de medición|Bloki pomiarowe|Meetwaardeblokken", "measuring_blocks", "read"),
+        (r"^Session Log$|^Sitzungsprotokoll$", "session_log", "read"),  # viewer of the file Auto-Scan Save wrote
+        (r"Advanced Identification|Adv\.?\s*ID|Erweiterte\s+Identifikation|Identification\s+avancée", "advanced_id", "read"),
+        (r"Readiness|Readinesscode|Test de conformité|Preparación|Gotowość", "readiness", "read"),
+        (r"Supported Codes|Supp\.? Codes|Unterstützte\s+Codes", "supported_codes", "read"),
+        (r"Single Reading|Einzelmesswert|Lecture individuelle", "single_reading", "read"),
+        (r"Installation List|Verbauliste|Liste d'installation|Lista de instalación|Lista połączeń", "installation_list", "read"),
+        (r"Controller Channels Map|Control Module Map|Steuergeräte-Abbild|:\s+Maps$", "channels_map", "write"),
         (r"Generic OBD-?2|Generic OBD-II", "obd2", "read"),
-        (r"^About VCDS$|^VCDS( Release [\d.]+)?:\s+About$", "about", "read"),
-        (r"Long Coding Helper|Long Coding\s*-\s*\d+\s*Bytes?", "long_coding", "write"),
-        (r"Coding|Recode Module", "coding", "write"),
-        (r"Adaptation", "adaptation", "write"),
-        (r"Output Tests?", "output_tests", "write"),
-        (r"Security Access|Login", "security_access", "write"),
-        (r"Service Reminder|SRI", "service_reset", "write"),
-        (r"Applications", "applications", "write"),
+        (r"^About VCDS$|^VCDS(?: (?:Release|DRV|FRM|EST|AKP|NEZ|PRI) [\d.]+)?:\s+(?:About|Über|À propos|Acerca de)$", "about", "read"),
+        (r"Long Coding Helper|Long Coding\s*-\s*\d+\s*Bytes?|Assistent für lange Codierung|Assistant codage long", "long_coding", "write"),
+        (r"Coding|Recode Module|Codierung|Codage|Codificación|Kodowanie|Codering", "coding", "write"),
+        (r"Adaptation|Anpassung|Adaptación|Adaptacja|Aanpassing", "adaptation", "write"),
+        (r"Output Tests?|Stellglieddiagnose|Test des actionneurs|Test de actuadores|Test elementów wykonawczych", "output_tests", "write"),
+        (r"Security Access|Login|Zugriffsberechtigung|Accès sécurisé|Acceso de seguridad|Dostęp upoważniony", "security_access", "write"),
+        (r"Service Reminder|SRI|Service Rückstellung|Remise à zéro", "service_reset", "write"),
+        (r"Applications|Anwendungen|Aplicaciones|Aplikacje|Toepassingen", "applications", "write"),
         (r"OBD-?II", "obd2", "write"),
-        (r"\bLog\b", "log", "read"),  # after write rules so e.g. "Adaptation Log" stays write
-        (r"Open Controller|Controller Info", "controller", "navigate"),
+        (r"\b(?:Log|Protokoll|Journal)\b", "log", "read"),  # after write rules so e.g. "Adaptation Log" stays write
+        (r"Open Controller|Controller Info|Steuergerät öffnen|Ouvrir calculateur|Abrir módulo", "controller", "navigate"),
     ]
 ]
 
@@ -57,7 +57,11 @@ MESSAGE_BUTTONS = {"ok", "no", "cancel", "close"}
 # Buttons that only move back or dismiss, allowed on every screen.
 NAV_BUTTONS = re.compile(
     r"^(done,? go back|go back|close controller,? go back.*|close|cancel|done,? close|back|exit|about|"
-    r"expand window|copy( codes)?|print( codes)?|help)$", re.I)
+    r"expand window|copy( codes)?|print( codes)?|help|"
+    r"fertig,? zurück|zurück|steuergerät schließen.*|schließen|abbrechen|beenden|über|kopieren|drucken|hilfe|"
+    r"fermer|annuler|retour|quitter|copier|imprimer|aide|"
+    r"volver|cerrar|cancelar|salir|copiar|imprimir|ayuda|"
+    r"powrót|zamknij|anuluj|zakończ|kopiuj|drukuj|sluiten|terug|annuleren)$", re.I)
 
 # Buttons that open another VCDS screen from the controller screen: opening
 # the screen is navigation; commits inside that screen are gated there.
@@ -66,7 +70,12 @@ OPEN_FUNCTION_BUTTONS = re.compile(
     r"long adaptation|output tests|security access|login|advanced id|readiness|supp\.? codes|"
     r"single reading|installation list|long coding helper)( - [0-9a-f]{2})?$", re.I)
 
-CLEAR_CODES = re.compile(r"(clear|erase) (all )?(dtcs?|codes?)( - 05)?$|^clear codes", re.I)
+CLEAR_CODES = re.compile(
+    r"(clear|erase) (all )?(dtcs?|codes?)( - 05)?$|^clear codes|"
+    r"fehler(?:speicher|codes?)?\s*löschen|alle\s*fehler.*löschen|"
+    r"effacer\s*(?:tous\s*les\s*)?(?:codes?\s*)?défauts?|"
+    r"borrar\s*(?:todos\s*los\s*)?(?:códigos|averías)|"
+    r"kasuj\s*błędy|foutcodes?\s*wissen", re.I)
 
 # Read-only tools that live on screens otherwise classed as write (seen on 26.9.0 Applications).
 READ_TOOLS = re.compile(r"^(gateway installation list|controller channels? map|history data)$", re.I)

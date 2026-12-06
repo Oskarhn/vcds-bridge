@@ -21,13 +21,30 @@ from .parsers import parse_autoscan, parse_faults, parse_measure_csv, parse_port
 from .screens import BUTTON_IDS, Screen, norm
 from .session import Session
 
-BACK_BUTTONS = ["Done, Go Back", "Close Controller, Go Back - 06", "Close Controller, Go Back", "Go Back",
-                "Done, Close", "Close", "Cancel"]
-FUNCTION_NA = re.compile(r"function not available", re.I)  # live 26.9.0, e.g. Supp. Codes on 01 and 53
-NO_RESPONSE = re.compile(r"no response|not respond|can'?t (find|connect)|cannot be reached|unable to (connect|open)|"
-                         r"controller not found|no communication", re.I)
-NO_ADAPTER = re.compile(r"interface\s+not found|failure to communicate|no interface|port (status:)? *(error|not)|hex-?v2 not found", re.I)
-END_RE = re.compile(r"^End-+", re.M)
+BACK_BUTTONS = [
+    "Done, Go Back", "Close Controller, Go Back - 06", "Close Controller, Go Back", "Go Back",
+    "Done, Close", "Close", "Cancel",
+    "Fertig, Zurück", "Zurück", "Schließen", "Abbrechen",
+    "Fermer", "Retour", "Annuler", "Volver", "Cerrar", "Cancelar", "Powrót", "Zamknij", "Sluiten",
+]
+FUNCTION_NA = re.compile(
+    r"function not available|funktion nicht verfügbar|fonction non disponible|función no disponible|funkcja niedostępna",
+    re.I,
+)
+NO_RESPONSE = re.compile(
+    r"no response|not respond|can'?t (find|connect)|cannot be reached|unable to (connect|open)|"
+    r"controller not found|no communication|"
+    r"keine antwort|nicht erreichbar|steuergerät antwortet nicht|"
+    r"aucune réponse|impossible à contacter|pas de réponse|"
+    r"sin respuesta|no se puede acceder|brak odpowiedzi|nie można osiągnąć|geen antwoord|niet bereikbaar",
+    re.I,
+)
+NO_ADAPTER = re.compile(
+    r"interface\s+not found|failure to communicate|no interface|port (status:)? *(error|not)|hex-?v2 not found|"
+    r"interface\s+nicht gefunden|kein interface|interface\s+introuvable|interface\s+no encontrado|nie znaleziono interfejsu",
+    re.I,
+)
+END_RE = re.compile(r"^(?:End|Ende|Fin|Koniec|Einde|Slut|Fine|Konec|Fim)-+", re.M)
 
 
 def addr(a: str | int | None) -> str:
@@ -1243,10 +1260,16 @@ def _select_item(sess: Session, screen_id: str, wanted: str, *, fresh: bool = Tr
     raise BridgeError("not_found", f"no list control on {screen_id}")
 
 
-BS_DONE_RE = re.compile(r"\b(finished|completed|correctly|aborted|not running)\b", re.I)
-COMMIT_ALLOWED = {"save", "do it!"}
-START_ALLOWED = {"go!", "start", "on/off/next"}
-REJECT_RE = re.compile(r"\b(rejected|not accepted|out of range|invalid|failed|refused|not supported|error)\b", re.I)
+BS_DONE_RE = re.compile(
+    r"\b(finished|completed|correctly|aborted|not running|"
+    r"beendet|abgeschlossen|korrekt|abgebrochen|läuft nicht|"
+    r"terminé|achevé|interrompu|finalizado|completado|zakończono)\b", re.I)
+COMMIT_ALLOWED = {"save", "do it!", "speichern", "übernehmen", "sauver", "enregistrer", "guardar", "zapisz"}
+START_ALLOWED = {"go!", "start", "on/off/next", "ein/aus/weiter", "démarrer", "iniciar"}
+REJECT_RE = re.compile(
+    r"\b(rejected|not accepted|out of range|invalid|failed|refused|not supported|error|"
+    r"abgelehnt|nicht akzeptiert|ungültig|fehlgeschlagen|nicht unterstützt|fehler|"
+    r"rejeté|refusé|invalide|erreur|rechazado|inválido|odrzucony|błąd)\b", re.I)
 SAVE_CONFIRM_RE = re.compile(r"save value:.*to channel:.*are you sure\?", re.I | re.S)
 
 

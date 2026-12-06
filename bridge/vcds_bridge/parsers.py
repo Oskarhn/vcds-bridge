@@ -57,11 +57,34 @@ def parse_port_test(text: str) -> dict:
 FAULT_HEAD = re.compile(
     r"^((?:[A-Z]?[0-9A-F]{4,7}|P[0-9A-F]{4}|U[0-9A-F]{4}|B[0-9A-F]{4}|C[0-9A-F]{4})(?:/[A-Z0-9]{3,7})*)\s+-\s+(.+?)\s*$"
 )
-COUNT_LINE = re.compile(r"^(\d+)\s+Faults?\s+Found:?", re.I)
-NO_FAULTS = re.compile(r"No fault code found|No Faults? Found|0 Faults? Found", re.I)
+COUNT_LINE = re.compile(
+    r"^(?:(\d+)\s+(?:Faults?\s+Found|Fehler\s+gefunden|Codes?\s+défauts?\s+trouvés?|Averías?\s+detectadas?|"
+    r"Fout(?:en)?\s+Gevonden|Guast[oi]\s+trovat[oi]|Fejl\s+fundet|Fel\s+funn?et|Nalezen[áaoy]\s+chyb[ay]?|"
+    r"Falhas?\s+encontradas?)"
+    r"|(?:Znaleziono|Nalezeno)\s+(\d+)\s+(?:bł[aąę]d\w*|chyb\w*)):?",
+    re.I,
+)
+NO_FAULTS = re.compile(
+    r"No fault code found|No Faults? Found|0 Faults? Found|"
+    r"Kein(?:e)? Fehler(?:code)? gefunden|Aucun code défaut trouvé|No se encontraron averías|"
+    r"Nie znaleziono błędów|Geen foutcode(?:s)? gevonden|Nessun codice guasto trovato|"
+    r"Ingen fejlkoder fundet|Inga felkoder|Nenalezeny žádné chyby|Nenhuma falha encontrada",
+    re.I,
+)
+FREEZE_FRAME_RE = re.compile(
+    r"^(?:freeze frame|umgebungsbedingungen|capture|cuadro congelado|ramka zamrożona|"
+    r"dati congelati|frysebillede|fryst bild)",
+    re.I,
+)
 STATUS_WORDS = re.compile(
     r"Confirmed|Intermittent|Sporadic|Static|Not Confirmed|Tested Since|Not Tested|Warning|Malfunction|"
-    r"Passive|Active", re.I)
+    r"Passive|Active|"
+    r"Bestätigt|Sporadisch|Statisch|Warnleuchte|Geprüft|Passiv|Aktiv|"
+    r"Confirmé|Témoin|Testé|Actif|Passif|"
+    r"Confirmada|Intermitente|Activa|Potwierdzony|Sporadyczny|Aktywny|"
+    r"Bevestigd|Intermitterend|Bekræftet|Bekräftad|Periodisk",
+    re.I,
+)
 
 
 def parse_faults(text: str) -> dict:
@@ -75,7 +98,7 @@ def parse_faults(text: str) -> dict:
     for ln in lines:
         m = COUNT_LINE.match(ln.strip())
         if m:
-            declared = int(m.group(1))
+            declared = int(m.group(1) or m.group(2))
             continue
         if not ln.strip():
             continue  # UDS freeze frames have a blank line before the environment data
@@ -90,7 +113,7 @@ def parse_faults(text: str) -> dict:
         if cur is None:
             continue
         s = ln.strip()
-        if s.lower().startswith("freeze frame"):
+        if FREEZE_FRAME_RE.match(s):
             in_ff = True
             continue
         if in_ff and ":" in s:
@@ -115,21 +138,54 @@ def parse_faults(text: str) -> dict:
 
 # ---------------------------------------------------------------- auto-scan
 
-ADDR_HEAD = re.compile(r"^Address\s+([0-9A-F]{2,4}):\s*(.+?)(?:\s{2,}Labels?:\.?\s*(.*))?$", re.I)
-STATUS_LINE = re.compile(r"^([0-9A-F]{2,4})-(.+?)\s+--\s+Status:\s*(.+?)\s*([0-9A-F]{4})?\s*$", re.I)
-END_LINE = re.compile(r"^End-+\s*\(?(Elapsed Time:\s*[^,)]+)?(?:,\s*VBatt start/end:\s*([\d.,]+)V/([\d.,]+)V)?", re.I)
-_VIN_RE = re.compile(r"VIN:\s*([A-HJ-NPR-Z0-9]{17})")
-_MILEAGE_RE = re.compile(r"Mileage:\s*([^\s]+)")
-_VCDS_VER_RE = re.compile(r"VCDS Version:\s*(.+)")
-_DATA_VER_RE = re.compile(r"Data version:\s*(.+)")
-_CHASSIS_RE = re.compile(r"^\s*Chassis Type:\s*(.+)$")
+ADDR_HEAD = re.compile(
+    r"^(?:Address|Adresse|Dirección|Adres|Indirizzo|Adress|Adresa|Endereço)\s+([0-9A-F]{2,4}):\s*(.+?)"
+    r"(?:\s{2,}(?:Labels?|Labeldatei|Fichier label|Archivo|Plik etykiet|Etikett)s?:\.?\s*(.*))?$",
+    re.I,
+)
+STATUS_LINE = re.compile(
+    r"^([0-9A-F]{2,4})-(.+?)\s+--\s+(?:Status|État|Estado|Stan|Stato):\s*(.+?)\s*([0-9A-F]{4})?\s*$",
+    re.I,
+)
+END_LINE = re.compile(
+    r"^(?:End|Ende|Fin|Koniec|Einde|Slut|Fine|Konec|Fim)-+\s*\(?"
+    r"((?:Elapsed Time|Dauer|Temps écoulé|Tiempo|Czas|Duur|Tid):\s*[^,)]+)?"
+    r"(?:,\s*(?:VBatt|UBatt|Batterie)[^:]*:\s*([\d.,]+)V/([\d.,]+)V)?",
+    re.I,
+)
+_VIN_RE = re.compile(
+    r"(?:VIN|Fahrzeug-Ident\.-Nr\.|No\.\s*de\s*châssis|Bastidor|Chassisnummer|Stelnummer|Chassinummer):\s*([A-HJ-NPR-Z0-9]{17})",
+    re.I,
+)
+_MILEAGE_RE = re.compile(
+    r"(?:Mileage|Kilometerstand|Kilométrage|Kilometraje|Przebieg|Chilometraggio|Körsträcka):\s*([^\s]+)",
+    re.I,
+)
+_VCDS_VER_RE = re.compile(r"VCDS(?:\s+Version|\s+DRV|\s+FRM|\s+EST|\s+AKP)?:\s*(.+)", re.I)
+_DATA_VER_RE = re.compile(r"(?:Data version|Datenstand|Version données|Versión de datos):\s*(.+)", re.I)
+_CHASSIS_RE = re.compile(
+    r"^\s*(?:Chassis Type|Fahrzeugtyp|Type ch[aâ]ssis|Tipo de chasis|Typ podwozia|Chassistype|Tipo telaio):\s*(.+)$",
+    re.I,
+)
 _SCAN_RE = re.compile(r"^\s*Scan:\s*([0-9A-F ]+)$")
 _SCAN_CONT_RE = re.compile(r"^\s{4,}([0-9A-F]{2,4}(?:\s+[0-9A-F]{2,4})*)\s*$")
 _IDENT_RE = re.compile(
-    r"^(Part No|Component|Coding|Shop #|Serial|ASAM Dataset|ROD|VCID|VINID|Long Coding|"
+    r"^(?:Part No|Component|Coding|Shop #|Serial|ASAM Dataset|ROD|VCID|VINID|Long Coding|"
     r"Subsystem|Hardware|Software|Revision|Bootloader|Cannot be reached|"
-    r"Readiness|Shop|Equipment|Device|Ret\.)", re.I)
-_UNREACHABLE_RE = re.compile(r"cannot be reached|no response from controller", re.I)
+    r"Readiness|Shop|Equipment|Device|Ret\.|"
+    r"Teilenummer|Bauteil|Codierung|Betriebsnr|ASAM Datensatz|nicht erreichbar|"
+    r"No\. pièce|Pièce|Codage|Atelier|Impossible à contacter|"
+    r"Núm\. de pieza|Componente|Codificación|No se puede acceder|"
+    r"Oznaczenie|Kodowanie|Nie można osiągnąć|Onderdeel|Codering|niet bereikbaar)",
+    re.I,
+)
+_UNREACHABLE_RE = re.compile(
+    r"cannot be reached|no response from controller|"
+    r"nicht erreichbar|keine antwort|impossible à contacter|aucune réponse|"
+    r"no se puede acceder|sin respuesta|nie można osiągnąć|brak odpowiedzi|"
+    r"niet bereikbaar|geen antwoord|kan ikke nås|ej nåbar|non raggiungibile",
+    re.I,
+)
 _MULTI_SPACE_RE = re.compile(r"\s{2,}")
 
 
@@ -166,7 +222,9 @@ def parse_autoscan(text: str) -> dict:
                                        "status": m.group(3).strip(), "status_code": m.group(4)})
         if e := END_LINE.match(s):
             out["complete"] = True
-            out["end"] = {"elapsed": (e.group(1) or "").replace("Elapsed Time:", "").strip() or None,
+            elapsed_raw = e.group(1) or ""
+            elapsed = elapsed_raw.split(":", 1)[1].strip() if ":" in elapsed_raw else (elapsed_raw.strip() or None)
+            out["end"] = {"elapsed": elapsed,
                           "vbatt_start": _num(e.group(2)) if e.group(2) else None,
                           "vbatt_end": _num(e.group(3)) if e.group(3) else None}
             cur = None
@@ -217,13 +275,17 @@ def _num(v: str):
         return None
 
 
+_TIME_HEADERS = {"TIME", "STAMP", "ZEIT", "TEMPS", "TIEMPO", "CZAS", "TIJD", "TID", "TEMPO", "ČAS"}
+_MARKER_HEADERS = {"MARKER", "MARKE", "MARQUEUR", "MARCADOR", "ZNACZNIK", "MARKERING"}
+
+
 def parse_measure_csv(text: str) -> dict:
     """Parse a VCDS measuring-value log (.CSV). Pairs each value with its TIME column."""
     rows = list(csv.reader(io.StringIO(text)))
     header_idx = None
     for i, r in enumerate(rows[:30]):
         cells = [c.strip().upper() for c in r]
-        if "TIME" in cells or "STAMP" in cells or (cells and cells[0] == "MARKER"):
+        if any(c in _TIME_HEADERS for c in cells) or (cells and cells[0] in _MARKER_HEADERS):
             header_idx = i
             break
     if header_idx is None:
@@ -249,10 +311,10 @@ def parse_measure_csv(text: str) -> dict:
     time_col = None
     for i, name in enumerate(header):
         up = name.upper()
-        if up == "TIME" or (units and i < len(units) and units[i].upper() == "STAMP"):
+        if up in _TIME_HEADERS or (units and i < len(units) and units[i].upper() in _TIME_HEADERS):
             time_col = i
             continue
-        if i == 0 and up in ("MARKER", ""):
+        if i == 0 and (up in _MARKER_HEADERS or up == ""):
             continue
         if not name:
             continue

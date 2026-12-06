@@ -114,7 +114,10 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
         if a.snapshot_id is not None:
             args["snapshot_id"] = a.snapshot_id
         if a.selector:
-            args["selector"] = _parse_json_arg("--selector", a.selector)
+            sel = _parse_json_arg("--selector", a.selector)
+            if not isinstance(sel, dict):
+                raise BridgeError("bad_request", "--selector must be a JSON object")
+            args["selector"] = sel
         return "act", {"action": a.action, **args}
     if c == "read":
         return "read", {"ref": a.ref, "offset": a.offset, "limit": a.limit}

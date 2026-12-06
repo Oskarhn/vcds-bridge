@@ -121,7 +121,15 @@ def _from_desktop(cfg: Config) -> None:
 def load_config() -> Config:
     cfg = Config()
     if CONFIG_FILE.exists():
-        for k, v in json.loads(CONFIG_FILE.read_text()).items():
+        try:
+            raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            from .errors import BridgeError
+            raise BridgeError("bad_request", f"invalid JSON in {CONFIG_FILE}: {e.msg}") from None
+        if not isinstance(raw, dict):
+            from .errors import BridgeError
+            raise BridgeError("bad_request", f"{CONFIG_FILE} must contain a JSON object")
+        for k, v in raw.items():
             if hasattr(cfg, k):
                 setattr(cfg, k, v)
     env_map = {
@@ -138,7 +146,13 @@ def load_config() -> Config:
         cfg.native_windows = True
         if cfg.backend == "wine":
             cfg.backend = "native"
-        cfg.vcds_exe = cfg.vcds_exe or r"C:\Ross-Tech\VCDS\VCDS.EXE"
+        if not cfg.vcds_exe:
+            for cand in (r"C:\Ross-Tech\VCDS\VCDS.EXE", r"C:\Program Files (x86)\Ross-Tech\VCDS\VCDS.EXE"):
+                if Path(cand).is_file():
+                    cfg.vcds_exe = cand
+                    break
+            else:
+                cfg.vcds_exe = r"C:\Ross-Tech\VCDS\VCDS.EXE"
     else:
         _from_desktop(cfg)
         cfg.wine = cfg.wine or "wine"

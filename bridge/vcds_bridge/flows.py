@@ -549,11 +549,17 @@ def amv_channels(sess: Session, address: str, search: str | None = None) -> dict
     counts = Counter((c["name"], c["loc"]) for c in chans)
     dupes = sorted(f"{n} {loc}" for (n, loc), cnt in counts.items() if cnt > 1)
     hits = [c for c in chans if not search or search.lower() in f"{c['name']} {c['loc']}".lower()]
-    return {"ok": True, "address": a, "list_ref": ref, "source": page["source"],
-            "owner_data": page["owner_data"], "total": len(chans), "declared_total": page["total"],
-            "complete": len(chans) == page["total"], "duplicates": dupes, "channels": hits[:500],
-            "matches": len(hits), "selected": [c["loc"] for c in chans if c["checked"]],
-            "next_step": "Pick up to 12 by loc or name with vcds_measure(action='select', channels=[..])."}
+    cap = 500 if search else 100
+    truncated = len(hits) > cap
+    out = {"ok": True, "address": a, "list_ref": ref, "source": page["source"],
+           "owner_data": page["owner_data"], "total": len(chans), "declared_total": page["total"],
+           "complete": len(chans) == page["total"], "duplicates": dupes, "channels": hits[:cap],
+           "matches": len(hits), "selected": [c["loc"] for c in chans if c["checked"]],
+           "next_step": (f"Showing {cap} of {len(hits)} channels; pass search='...' to filter." if truncated
+                         else "Pick up to 12 by loc or name with vcds_measure(action='select', channels=[..]).")}
+    if truncated:
+        out["truncated"] = True
+    return out
 
 
 def _to_controller(sess: Session, a: str) -> None:

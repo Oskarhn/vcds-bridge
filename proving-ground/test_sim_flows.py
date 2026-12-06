@@ -786,14 +786,9 @@ def test_round2_p1_live_part_no_mismatch_invalidates_plan(make_bridge, monkeypat
     prep = b.handle("change", {"action": "prepare", "kind": "coding", "module": "53",
                                "params": {"new_coding": "0000173"}, "expected_effect": "test"})
     assert prep["ok"], prep
-    orig = flows.open_module
-
-    def swapped(sess, address):
-        r = orig(sess, address)
-        r["controller_fields"] = {**(r.get("controller_fields") or {}), "VAG Number": "5Q0 907 801 X"}
-        return r
-
-    monkeypatch.setattr(flows, "open_module", swapped)
+    orig_info = flows.controller_info
+    monkeypatch.setattr(flows, "controller_info", lambda s: {
+        **orig_info(s), "controller_fields": {"VAG Number": "5Q0 907 801 X"}})
     res = b.handle("change", {"action": "execute", "plan_id": prep["plan"]["plan_id"], "user_confirmed": True})
     assert not res["ok"] and res["error"] == "approval_invalidated", res
 
@@ -807,3 +802,23 @@ def test_round3_p1_empty_or_none_required_params_rejected(make_bridge):
         r2 = b.handle("change", {"action": "prepare", "kind": "coding", "module": "53",
                                  "params": {"new_coding": bad}})
         assert not r2["ok"] and r2["error"] == "bad_request", (bad, r2)
+
+
+def test_round4_addr_int_and_cli_parity_and_artifact_scope(make_bridge, tmp_path):
+    from vcds_bridge.cli import build_parser, to_request
+    from vcds_bridge.flows import addr
+    assert addr(53) == "53" and addr("4f") == "4F"
+    # CLI parity flags parse cleanly
+    p = build_parser()
+    assert to_request(p.parse_args(["autoscan", "--gateway-only"]))[1]["gateway_only"] is True
+    assert to_request(p.parse_args(["vin", "show"])) == ("vin", {"mode": "show"})
+    assert to_request(p.parse_args(["module", "faults", "53", "--no-freeze-frame"]))[1]["freeze_frame"] is False
+    assert to_request(p.parse_args(["check-update"])) == ("check_update", {})
+    assert to_request(p.parse_args(["lease", "release"])) == ("lease", {"action": "release"})
+    # op_artifact refuses VCDS root files (only Logs/Scans and runs_dir allowed)
+    b = make_bridge()
+    secret = b.cfg.vcds_dir() / "VCDS.EXE"
+    secret.parent.mkdir(parents=True, exist_ok=True)
+    secret.write_text("binary")
+    r = b.handle("artifact", {"path": str(secret)})
+    assert not r["ok"] and r["error"] == "bad_request", r

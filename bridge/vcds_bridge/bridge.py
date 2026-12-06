@@ -349,16 +349,21 @@ class Bridge:
                                   "plan_id and user_confirmed=true." if ask else
                                   "Full access: call execute with plan_id.")}
         if action == "execute":
+            if not plan_id:
+                raise BridgeError("bad_request", "plan_id is required for action='execute'")
             return flows.execute_plan(s, self.book, self.book.get(plan_id), self._consent(user_confirmed))
         raise BridgeError("bad_request", "action must be prepare|execute")
 
     def op_artifact(self, path: str, offset: int = 0, limit: int = 200) -> dict:
+        if offset < 0 or not 1 <= limit <= 1000:
+            raise BridgeError("bad_request", "offset must be >= 0 and limit must be 1..1000")
         p = Path(path).resolve()
         roots = [Path(self.cfg.runs_dir).resolve()]
         if self.cfg.vcds_dir():
-            roots.append(self.cfg.vcds_dir().resolve())
+            vd = self.cfg.vcds_dir().resolve()
+            roots.extend((vd / "Logs", vd / "Scans"))
         if not any(p.is_relative_to(r) for r in roots):
-            raise BridgeError("bad_request", "artifacts are limited to the runs folder and the VCDS folder")
+            raise BridgeError("bad_request", "artifacts are limited to the runs folder and VCDS Logs/Scans")
         if not p.is_file():
             raise BridgeError("not_found", f"artifact not found: {p}")
         lines = p.read_text(errors="replace").splitlines()

@@ -51,9 +51,11 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("autoscan", help="run, save and parse a full Auto-Scan")
     s.add_argument("--chassis")
     s.add_argument("--timeout", type=float, default=900)
+    s.add_argument("--gateway-only", action="store_true", help="4-second CAN Gateway Installation List only")
     s = sub.add_parser("module", help="open | close | faults | read (with --function)")
     s.add_argument("action", choices=["open", "close", "faults", "read"])
     s.add_argument("address", nargs="?")
+    s.add_argument("--no-freeze-frame", action="store_true", help="with faults: omit freeze frames")
     s.add_argument("--function", choices=["advanced_id", "readiness", "supported_codes", "adaptation"])
     s.add_argument("--channel", help="adaptation channel: a listed name or a number")
     s = sub.add_parser("measure", help="channels | select | snapshot | log (AMV) | blocks (Measuring Blocks)")
@@ -83,6 +85,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--last", type=int, default=50)
     s = sub.add_parser("accessibility", help="compare Win32, MSAA and UIA coverage of a window")
     s.add_argument("ref", nargs="?")
+    s = sub.add_parser("vin", help="show | hide VIN in MCP replies for this session")
+    s.add_argument("mode", choices=["show", "hide"])
+    sub.add_parser("check-update", help="check GitHub Releases for a newer vcds-bridge release")
+    s = sub.add_parser("lease", help="status | release the session lease")
+    s.add_argument("action", choices=["status", "release"], default="status", nargs="?")
     s = sub.add_parser("daemon", help="run | stop the shared daemon")
     s.add_argument("action", choices=["run", "stop"])
     return p
@@ -116,19 +123,29 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
     if c == "port-test":
         return "port_test", {}
     if c == "autoscan":
-        return "autoscan", {"chassis": a.chassis, "timeout": a.timeout}
+        return "autoscan", {"chassis": a.chassis, "timeout": a.timeout, "gateway_only": a.gateway_only}
     if c == "module":
-        return "module", {"action": a.action, "address": a.address, "function": a.function, "channel": a.channel}
+        return "module", {"action": a.action, "address": a.address, "freeze_frame": not a.no_freeze_frame,
+                          "function": a.function, "channel": a.channel}
     if c == "measure":
         return "measure", {"action": a.action, "address": a.address, "search": a.search, "seconds": a.seconds,
                            "channels": a.channels, "groups": a.groups}
     if c == "clear-codes":
         return "clear_codes", {"address": a.address, "user_confirmed": a.user_confirmed}
     if c == "change":
+        params = _parse_json_arg("--params", a.params)
+        if not isinstance(params, dict):
+            raise BridgeError("bad_request", "--params must be a JSON object")
         return "change", {"action": a.action, "kind": a.kind, "module": a.module,
-                          "params": _parse_json_arg("--params", a.params),
+                          "params": params,
                           "expected_effect": a.expected_effect, "preconditions": a.precondition,
                           "plan_id": a.plan_id, "user_confirmed": a.user_confirmed}
+    if c == "vin":
+        return "vin", {"mode": a.mode}
+    if c == "check-update":
+        return "check_update", {}
+    if c == "lease":
+        return "lease", {"action": a.action}
     if c == "artifact":
         return "artifact", {"path": a.path, "offset": a.offset, "limit": a.limit}
     if c == "events":
@@ -156,20 +173,31 @@ def main(argv: list[str] | None = None) -> int:
             cl = daemon.DaemonClient(a.client, autostart=False)
             cl.conn.send({"op": "shutdown", "client": a.client})
             try:
-                cl.conn.recv()
+                reply = cl.conn.recv()
             except EOFError:
-                pass
-            print(dumps({"ok": True, "stopped": True}))
+                reply = {"ok": True, "stopped": True}
+            print(dumps(reply))
+            return 0 if reply.get("ok", True) else 2
         except (BridgeError, EOFError, OSError):
             print(dumps({"ok": True, "stopped": False, "message": "daemon was not running"}))
-        return 0
+            return 0
     try:
         op, args = to_request(a)
         if a.direct:
             res = Bridge().handle(op, args, a.client)
         else:
             from .daemon import DaemonClient
-            res = DaemonClient(a.client).call(op, **args)
+            autostart = op not in ("status", "stop")
+            try:
+                client = DaemonClient(a.client, autostart=autostart)
+            except (BridgeError, OSError) as e:
+                if not autostart:
+                    res = ({"ok": True, "stopped": True, "daemon_running": False} if op == "stop"
+                           else {"ok": True, "session": None, "daemon_running": False})
+                else:
+                    raise e
+            else:
+                res = client.call(op, **args)
     except BridgeError as e:
         res = e.to_dict()
     except (EOFError, OSError):

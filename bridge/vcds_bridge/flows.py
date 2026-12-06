@@ -33,8 +33,9 @@ END_RE = re.compile(r"^End-+", re.M)
 def addr(a: str | int | None) -> str:
     if a is None or (isinstance(a, str) and not a.strip()):
         raise BridgeError("bad_request", "module address is required (hex, e.g. '53')")
+    s = str(a).strip()
     try:
-        n = int(a.strip(), 16) if isinstance(a, str) else int(a)
+        n = int(s, 16)
     except ValueError:
         raise BridgeError("bad_request", f"invalid hex module address: {a!r}") from None
     if not 0 <= n <= 0xFFFF:
@@ -52,7 +53,7 @@ def _first_button(s: Screen, labels: list[str]):
     return None
 
 
-def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False) -> dict:
+def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False, abort: bool = False) -> dict:
     """Back out of every VCDS screen to the main screen without committing anything."""
     path = []
     if not fresh or not sess.screens:
@@ -63,6 +64,10 @@ def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False) -> dict:
             raise BridgeError("no_session", "VCDS has no windows")
         if act.screen_id == "main":
             return {"ok": True, "path": path}
+        if act.screen_id == "basic_settings" and not abort and _first_button(act, ["Stop"]):
+            raise BridgeError("modal_blocked",
+                              "Basic Settings procedure is still running; press Stop first before navigating away",
+                              dialog=act.summary())
         if act.screen_id in ("message", "session_log_close"):  # never confirm a choice when going back
             btn = _first_button(act, ["Cancel", "No", "Close", "OK"])
             if btn is None:
@@ -1166,10 +1171,11 @@ SAVE_CONFIRM_RE = re.compile(r"save value:.*to channel:.*are you sure\?", re.I |
 
 def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
     p = plan.params
-    opened = open_module(sess, plan.module)
-    # Re-verify the live ECU part number against what the user approved in the plan.
+    # Stay on the open controller if it is already plan.module (preserves an active Security Access - 16 session).
+    _to_controller(sess, plan.module)
+    ctl = sess.find("controller")
+    live_fields = controller_info(ctl)["controller_fields"] if ctl else {}
     expected_pn = (plan.vehicle or {}).get("part_no")
-    live_fields = opened.get("controller_fields") or {}
     actual_pn = live_fields.get("VAG Number") or live_fields.get("Part No")
     if expected_pn and (not actual_pn or actual_pn.strip().lower() != expected_pn.strip().lower()):
         raise BridgeError("approval_invalidated",
@@ -1192,6 +1198,11 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
         actual = fields.get("Soft. Coding") or fields.get("Coding")
         if actual and actual.lower() != "long coding":
             result["verified"] = actual.strip().lower() == str(p["new_coding"]).strip().lower()
+            if not result["verified"]:
+                go_main(sess, fresh=True)
+                raise BridgeError("incomplete_data",
+                                  f"coding read-back mismatch: expected {p['new_coding']!r}, got {actual!r}",
+                                  verify_controller_fields=fields, verified=False)
         go_main(sess, fresh=True)
         return result
     if plan.kind == "adaptation":

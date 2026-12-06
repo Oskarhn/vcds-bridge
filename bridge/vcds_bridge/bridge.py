@@ -212,8 +212,8 @@ class Bridge:
         return {"access": mode}
 
     def _consent(self, user_confirmed: bool) -> bool:
-        """A write may go ahead with full access, or when the agent asked the user in chat and they said yes."""
-        return bool(user_confirmed) or (self.session is not None and self.session.access == "full")
+        """A write may go ahead with full access, or when the agent asked the user in chat and passed bool True."""
+        return (user_confirmed is True) or (self.session is not None and self.session.access == "full")
 
     def op_stop(self) -> dict:
         if self.session:

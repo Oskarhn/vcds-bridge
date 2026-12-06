@@ -35,6 +35,7 @@ BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
 MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 TESTED_VCDS_VERSION = "26.9.0"
+MIN_HELPER_VERSION = (0, 6, 2)
 VCDS_RELEASE_RE = re.compile(r"\bRelease\s+(\d+\.\d+(?:\.\d+)?)\b", re.I)
 
 
@@ -271,8 +272,15 @@ class Session:
         r = self.helper.call("bind", pid=pid)
         if not r.get("ok"):
             raise BridgeError(r.get("error", "no_process"), r.get("message", ""))
+        ver = str(r.get("version") or "")
+        if ver and not ver.startswith("sim"):
+            nums = tuple(int(x) for x in re.findall(r"\d+", ver))
+            if nums and nums < MIN_HELPER_VERSION:
+                raise BridgeError("helper_failed",
+                                  f"vcdshelper.exe {ver} is older than required {'.'.join(map(str, MIN_HELPER_VERSION))}; "
+                                  "rebuild with ./hands/build.sh")
         self.pid = pid
-        self.log("bind", pid=pid)
+        self.log("bind", pid=pid, helper_version=ver or None)
         return {"session": self.id, "vcds_pid": pid, "display": self.display.name if self.display else None,
                 "run_dir": str(self.run_dir)}
 

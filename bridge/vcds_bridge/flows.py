@@ -1086,7 +1086,7 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
         raise BridgeError("approval_required", "ask the user in chat before running this change",
                           plan_id=plan.plan_id, summary=plan.describe())
     plan.state = "approved"
-    before = {}
+    before, result, err_info = {}, None, None
     try:
         result = _run_change(sess, plan, before)
         plan.state = "executed"
@@ -1094,12 +1094,17 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
         plan.state = "failed"
         e.details["plan_id"] = plan.plan_id
         e.details["before"] = before
+        err_info = {"code": e.code, "message": e.message}
         raise
-    except Exception:
+    except Exception as e:
         plan.state = "failed"
+        err_info = {"code": "internal_error", "message": f"{type(e).__name__}: {e}"}
         raise
-    (sess.run_dir / f"change-{plan.plan_id}.json").write_text(json.dumps(
-        {"plan": plan.public(), "before": before, "result": result}, indent=2, default=str))
+    finally:
+        rec = {"plan": plan.public(), "before": before, "result": result}
+        if err_info:
+            rec["error"] = err_info
+        (sess.run_dir / f"change-{plan.plan_id}.json").write_text(json.dumps(rec, indent=2, default=str))
     return {"ok": True, "plan_id": plan.plan_id, "state": plan.state, "before": before, "result": result}
 
 

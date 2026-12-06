@@ -115,6 +115,8 @@ class FakeVcds:
         self.adapt = {a: dict(m.get("adaptation", {})) for a, m in scenario["modules"].items()}
         self.faults = {a: m.get("faults", "No fault code found.") for a, m in scenario["modules"].items()}
         self.commits: list[dict] = []
+        self.sa_granted: dict[str, bool] = {}
+        self.controller_opens: list[str] = []
         self.hung = False
         self.busy = False  # UI thread not answering window messages (helper reports windows as busy)
         self.after_push = None  # a second window that opens together with the next screen
@@ -243,6 +245,13 @@ class FakeVcds:
         mod = self.sc["modules"][a]
         w = Win("VCDS:  Open Controller", [])
 
+        self.controller_opens.append(a)
+        w = Win(f"VCDS:  Open Controller ({a} - {mod['name']})", [])
+
+        def close_ctl():
+            self.sa_granted.pop(a, None)
+            self.replace(w, self.main())
+
         def sub(factory):
             return lambda: self.open_child(w, factory(a))
         w.controls = [
@@ -252,10 +261,10 @@ class FakeVcds:
             B("Fault Codes - 02", sub(self.fault_screen)), B("Meas. Blocks - 08", sub(self.mb_screen)),
             B("Adv. Meas. Values", sub(self.amv_screen)), B("Basic Settings - 04", sub(self.bs_screen)),
             B("Coding - 07", sub(self.coding_screen)), B("Adaptation - 10", sub(self.adapt_screen)),
-            B("Output Tests - 03", sub(self.ot_screen)), B("Security Access - 16"),
+            B("Output Tests - 03", sub(self.ot_screen)), B("Security Access - 16", sub(self.sa_screen)),
             B("Advanced ID - 1A", sub(self.adv_id_screen)), B("Readiness - 15", sub(self.readiness_screen)),
             B("Supp. Codes - 18", lambda: self.message("ERROR: Function Not Available", w.hwnd)),
-            B("Close Controller, Go Back - 06", lambda: self.replace(w, self.main())),
+            B("Close Controller, Go Back - 06", close_ctl),
         ]
         # Real VCDS shows the controller screen first and enables its functions once the ECU has answered.
         # Counted in helper calls, not seconds: tests run with pauses scaled to zero.
@@ -492,11 +501,37 @@ class FakeVcds:
         combo = W("ComboBox", "", items=self.sc["modules"][a].get("basic_settings", ["(none)"]))
         status = W("Edit", "", rect=(0, 0, 500, 200))
 
+        stop = B("Stop", lambda: (setattr(stop, "enabled", False), setattr(status, "text", "Stopped")), enabled=False)
+
         def go():
             proc = combo.items[combo.selected]
             self.commits.append({"op": "basic_settings", "address": a, "procedure": proc})
-            status.text = f"{proc}: Running ... Finished correctly"
-        w.controls = [combo, B("Go!", go), status, B("Done, Go Back", self.back(w, a))]
+            if self.sc.get("bs_never_finishes"):
+                stop.enabled = True
+                status.text = f"{proc}: Running"
+            else:
+                status.text = f"{proc}: Running ... Finished correctly"
+        w.controls = [combo, B("Go!", go), stop, status, B("Done, Go Back", self.back(w, a))]
+        return w
+
+    def sa_screen(self, a):
+        w = Win(f"VCDS Release 26.9.0: {a},  Security Access", [])
+        key_lab = W("Static", "Enter security access key (0 - 999999):", rect=(10, 20, 220, 38))
+        key_edit = W("Edit", "", rect=(10, 42, 120, 64))
+        opt_lab = W("Static", "Option:", rect=(10, 90, 80, 108))
+        opt_edit = W("Edit", "", rect=(90, 90, 160, 110))
+        valid = self.sc.get("sa_codes", {"01": "27971", "53": "25194"}).get(a, "27971")
+
+        def do_it():
+            code = key_edit.text.strip()
+            if code == valid:
+                self.sa_granted[a] = True
+                self.commits.append({"op": "security_access", "address": a, "code": code})
+                self.pop(w)
+                self.message(f"Security access {code} accepted!", self.windows[0].hwnd if self.windows else 0)
+            else:
+                self.message("Controller refused the key!\nError 35: Invalid key", w.hwnd)
+        w.controls = [key_lab, key_edit, opt_lab, opt_edit, B("Do it!", do_it), B("Cancel", self.back(w, a))]
         return w
 
     def ot_screen(self, a):

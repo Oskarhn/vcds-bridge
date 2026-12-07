@@ -98,10 +98,7 @@ class GuiApprover:
 
     def ask(self, title: str, text: str, timeout: int = 180) -> bool:
         if os.name == "nt":
-            import ctypes
-            # MB_YESNO (0x04) | MB_ICONWARNING (0x30) | MB_DEFBUTTON2 (0x100)
-            # | MB_SYSTEMMODAL (0x1000) | MB_SETFOREGROUND (0x10000) | MB_TOPMOST (0x40000); IDYES == 6.
-            return ctypes.windll.user32.MessageBoxW(0, text, title, 0x00051134) == 6
+            return _windows_yes_no(title, text, timeout)
         exe = shutil.which("zenity")
         if not exe:
             raise BridgeError("approval_denied", "no local approval dialog available (install zenity)")

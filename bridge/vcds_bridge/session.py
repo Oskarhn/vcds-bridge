@@ -105,12 +105,21 @@ def _check_windows_elevation(pid: int) -> None:
     if os.name != "nt":
         return
     import ctypes
+    from ctypes import wintypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     # PROCESS_QUERY_INFORMATION (0x0400) | PROCESS_VM_READ (0x0010) fails with ERROR_ACCESS_DENIED (5)
     # when target VCDS.EXE is elevated (Run as Administrator) and vcds-bridge is not.
-    handle = k32.OpenProcess(0x0410, False, int(pid))
+    open_proc = k32.OpenProcess
+    if hasattr(open_proc, "restype"):
+        open_proc.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        open_proc.restype = wintypes.HANDLE
+    handle = open_proc(0x0410, False, int(pid))
     if handle:
-        k32.CloseHandle(handle)
+        close_handle = k32.CloseHandle
+        if hasattr(close_handle, "argtypes"):
+            close_handle.argtypes = [wintypes.HANDLE]
+            close_handle.restype = wintypes.BOOL
+        close_handle(handle)
         return
     if ctypes.get_last_error() == 5:
         # Seen live 2026-12-07: the VCDS installer's last page starts VCDS with the installer's
@@ -689,7 +698,12 @@ class Session:
             # Live 26.9.0: after Options closes, VCDS greys out the main buttons for a moment while it
             # reopens the interface. Wait for the button like a person would, instead of failing.
             def ready(s: "Session"):
-                x = resolve(s.screens, text=text, kind=kind, screen=screen, context=context)
+                try:
+                    x = resolve(s.screens, text=text, kind=kind, screen=screen, context=context)
+                except BridgeError as e:
+                    if e.code == "not_found" and any(w.screen_id == "busy" for w in s.screens):
+                        return None
+                    raise
                 return x if x.enabled else None
             try:
                 c = self.wait_for(ready, PRESS_ENABLE_WAIT_S, interval=0.2, what=f"'{text}' to become enabled")

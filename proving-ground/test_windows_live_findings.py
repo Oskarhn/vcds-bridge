@@ -91,7 +91,7 @@ def test_windows_approval_dialog_times_out_as_no(monkeypatch):
     # MessageBoxW had no timeout: an unanswered box held the bridge lock forever. 32000 = MB_TIMEDOUT.
     from vcds_bridge import approval
     box = _fake_user32(monkeypatch, 32000)
-    assert approval._windows_yes_no("t", "x", 7) is False
+    assert approval.GuiApprover().ask("t", "x", timeout=7) is False
     assert box.calls[0]["ms"] == 7000
     assert box.calls[0]["flags"] & 0x40000 and box.calls[0]["flags"] & 0x100  # topmost; No is the default
 
@@ -100,7 +100,39 @@ def test_windows_approval_dialog_times_out_as_no(monkeypatch):
 def test_windows_approval_dialog_yes(monkeypatch):
     from vcds_bridge import approval
     _fake_user32(monkeypatch, 6)
-    assert approval._windows_yes_no("t", "x", 1) is True
+    assert approval.GuiApprover().ask("t", "x", timeout=1) is True
+
+
+def test_press_tolerates_transient_busy_while_waiting_for_disabled_button(monkeypatch, tmp_path):
+    from vcds_bridge import config
+    from vcds_bridge.config import Config
+    from vcds_bridge.session import Session
+
+    monkeypatch.setattr(config, "PACE", 0.0)
+    clicked = []
+
+    class _H:
+        alive = True
+
+        def call(self, op, timeout=10.0, **a):
+            if op == "click":
+                clicked.append(a["hwnd"])
+            return {"ok": True, "windows": []}
+
+        def close(self):
+            pass
+
+    s = Session(Config(runs_dir=str(tmp_path)), helper=_H())
+    main_off = [{"hwnd": 1, "title": "VCDS:  Main Screen", "class": "#32770", "visible": True, "enabled": True,
+                 "owner": 0, "rect": [0, 0, 640, 460],
+                 "controls": [{"hwnd": 11, "class": "Button", "text": "Select", "id": 1017,
+                               "visible": True, "enabled": False, "button_kind": "push", "rect": [10, 10, 80, 40]}]}]
+    main_busy = [{**main_off[0], "busy": True, "controls": []}]
+    main_on = [{**main_off[0], "controls": [{**main_off[0]["controls"][0], "enabled": True}]}]
+    seq = iter([main_off, main_busy, main_on, main_on])
+    monkeypatch.setattr(s, "_fetch_windows_with_controls", lambda: next(seq, main_on))
+    r = s.press("Select", screen="main", settle=0)
+    assert r["ok"] and clicked == [11]
 
 
 # ---- live Windows 11 + VCDS 26.9.0 + HEX-V2 (2026-12-07) ----

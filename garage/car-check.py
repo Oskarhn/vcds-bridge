@@ -91,7 +91,7 @@ def _values(r: dict) -> dict:
 
 def _save(report: dict) -> int:
     path = state_dir() / f"car-check-{time.strftime('%Y%m%d-%H%M%S')}.json"
-    path.write_text(json.dumps(report, indent=1, ensure_ascii=False, default=str))
+    path.write_text(json.dumps(report, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
     print(f"\nreport: {path}")
     return 0 if all(s["ok"] for s in report["steps"]) else 2
 

@@ -441,7 +441,7 @@ def _read_faults_on_controller(sess: Session, address: str, freeze_frame: bool =
             sess.act("click", ff.ref, settle=0, fresh=True)
     text = _stable_text(sess, "fault_codes", 60, complete=_faults_whole)
     raw = sess.run_dir / f"faults-{addr(address)}-{int(time.time())}.txt"
-    raw.write_text(text)
+    raw.write_text(text, encoding="utf-8")
     return text, raw, parse_faults(text)
 
 
@@ -604,8 +604,8 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
         source = "control_text"
         text = control_text
     run_copy = sess.run_dir / f"autoscan-{int(started)}.txt"
-    run_copy.write_text(text or "")
-    (sess.run_dir / f"autoscan-{int(started)}-screen.txt").write_text(control_text)
+    run_copy.write_text(text or "", encoding="utf-8")
+    (sess.run_dir / f"autoscan-{int(started)}-screen.txt").write_text(control_text, encoding="utf-8")
     shown = [ln.strip() for ln in control_text.splitlines() if ln.strip()]
     saved = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     # The export starts with a file header (date, version, VIN) that the result list does not show.
@@ -898,7 +898,7 @@ def module_read(sess: Session, address: str, function: str) -> dict:
     else:
         text = _stable_text(sess, sid, 30, complete=_advanced_id_whole if function == "advanced_id" else None)
     raw = sess.run_dir / f"{function}-{a}-{int(time.time())}.txt"
-    raw.write_text(text)
+    raw.write_text(text, encoding="utf-8")
     lines = text.splitlines()
     return {"ok": True, "address": a, "function": function, "source": "control_text", "raw_file": str(raw),
             "total": len(lines), "lines": lines[:300], **({"values": values} if values else {})}
@@ -1098,7 +1098,7 @@ def measure_log(sess: Session, seconds: float = 10.0) -> dict:
     whole = f.read_bytes()
     text = whole[offset:].decode("cp1252", errors="replace")  # VCDS writes ANSI
     copy = sess.run_dir / f.name
-    copy.write_text(text)
+    copy.write_text(text, encoding="utf-8")
     parsed = parse_measure_csv(text)
     if not parsed.get("ok", True) and offset:
         # Appended rows without their own header: use the file's header, keep only the new rows.
@@ -1241,7 +1241,8 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
         rec = {"plan": plan.public(), "before": before, "result": result}
         if err_info:
             rec["error"] = err_info
-        (sess.run_dir / f"change-{plan.plan_id}.json").write_text(json.dumps(rec, indent=2, default=str))
+        (sess.run_dir / f"change-{plan.plan_id}.json").write_text(
+            json.dumps(rec, indent=2, default=str), encoding="utf-8")
     return {"ok": True, "plan_id": plan.plan_id, "state": plan.state, "before": before, "result": result}
 
 

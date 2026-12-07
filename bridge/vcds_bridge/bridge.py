@@ -502,7 +502,7 @@ class Bridge:
             raise BridgeError("bad_request", "artifacts are limited to the runs folder and VCDS Logs/Scans")
         if not p.is_file():
             raise BridgeError("not_found", f"artifact not found: {p}")
-        lines = p.read_text(errors="replace").splitlines()
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
         page = lines[offset: offset + limit]
         return {"path": str(p), "total_lines": len(lines), "offset": offset, "lines": page,
                 "next_offset": offset + len(page) if offset + len(page) < len(lines) else None}

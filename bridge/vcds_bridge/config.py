@@ -129,17 +129,29 @@ def _find_windows_vcds_exe() -> str:
     return r"C:\Ross-Tech\VCDS\VCDS.EXE"
 
 
+def _config_file() -> Path:
+    """Return the active config.json path (%APPDATA%\\vcds-bridge\\config.json on Windows if present, else CONFIG_FILE)."""
+    if platform.system() == "Windows":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            win_cfg = Path(appdata) / "vcds-bridge" / "config.json"
+            if win_cfg.exists():
+                return win_cfg
+    return CONFIG_FILE
+
+
 def load_config() -> Config:
     cfg = Config()
-    if CONFIG_FILE.exists():
+    cfg_file = _config_file()
+    if cfg_file.exists():
         try:
-            raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            raw = json.loads(cfg_file.read_text(encoding="utf-8"))
         except json.JSONDecodeError as e:
             from .errors import BridgeError
-            raise BridgeError("bad_request", f"invalid JSON in {CONFIG_FILE}: {e.msg}") from None
+            raise BridgeError("bad_request", f"invalid JSON in {cfg_file}: {e.msg}") from None
         if not isinstance(raw, dict):
             from .errors import BridgeError
-            raise BridgeError("bad_request", f"{CONFIG_FILE} must contain a JSON object")
+            raise BridgeError("bad_request", f"{cfg_file} must contain a JSON object")
         for k, v in raw.items():
             if hasattr(cfg, k):
                 setattr(cfg, k, v)

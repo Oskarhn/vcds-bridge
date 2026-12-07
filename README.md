@@ -94,14 +94,23 @@ Raise the tool timeout in each, because an Auto-Scan takes minutes.
 **Claude Code**
 
 ```bash
+# Linux / macOS
 claude mcp add-json --scope user vcds-bridge \
   '{"type":"stdio","command":"'"$HOME"'/.local/bin/vcds-bridge-mcp","timeout":1200000}'
+claude mcp get vcds-bridge
+```
+
+```powershell
+# Windows (PowerShell)
+$mcp = "$HOME\.local\bin\vcds-bridge-mcp.exe"
+claude mcp add-json --scope user vcds-bridge (@{type="stdio"; command=$mcp; timeout=1200000} | ConvertTo-Json -Compress)
 claude mcp get vcds-bridge
 ```
 
 **Codex**
 
 ```bash
+# Linux / macOS
 cat >> ~/.codex/config.toml <<EOF
 
 [mcp_servers.vcds-bridge]
@@ -112,9 +121,18 @@ EOF
 codex mcp list
 ```
 
+```powershell
+# Windows (PowerShell)
+New-Item -ItemType Directory -Force "$HOME\.codex" | Out-Null
+$mcp = ("$HOME\.local\bin\vcds-bridge-mcp.exe" -replace '\\','\\')
+Add-Content "$HOME\.codex\config.toml" "`n[mcp_servers.vcds-bridge]`ncommand = `"$mcp`"`nstartup_timeout_sec = 30`ntool_timeout_sec = 1200"
+codex mcp list
+```
+
 **Google Antigravity**
 
 ```bash
+# Linux / macOS
 python3 - <<'EOF'
 import json, pathlib
 p = pathlib.Path.home() / ".gemini/config/mcp_config.json"
@@ -124,6 +142,17 @@ cfg.setdefault("mcpServers", {})["vcds-bridge"] = {
 p.parent.mkdir(parents=True, exist_ok=True)
 p.write_text(json.dumps(cfg, indent=2))
 EOF
+agy mcp list
+```
+
+```powershell
+# Windows (PowerShell)
+$p = "$HOME\.gemini\config\mcp_config.json"
+$cfg = if (Test-Path $p) { Get-Content $p -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
+if (-not $cfg.ContainsKey("mcpServers")) { $cfg["mcpServers"] = @{} }
+$cfg["mcpServers"]["vcds-bridge"] = @{ command = "$HOME\.local\bin\vcds-bridge-mcp.exe"; args = @(); timeoutSeconds = 1200 }
+New-Item -ItemType Directory -Force (Split-Path $p) | Out-Null
+$cfg | ConvertTo-Json -Depth 5 | Set-Content $p -Encoding utf8
 agy mcp list
 ```
 

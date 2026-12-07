@@ -59,6 +59,9 @@ def authkey() -> bytes:
                 os.link(tmp, p)
             except FileExistsError:
                 pass
+            except OSError:
+                # Non-NTFS or restricted Windows volumes may not support hard links.
+                os.replace(tmp, p)
         finally:
             try:
                 os.unlink(tmp)
@@ -196,7 +199,7 @@ class DaemonClient:
                 time.sleep(step)
                 step = min(step * 1.5, 0.2)
         logfile = state_dir() / f"daemon{_suffix()}.log"
-        tail = logfile.read_text(errors="replace").splitlines()[-8:] if logfile.exists() else []
+        tail = logfile.read_text(encoding="utf-8", errors="replace").splitlines()[-8:] if logfile.exists() else []
         raise BridgeError("helper_failed", "daemon did not start", log=str(logfile), log_tail=tail)
 
     def call(self, op: str, **args) -> dict:

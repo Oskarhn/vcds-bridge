@@ -232,3 +232,32 @@ def test_only_plain_standard_dialogs_are_relabelled():
     ja = _btn("Ja", 6)
     canonical_msgbox_labels("Afx:400000:0", [ja])  # not a dialog class
     assert ja.text == "Ja"
+
+
+def test_artifact_and_authkey_and_windows_appdata_config(monkeypatch, tmp_path):
+    from vcds_bridge import config, daemon
+    from vcds_bridge.bridge import Bridge
+
+    # 1. op_artifact reads UTF-8 files cleanly (non-cp1252 chars like '→' and Polish letters)
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    art = runs / "faults.txt"
+    art.write_text("Wybór → 90 °C (Ω)", encoding="utf-8")
+    b = Bridge(config.Config(backend="sim", runs_dir=str(runs)))
+    r = b.op_artifact(str(art))
+    assert r["lines"] == ["Wybór → 90 °C (Ω)"]
+
+    # 2. authkey falls back to os.replace when os.link is unsupported (e.g. non-NTFS volume)
+    monkeypatch.setattr(daemon, "state_dir", lambda: tmp_path)
+    monkeypatch.setattr(daemon.os, "link", lambda src, dst: (_ for _ in ()).throw(PermissionError("no hardlinks")))
+    key = daemon.authkey()
+    assert len(key) == 32 and daemon.authkey() == key
+
+    # 3. Windows config lookup finds %APPDATA%\vcds-bridge\config.json when present
+    appdata = tmp_path / "appdata"
+    win_cfg = appdata / "vcds-bridge" / "config.json"
+    win_cfg.parent.mkdir(parents=True)
+    win_cfg.write_text('{"vcds_exe": "D:\\\\VCDS\\\\VCDS.EXE"}', encoding="utf-8")
+    monkeypatch.setattr(config.platform, "system", lambda: "Windows")
+    monkeypatch.setenv("APPDATA", str(appdata))
+    assert config._config_file() == win_cfg

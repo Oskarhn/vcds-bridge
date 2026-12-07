@@ -22,7 +22,7 @@ Reading never changes the car, so read freely:
 1. Call vcds_session(action="start") directly (idempotent; returns full status).
    - VIN: saved locally on PC, masked in MCP by default. Ask once at session start if they want VIN hidden (default) or visible for this session (show_vin / hide_vin). Never post/commit a VIN online unless asked.
    - Version: start reports vcds_version and tested_vcds_version. Call check_update once per session; tell the user if a newer bridge or VCDS exists and offer to update (only on their yes). On 'version_notice' with no matching release, adapt via vcds_inspect + vcds_act.
-2. vcds_port_test: distinguishes USB adapter (interface_found) from car power (VBat/Vign).
+2. vcds_port_test: distinguishes USB adapter (interface_found) from car power (VBat/Vign). Pass on any battery_note before long reads or writes. On vcds_exited, start again.
 3. vcds_autoscan: authoritative installed-module list and faults. Never guess module addresses (e.g. EPB is 53 on most platforms, 03 on MQB; confirm from Auto-Scan).
 4. Dig into relevant modules: vcds_module (faults/freeze frames/read), vcds_measure (use search= on large UDS channel lists; for live driving, poll snapshot and swap channels via select without reconnecting). Any other screen (Security Access, SRI, OBD-II, Applications, Long Coding): vcds_inspect + vcds_act + vcds_read.
 5. Explain findings so someone who is not a mechanic understands: what the part does, likely causes in order, what data rules out, and what needs physical inspection.

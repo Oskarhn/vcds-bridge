@@ -16,7 +16,7 @@ from pathlib import Path
 from . import config
 from .approval import CHANGE_KINDS, ApprovalBook, ChangePlan
 from .config import pause
-from .errors import BridgeError
+from .errors import NEXT_STEPS, BridgeError
 from .parsers import (is_port_test_text, last_scan, parse_autoscan, parse_faults, parse_measure_csv, parse_port_test,
                       redact_vin, redact_vins, scan_started_at)
 from .screens import BUTTON_IDS, Screen, norm
@@ -236,6 +236,20 @@ def _port_test_whole(text: str) -> bool:
 
 # ---------------------------------------------------------------- port test
 
+def _no_adapter_hint() -> dict:
+    from .usbprobe import adapter_on_usb
+    seen = adapter_on_usb()
+    if seen is False:
+        cause = "Windows sees no Ross-Tech interface on any USB port: cable, port or the adapter itself."
+    elif seen:
+        cause = ("Windows sees the HEX-V2 but VCDS does not: close other programs that use it (VCIConfig, "
+                 "another VCDS), then run Options > Test > Save in VCDS once; reinstall VCDS if that fails.")
+    else:
+        cause = None
+    return {"usb_seen_by_windows": seen, "next_step": NEXT_STEPS["no_adapter"],
+            **({"likely_cause": cause} if cause else {})}
+
+
 def port_test(sess: Session) -> dict:
     go_main(sess)
     sess.press("Options", screen="main", fresh=True)
@@ -293,6 +307,7 @@ def port_test(sess: Session) -> dict:
             "usb_option_present": usb is not None, "usb_checked": bool(usb and usb.checked == 1),
             "screenshot": shot["path"],
             **({"other_messages": other_messages} if other_messages else {}),
+            **({} if result["interface_found"] else _no_adapter_hint()),
             "interpretation": ("adapter found, car not powered/connected" if result["interface_found"] and
                                not result["obd_power"] else "adapter found and OBD power present"
                                if result["interface_found"] else "adapter not found")}

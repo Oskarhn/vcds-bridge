@@ -12,7 +12,7 @@ The picture shows the times the CLI measured, not a raw transcript. Raw replies 
 
 | Function | Time | Result |
 | --- | --- | --- |
-| `start` (VCDS hidden behind the bridge, no console window) | 1.5 s | main screen ready |
+| `start` (VCDS opens as a normal window; the bridge opens no console window) | 1.5 s | main screen ready |
 | `port-test` | 1.5 s | HEX-V2 CB 0.4713.4 / FW 0.258, CAN/K1/K2 OK, VBat 11.43–11.66 V |
 | `module open 01` | 9.7 s | UDS, 03L 906 018 PA |
 | `module faults 01` / `02` / `17` / `19` | 0.9 / 4.8 / 4.2 / 5.4 s | 19 holds 00469 with its freeze frame |
@@ -69,6 +69,27 @@ When the port test passes but no module answers, check these, roughly in order:
 ## A VCDS the user already opened
 
 `start` attaches to a VCDS that is already running, as before. The exception is a VCDS running as Administrator. The VCDS installer's last page starts VCDS with the installer's Administrator rights, and Windows then stops the bridge from reading, clicking or even closing that window (`Stop-Process` got _Access denied_). The bridge now says so with `access_denied`, the pid and a `user_action` for the agent to pass on: close the VCDS window, then let the agent start VCDS again. Running the agent as Administrator would also work, but it gives the agent more power over the PC than it needs, so the bridge does not suggest it.
+
+## When things go wrong around the bridge
+
+A third pass, on 7 December, broke things on purpose to see whether an agent gets a straight answer. Everything below ran on the same PC with VCDS 26.9.0.
+
+| What was done | What the bridge said before | What it says now |
+| --- | --- | --- |
+| The bridge's background process was killed while VCDS stayed open | – | `status` says the daemon is gone (0.4 s); `start` attaches to the open VCDS in 1.1 s |
+| The Win32 helper was killed | – | the next `inspect` restarts it and answers (0.5 s) |
+| VCDS was killed (or closed by the user) | `inspect` answered `ok` with no screens, which tells an agent nothing | `vcds_exited`, with the advice to call `start` and to read before changing anything |
+| VCDS was opened by hand, then `start` | attached, but `vcds_version` was null and `started` was true | attached in 0.6 s, `vcds_version` 26.9.0, `started` false |
+| An MCP agent over stdio and the CLI at the same time | – | the MCP run passed 8 of 8 calls; the CLI got `session_busy` while the agent held the session and went through once the agent exited |
+| The HEX-V2 was unplugged | `adapter not found` | the same, plus `usb_seen_by_windows: false` and the likely cause (cable, port or the adapter), found in 16 ms without a subprocess |
+| VBat at 11.4–11.9 V | numbers only | `battery: low` or `very_low` with a plain note, in the port test and in Auto-Scan |
+
+![Stop, VCDS closed, VCDS reopened, HEX-V2 unplugged](img/65-win-recovery.png)
+
+Two bugs came out of the test suite itself:
+
+- **Background processes piled up.** 13 test daemons (26 processes) were still running. A Windows virtual-env `python.exe` is a launcher that starts the real Python as a child, so terminating the launcher left the daemon alive. And `daemon stop` was refused with `session_busy` whenever a client that the test still held open owned the session. Now an idle daemon with no VCDS session and no client exits after 30 minutes, `daemon stop --force` ends a session whoever holds it, and the tests stop their daemons that way. `--force` only kills by process id while the daemon's lock is still held, so a stale id that Windows has given to another program is never touched.
+- **VCDS was only looked for on C:.** The bridge now reads the installer's Uninstall entry in the registry (`DisplayIcon` points at `VCDS.exe`) and takes the newest version, then falls back to the usual folders on the system drive.
 
 ## Versions
 

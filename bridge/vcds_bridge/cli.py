@@ -91,6 +91,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=["status", "release"], default="status", nargs="?")
     s = sub.add_parser("daemon", help="run | stop the shared daemon")
     s.add_argument("action", choices=["run", "stop"])
+    s.add_argument("--force", action="store_true",
+                   help="stop even if another client holds the session, or kill a daemon that does not answer")
     return p
 
 
@@ -164,6 +166,48 @@ def _parse_json_arg(flag: str, raw: str):
         raise BridgeError("bad_request", f"invalid JSON for {flag}: {e.msg}") from None
 
 
+DAEMON_STOP_WAIT_S = 20.0  # a graceful VCDS close takes about 1 s; a stuck one is killed after 5 s
+
+
+def _stop_daemon(daemon, client: str, force: bool) -> dict:
+    try:
+        cl = daemon.DaemonClient(client, autostart=False)
+    except (BridgeError, OSError):
+        return _kill_stale_daemon(daemon) if force else \
+            {"ok": True, "stopped": False, "message": "daemon was not running"}
+    try:
+        cl.conn.send({"op": "shutdown", "client": client, "force": force})
+        if not cl.conn.poll(DAEMON_STOP_WAIT_S):
+            return _kill_stale_daemon(daemon) if force else BridgeError(
+                "timeout", "daemon did not answer the stop request",
+                next_step="Run `vcds-bridge daemon stop --force`.").to_dict()
+        return cl.conn.recv()
+    except (EOFError, OSError):
+        return {"ok": True, "stopped": True}
+
+
+def _kill_stale_daemon(daemon) -> dict:
+    """Last resort for a daemon that holds its lock but no longer answers."""
+    lock = daemon._acquire_daemon_lock()
+    if lock is not False:  # nobody holds the lock, so the pid in the file may already belong to another program
+        lock.close()
+        return {"ok": True, "stopped": False, "message": "daemon was not running"}
+    try:
+        pid = int(daemon.pid_path().read_text().strip())
+    except (OSError, ValueError):
+        return {"ok": True, "stopped": False, "message": "daemon was not running"}
+    import signal
+    try:
+        os.kill(pid, signal.SIGTERM)  # Windows: TerminateProcess
+    except OSError:
+        return {"ok": True, "stopped": False, "message": "daemon was not running", "stale_pid": pid}
+    try:
+        daemon.pid_path().unlink()
+    except OSError:
+        pass
+    return {"ok": True, "stopped": True, "killed_pid": pid}
+
+
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
     if a.cmd == "daemon":
@@ -171,18 +215,9 @@ def main(argv: list[str] | None = None) -> int:
         if a.action == "run":
             daemon.serve()
             return 0
-        try:
-            cl = daemon.DaemonClient(a.client, autostart=False)
-            cl.conn.send({"op": "shutdown", "client": a.client})
-            try:
-                reply = cl.conn.recv()
-            except EOFError:
-                reply = {"ok": True, "stopped": True}
-            _emit(reply)
-            return 0 if reply.get("ok", True) else 2
-        except (BridgeError, EOFError, OSError):
-            _emit({"ok": True, "stopped": False, "message": "daemon was not running"})
-            return 0
+        reply = _stop_daemon(daemon, a.client, a.force)
+        _emit(reply)
+        return 0 if reply.get("ok", True) else 2
     try:
         op, args = to_request(a)
         if a.direct:

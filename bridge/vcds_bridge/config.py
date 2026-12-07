@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shlex
 import time
 from dataclasses import dataclass, field
@@ -111,22 +112,83 @@ def _from_desktop(cfg: Config) -> None:
             cfg.vcds_exe = cfg.vcds_exe or exe
 
 
-def _find_windows_vcds_exe() -> str:
-    """Locate VCDS.EXE on Windows, including localized installs like VCDS-DRV."""
-    exact = (
-        Path(r"C:\Ross-Tech\VCDS\VCDS.EXE"),
-        Path(r"C:\Program Files (x86)\Ross-Tech\VCDS\VCDS.EXE"),
-        Path(r"C:\Program Files\Ross-Tech\VCDS\VCDS.EXE"),
-    )
-    for cand in exact:
+_UNINSTALL_KEYS = (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                   r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")
+
+
+def _version_key(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", v or ""))
+
+
+def _registry_vcds_installs() -> list[tuple[str, str]]:
+    """(version, VCDS.EXE path) from the installer's Uninstall entries; finds installs on other drives."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    found: list[tuple[str, str]] = []
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for base in _UNINSTALL_KEYS:
+            try:
+                root = winreg.OpenKey(hive, base)
+            except OSError:
+                continue
+            with root:
+                for i in range(winreg.QueryInfoKey(root)[0]):
+                    try:
+                        with winreg.OpenKey(root, winreg.EnumKey(root, i)) as k:
+                            vals = {}
+                            for name in ("DisplayName", "Publisher", "DisplayVersion", "DisplayIcon",
+                                         "InstallLocation", "UninstallString"):
+                                try:
+                                    vals[name] = str(winreg.QueryValueEx(k, name)[0])
+                                except OSError:
+                                    vals[name] = ""
+                    except OSError:
+                        continue
+                    if "ross-tech" not in vals["Publisher"].lower() or \
+                            not vals["DisplayName"].upper().startswith("VCDS"):
+                        continue  # VCIConfig and other Ross-Tech tools have their own entries
+                    exe = _exe_from_uninstall(vals)
+                    if exe:
+                        found.append((vals["DisplayVersion"], exe))
+    return sorted(found, key=lambda f: _version_key(f[0]), reverse=True)
+
+
+def _exe_from_uninstall(vals: dict) -> str | None:
+    icon = vals["DisplayIcon"].split(",")[0].strip().strip('"')
+    dirs = [Path(icon).parent] if icon.lower().endswith(".exe") else []
+    for raw in (vals["InstallLocation"], vals["UninstallString"]):
+        raw = raw.strip().strip('"')
+        if raw:
+            p = Path(raw)
+            dirs.append(p.parent if p.suffix.lower() == ".exe" else p)
+    for d in dirs:
+        cand = d / "VCDS.EXE"
         if cand.is_file():
             return str(cand)
-    for root in (Path(r"C:\Ross-Tech"), Path(r"C:\Program Files (x86)\Ross-Tech"), Path(r"C:\Program Files\Ross-Tech")):
+    return None
+
+
+def _find_windows_vcds_exe() -> str:
+    """Locate VCDS.EXE on Windows: the installer's registry entry (newest version) first, then the usual folders,
+    including localized installs like VCDS-DRV."""
+    installs = _registry_vcds_installs()
+    if installs:
+        return installs[0][1]
+    drive = os.environ.get("SystemDrive", "C:") + "\\"
+    roots = [Path(drive) / "Ross-Tech"] + [Path(os.environ[v]) / "Ross-Tech"
+                                          for v in ("ProgramFiles(x86)", "ProgramFiles") if os.environ.get(v)]
+    for root in roots:
+        cand = root / "VCDS" / "VCDS.EXE"
+        if cand.is_file():
+            return str(cand)
+    for root in roots:
         if root.is_dir():
             for cand in sorted(root.glob("VCDS*/VCDS.EXE")):
                 if cand.is_file():
                     return str(cand)
-    return r"C:\Ross-Tech\VCDS\VCDS.EXE"
+    return str(Path(drive) / "Ross-Tech" / "VCDS" / "VCDS.EXE")
 
 
 def _config_file() -> Path:

@@ -100,11 +100,37 @@ def _acquire_daemon_lock():
     return f
 
 
+DEFAULT_IDLE_EXIT_S = 1800.0  # a daemon with no VCDS session and no client for this long exits
+IDLE_CHECK_S = 5.0
+
+
+def idle_exit_seconds() -> float:
+    """VCDS_BRIDGE_DAEMON_IDLE_S; 0 or less keeps an idle daemon forever."""
+    raw = os.environ.get("VCDS_BRIDGE_DAEMON_IDLE_S", "")
+    try:
+        return float(raw) if raw else DEFAULT_IDLE_EXIT_S
+    except ValueError:
+        return DEFAULT_IDLE_EXIT_S
+
+
+def pid_path() -> Path:
+    return state_dir() / f"daemon{_suffix()}.pid"
+
+
+def _remove_pid_file() -> None:
+    try:
+        if pid_path().read_text().strip() == str(os.getpid()):
+            pid_path().unlink()
+    except OSError:
+        pass
+
+
 def serve() -> None:
     lock = _acquire_daemon_lock()
     if lock is False:
         print("vcds-bridge daemon already running", file=sys.stderr, flush=True)
         return
+    pid_path().write_text(str(os.getpid()))
     addr = address()
     if not IS_WINDOWS and Path(addr).exists():
         Path(addr).unlink()
@@ -116,43 +142,10 @@ def serve() -> None:
     print(f"vcds-bridge daemon listening on {addr} (backend={bridge.cfg.backend})", file=sys.stderr, flush=True)
     open_conns: dict[str, int] = {}  # client id -> open connections, to end a lease when its last one closes
     conns_lock = threading.Lock()
+    live = {"conns": 0, "idle_since": time.monotonic()}
 
-    def client_loop(conn):
-        seen: set[str] = set()
-        try:
-            while True:
-                req = conn.recv()
-                client = req.get("client", "anon")
-                if client not in seen:
-                    seen.add(client)
-                    with conns_lock:
-                        open_conns[client] = open_conns.get(client, 0) + 1
-                if req.get("op") == "shutdown":
-                    res = bridge.handle("stop", {}, req.get("client", "anon"))
-                    if not res.get("ok"):
-                        conn.send(res)
-                        continue
-                    try:
-                        conn.send({"ok": True, "shutdown": True})
-                    finally:
-                        listener.close()
-                        os._exit(0)
-                conn.send(bridge.handle(req.get("op", ""), req.get("args") or {}, req.get("client", "anon")))
-        except (EOFError, ConnectionResetError, BrokenPipeError):
-            pass
-        finally:
-            conn.close()
-            to_release: list[str] = []
-            with conns_lock:
-                for client in seen:
-                    open_conns[client] -= 1
-                    if not open_conns[client]:
-                        del open_conns[client]
-                        to_release.append(client)
-            for client in to_release:
-                bridge.release_lease(client)
-
-    def on_term(*_):
+    def stop_session_and_exit(*_):
+        """Close VCDS the way a user would (or kill it if a call is stuck), then exit."""
         try:
             acquired = bridge.lock.acquire(timeout=5)
             try:
@@ -162,8 +155,72 @@ def serve() -> None:
                 if acquired:
                     bridge.lock.release()
         finally:
+            _remove_pid_file()
             os._exit(0)
-    signal.signal(signal.SIGTERM, on_term)
+
+    def client_loop(conn):
+        seen: set[str] = set()
+        with conns_lock:
+            live["conns"] += 1
+        try:
+            while True:
+                req = conn.recv()
+                client = req.get("client", "anon")
+                if client not in seen:
+                    seen.add(client)
+                    with conns_lock:
+                        open_conns[client] = open_conns.get(client, 0) + 1
+                if req.get("op") == "shutdown":
+                    if req.get("force"):  # `daemon stop --force`: the user ends the session whoever holds it
+                        conn.send({"ok": True, "shutdown": True, "forced": True})
+                        listener.close()
+                        stop_session_and_exit()
+                    res = bridge.handle("stop", {}, client)
+                    if not res.get("ok"):
+                        if res.get("error") == "session_busy":
+                            res["next_step"] = ("Another client holds the VCDS session. Ask the user; "
+                                                "`vcds-bridge daemon stop --force` ends it anyway.")
+                        conn.send(res)
+                        continue
+                    try:
+                        conn.send({"ok": True, "shutdown": True})
+                    finally:
+                        listener.close()
+                        _remove_pid_file()
+                        os._exit(0)
+                conn.send(bridge.handle(req.get("op", ""), req.get("args") or {}, client))
+        except (EOFError, ConnectionResetError, BrokenPipeError):
+            pass
+        finally:
+            conn.close()
+            to_release: list[str] = []
+            with conns_lock:
+                live["conns"] -= 1
+                if not live["conns"]:
+                    live["idle_since"] = time.monotonic()
+                for client in seen:
+                    open_conns[client] -= 1
+                    if not open_conns[client]:
+                        del open_conns[client]
+                        to_release.append(client)
+            for client in to_release:
+                bridge.release_lease(client)
+
+    def idle_watchdog(limit: float):
+        # Without this, every agent run that autostarts a daemon and never stops it leaves a process behind.
+        while True:
+            time.sleep(min(IDLE_CHECK_S, limit))
+            with conns_lock:
+                idle = not live["conns"] and time.monotonic() - live["idle_since"] >= limit
+            if idle and bridge.session is None:
+                print(f"idle for {limit:.0f} s with no VCDS session: exiting", file=sys.stderr, flush=True)
+                _remove_pid_file()
+                os._exit(0)
+
+    limit = idle_exit_seconds()
+    if limit > 0:
+        threading.Thread(target=idle_watchdog, args=(limit,), daemon=True).start()
+    signal.signal(signal.SIGTERM, stop_session_and_exit)
     while True:
         try:
             conn = listener.accept()

@@ -4,7 +4,7 @@ from __future__ import annotations
 NEXT_STEPS = {
     "no_session": "Start or attach a session first: vcds_session(action='start').",
     "no_vehicle": "The adapter answers but no ECU does. Check that the ignition is on, the HEX-V2 is seated in the OBD port and the car battery is above ~11.5 V, then retry. Run vcds_port_test to see VBat/K1/CAN.",
-    "no_adapter": "VCDS cannot find the HEX-V2. Check the USB cable (and on Linux the udev rule), then run vcds_port_test.",
+    "no_adapter": "VCDS cannot find the HEX-V2. Ask the user to check the USB cable and try another USB port (no hub), and that the adapter's LED lights in the OBD port. On Windows, Device Manager should list it once plugged in; on Linux check the udev rule. Then run vcds_port_test.",
     "no_communication": "This control module did not answer. It may not be installed, or the bus may be asleep. Compare with the Auto-Scan module list before concluding.",
     "cooldown": "This module just failed to respond. Wait retry_after seconds before retrying so repeated CAN init attempts do not congest the gateway.",
     "stale_view": "The screen changed since your snapshot. Call vcds_inspect again and use the new refs.",
@@ -24,7 +24,8 @@ NEXT_STEPS = {
     "timeout": "VCDS did not reach the expected screen in time. Inspect the screen to see where it stopped.",
     "rejected": "VCDS or the control module rejected the change. Read the dialog text before trying anything else.",
     "access_denied": "VCDS runs as Administrator and the bridge cannot touch it. Ask the user to close the VCDS window (see user_action), then call vcds_session(action='start') again. Do not run the agent as Administrator to get around it.",
-    "internal_error": "Unexpected error inside vcds-bridge. Inspect the current screen before retrying.",
+    "vcds_exited": "VCDS is no longer running (closed by the user, crashed or killed). Call vcds_session(action='start'); it opens VCDS again or attaches to one the user opened. Anything that was in progress has an unknown outcome: read before you change.",
+    "internal_error":"Unexpected error inside vcds-bridge. Inspect the current screen before retrying.",
     "bad_request": "Check the arguments.",
 }
 

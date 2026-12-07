@@ -190,7 +190,9 @@ assert b.call("stop")["ok"]
             res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=15)
             assert res.returncode == 0, res.stderr
         finally:
-            proc.terminate()
+            # A venv python.exe on Windows is a launcher: terminate() would leave the real daemon running.
+            subprocess.run([sys.executable, "-m", "vcds_bridge.cli", "daemon", "stop", "--force"],
+                           env=env, capture_output=True, timeout=30)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -244,7 +246,9 @@ assert b.call("stop")["ok"]
             res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=15)
             assert res.returncode == 0, res.stderr
         finally:
-            proc.terminate()
+            # A venv python.exe on Windows is a launcher: terminate() would leave the real daemon running.
+            subprocess.run([sys.executable, "-m", "vcds_bridge.cli", "daemon", "stop", "--force"],
+                           env=env, capture_output=True, timeout=30)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:

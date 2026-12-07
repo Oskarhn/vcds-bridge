@@ -261,7 +261,12 @@ class Bridge:
         if aborted:
             s.stop(force=True)
             raise BridgeError("no_session", "session was stopped during start")
-        out = {"started": not attach, "redact_vin": s.redact_vin, "vcds_version": s.vcds_version,
+        if s.vcds_version is None:  # attaching skips the first snapshot that normally reads the version
+            try:
+                s.snapshot(bump=False)
+            except BridgeError:
+                pass
+        out = {"started": not attach and not info.get("attached_existing"), "redact_vin": s.redact_vin, "vcds_version": s.vcds_version,
                "tested_vcds_version": TESTED_VCDS_VERSION, **info}
         if s.vcds_version and s.vcds_version != TESTED_VCDS_VERSION:
             out["version_notice"] = (

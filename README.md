@@ -22,7 +22,7 @@ The bridge works through VCDS's own windows and the files VCDS writes. It does n
 | [`hands/`](hands/)                   | `vcdshelper.exe`, a small Win32 program that runs next to VCDS and does the reading and clicking.                              |
 | [`garage/`](garage/)                 | Things to run: the one-shot car check, CLI and MCP examples, and simulated cars for trying it all without one.                 |
 | [`logbook/`](logbook/)               | How it was built, what happened in the car, and what is proven. Screenshots included.                                          |
-| [`proving-ground/`](proving-ground/) | 208 tests against a simulated VCDS, Windows live-findings regressions, native Wine/MinGW helper tests (run when Wine + MinGW are present), concurrency proofs, multilingual Control-ID tests and Unix-socket daemon tests. |
+| [`proving-ground/`](proving-ground/) | 221 tests against a simulated VCDS, Windows live-findings regressions, native Wine/MinGW helper tests (run when Wine + MinGW are present), concurrency proofs, multilingual Control-ID tests and Unix-socket daemon tests. |
 | [`toolbox/`](toolbox/)               | Setup without root (Xvfb, MinGW, Wine fonts) and the tools behind the documentation.                                           |
 
 ## Install
@@ -75,13 +75,14 @@ uv tool install --editable .
 vcds-bridge start; vcds-bridge port-test
 ```
 
-The bridge finds VCDS in `C:\Ross-Tech\VCDS` (or `Program Files`, or a localized folder such as `VCDS-DRV`), keeps its state in `%LOCALAPPDATA%\vcds-bridge`, talks over a named pipe and opens no console windows. The full-access question is a Windows dialog that stays on top and counts as no after 180 seconds.
+The bridge finds VCDS through the installer's entry in the registry, so an install on another drive works too; without one it looks in `C:\Ross-Tech\VCDS`, `Program Files` and localized folders such as `VCDS-DRV`. It keeps its state in `%LOCALAPPDATA%\vcds-bridge`, talks over a named pipe and opens no console windows. The full-access question is a Windows dialog that stays on top and counts as no after 180 seconds.
 
-Three things to know on Windows:
+Four things to know on Windows:
 
 - **Do not run VCDS as Administrator.** The VCDS installer's last page starts VCDS with Administrator rights. Windows then blocks the bridge from reading, clicking or closing it, and the agent will ask you to close that VCDS window. A VCDS you opened normally is picked up as it is.
 - **After installing or updating VCDS, save the port once.** Until Options → Test → Save has run in the new version, VCDS greys out Select, Auto-Scan and the other car buttons. The agent can do this for you, and asks first.
 - **The port test passes, but no module answers?** Check the battery (above 12 V), let VCDS save the port as above if it says _Firmware update recommended_, then unplug the HEX-V2, switch the ignition fully off and on, and try again. [`logbook/windows-live.md`](logbook/windows-live.md) has the whole story.
+- **The bridge runs a small background process.** CLI and MCP clients share it, and it exits on its own after 30 minutes with no VCDS session and no client (`VCDS_BRIDGE_DAEMON_IDLE_S`; `0` keeps it). `vcds-bridge daemon stop` ends it. If another agent still holds the session, add `--force`.
 
 ### Mac
 

@@ -74,6 +74,11 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | Adaptation write with read-back | live (09 ch 31: 3 → 4 → 3, `read_back_matches` true) | `img/63` | read-back only for numbered classic channels |
 | Full-access dialog (yes, no, 180 s timeout) | live | `windows-live.md` | – |
 | OBD-II, SRI Reset, Applications screens classed | live, no commit | `img/63` | – |
+| Recovery after the daemon, the helper or VCDS is killed; attach to a VCDS the user opened | live | `windows-live.md` | `vcds_exited` tells the agent to start again |
+| MCP over stdio and a second CLI client at once | live (8 of 8 calls) | `windows-live.md` | the second client gets `session_busy` until the first lets go |
+| HEX-V2 unplugged: does Windows see it on USB | live (unplugged) | `windows-live.md`; `test_no_adapter_hint_says_whether_windows_sees_the_hex_v2` | plugged-in-but-VCDS-blind case only simulated |
+| Battery warning from VBat | fixture + live VBat 11.4–11.9 V | `test_port_test_warns_about_a_low_battery_in_plain_words` | thresholds 12.0 V and 11.5 V |
+| VCDS found through the registry | live (C:) + simulated (other drive) | `test_vcds_is_found_through_the_installer_registry_entry_on_any_drive` | – |
 | Coding, Security Access, Output Tests, Basic Settings on Windows | not run on Windows | – | proven live on Linux/Wine (table above) |
 
 ## Cross-cutting behaviour

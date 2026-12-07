@@ -1,0 +1,19 @@
+PS> vcds-bridge daemon stop
+{"ok": false, "error": "session_busy", "next_step": "Another client holds the VCDS session. Ask the user; `vcds-bridge daemon stop --force` ends it anyway."}
+PS> vcds-bridge daemon stop --force
+{"ok": true, "shutdown": true, "forced": true}
+
+PS> Stop-Process -Name VCDS          # the user closes VCDS under the bridge
+PS> vcds-bridge inspect --no-static
+{"ok": false, "error": "vcds_exited", "message": "VCDS (pid 16460) has exited",
+ "next_step": "VCDS is no longer running (closed by the user, crashed or killed). Call vcds_session(action='start') ..."}
+
+PS> Start-Process C:\Ross-Tech\VCDS\VCDS.EXE   # the user opens VCDS by hand
+PS> vcds-bridge start                           # 0.6 s
+{"ok": true, "started": false, "vcds_version": "26.9.0", "attached_existing": true,
+ "note": "VCDS was already open; attached to it instead"}
+
+PS> vcds-bridge port-test                       # HEX-V2 unplugged, 2.4 s
+{"interface_found": false, "usb_seen_by_windows": false,
+ "likely_cause": "Windows sees no Ross-Tech interface on any USB port: cable, port or the adapter itself.",
+ "interpretation": "adapter not found"}

@@ -261,3 +261,135 @@ def test_artifact_and_authkey_and_windows_appdata_config(monkeypatch, tmp_path):
     monkeypatch.setattr(config.platform, "system", lambda: "Windows")
     monkeypatch.setenv("APPDATA", str(appdata))
     assert config._config_file() == win_cfg
+
+
+def test_vcds_closed_under_the_bridge_says_vcds_exited_and_start_recovers(make_bridge):
+    # Windows live: after VCDS was killed, inspect answered ok with no screens, which tells an agent nothing.
+    b = make_bridge()
+    b.vcds.windows.clear()  # the user closed VCDS (the simulator then lists no VCDS.EXE)
+    r = b.handle("inspect", {})
+    assert r["error"] == "vcds_exited" and "start" in r["next_step"]
+    assert b.handle("status", {})["vcds_running"] is False
+    again = b.handle("start", {})
+    assert again["ok"] and again["session"] and not again.get("already_running")
+    assert b.handle("inspect", {})["ok"]
+
+def test_start_reports_the_vcds_version_when_it_attaches(make_bridge, monkeypatch):
+    # Windows live: attaching to a VCDS the user had opened returned vcds_version null.
+    from vcds_bridge import session as session_mod
+    b = make_bridge()
+    version = b.session.vcds_version
+    assert version  # the simulator shows a release on its main screen
+    b.handle("stop", {})
+    real_start = session_mod.Session.start
+
+    def attach_like(self, *a, **k):
+        info = real_start(self, *a, **k)
+        self.vcds_version = None  # binding to an open VCDS reads no screen
+        return {**info, "attached_existing": True}
+    monkeypatch.setattr(session_mod.Session, "start", attach_like)
+    out = b.handle("start", {})
+    assert out["ok"] and out["attached_existing"] and out["vcds_version"] == version
+    assert out["started"] is False  # the bridge did not open this VCDS, so stop should not be a surprise
+
+def test_port_test_warns_about_a_low_battery_in_plain_words():
+    # Windows live: VBat sank from 11.88 V to 11.43 V while the charger was not charging; modules got slow.
+    from vcds_bridge.parsers import parse_port_test
+    base = "Port Status: OK\nInterface: Found!\nType: HEX-V2\nCAN: OK\nK1: OK, K2: OK\nVBat: {v}V, Vign: 11.40V"
+    assert parse_port_test(base.format(v="12.55"))["battery"] == "ok"
+    low = parse_port_test(base.format(v="11.88"))
+    assert low["battery"] == "low" and "charger" in low["battery_note"]
+    very = parse_port_test(base.format(v="11.43"))
+    assert very["battery"] == "very_low" and "11.4 V" in very["battery_note"]
+    assert "battery" not in parse_port_test(base.format(v="0.00"))  # no OBD power is its own case
+
+
+def test_autoscan_end_line_carries_the_battery_state():
+    from vcds_bridge.parsers import parse_autoscan
+    text = ("Chassis Type: 3C0\nScan: 01 09\n\n"
+            "End----------------------(Elapsed Time: 01:30, VBatt start/end: 11.6V/11.4V)--------\n")
+    end = parse_autoscan(text)["end"]
+    assert end["battery"] == "very_low"
+
+
+def test_port_test_without_an_adapter_says_what_the_user_should_check(make_bridge):
+    import copy
+    from vcds_bridge.sim import DEFAULT_SCENARIO
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["adapter"]["found"] = False
+    b = make_bridge(sc)
+    r = b.handle("port_test", {})
+    assert r["interface_found"] is False and "USB port" in r["next_step"]
+
+
+def test_vcds_is_found_through_the_installer_registry_entry_on_any_drive(monkeypatch, tmp_path):
+    # Windows: the paths were hard-coded to C:. The installer writes an Uninstall entry whose DisplayIcon
+    # names VCDS.exe, so an install on D: (or a renamed folder) is found too, newest version first.
+    import sys
+    import types
+    from vcds_bridge import config
+    old = tmp_path / "C" / "Ross-Tech" / "VCDS"
+    new = tmp_path / "D" / "Diag" / "VCDS"
+    for d in (old, new):
+        d.mkdir(parents=True)
+        (d / "VCDS.EXE").write_bytes(b"MZ")
+    entries = {
+        "VCDS Release": {"DisplayName": "VCDS Release 26.3.0", "Publisher": "Ross-Tech", "DisplayVersion": "26.3.0",
+                         "DisplayIcon": str(old / "VCDS.exe")},
+        "VCDS Release 2": {"DisplayName": "VCDS Release 26.9.0", "Publisher": "Ross-Tech",
+                           "DisplayVersion": "26.9.0", "UninstallString": f'"{new / "UnInstall.exe"}"'},
+        "VCIConfig": {"DisplayName": "VCI Config", "Publisher": "Ross-Tech", "DisplayIcon": str(old / "VCDS.exe")},
+        "Other": {"DisplayName": "VCDS clone", "Publisher": "Someone", "DisplayIcon": str(old / "VCDS.exe")},
+    }
+
+    class Key:
+        def __init__(self, name):
+            self.name = name
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    fake = types.SimpleNamespace(HKEY_LOCAL_MACHINE="HKLM", HKEY_CURRENT_USER="HKCU")
+
+    def open_key(parent, sub):
+        if parent == "HKLM" and sub == config._UNINSTALL_KEYS[0]:
+            return Key("root")
+        if isinstance(parent, Key) and sub in entries:
+            return Key(sub)
+        raise OSError
+    fake.OpenKey = open_key
+    fake.QueryInfoKey = lambda k: (len(entries), 0, 0)
+    fake.EnumKey = lambda k, i: list(entries)[i]
+
+    def query(k, name):
+        if name not in entries[k.name]:
+            raise OSError
+        return entries[k.name][name], 1
+    fake.QueryValueEx = query
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    assert config._registry_vcds_installs() == [("26.9.0", str(new / "VCDS.EXE")), ("26.3.0", str(old / "VCDS.EXE"))]
+    assert config._find_windows_vcds_exe() == str(new / "VCDS.EXE")
+
+
+def test_missing_vcds_tells_the_user_what_to_do(tmp_path):
+    from vcds_bridge.bridge import Bridge
+    from vcds_bridge.config import Config
+    b = Bridge(Config(backend="native", native_windows=True, vcds_exe=str(tmp_path / "nope" / "VCDS.EXE"),
+                      runs_dir=str(tmp_path / "runs")))
+    r = b.handle("start", {})
+    assert r["error"] == "bad_request" and "ross-tech.com" in r["user_action"]
+
+
+def test_no_adapter_hint_says_whether_windows_sees_the_hex_v2(monkeypatch):
+    # Windows live: with the HEX-V2 unplugged, Windows listed no VID_0483&PID_A0CB device; that points at the
+    # cable or port, not at VCDS.
+    from vcds_bridge import flows, usbprobe
+    monkeypatch.setattr(usbprobe, "adapter_on_usb", lambda: False)
+    assert "cable" in flows._no_adapter_hint()["likely_cause"]
+    monkeypatch.setattr(usbprobe, "adapter_on_usb", lambda: True)
+    assert "Options > Test > Save" in flows._no_adapter_hint()["likely_cause"]
+    monkeypatch.setattr(usbprobe, "adapter_on_usb", lambda: None)
+    hint = flows._no_adapter_hint()
+    assert hint["usb_seen_by_windows"] is None and "likely_cause" not in hint and hint["next_step"]

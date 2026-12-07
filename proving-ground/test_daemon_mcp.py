@@ -21,7 +21,8 @@ def sim_env(tmp_path, monkeypatch):
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     yield {**os.environ, **env}
-    subprocess.run([BIN / "vcds-bridge", "daemon", "stop"], env={**os.environ, **env}, capture_output=True)
+    # --force: a client the test kept alive (e.g. in a traceback) may still hold the lease
+    subprocess.run([BIN / "vcds-bridge", "daemon", "stop", "--force"], env={**os.environ, **env}, capture_output=True)
 
 
 def cli(env, *args):
@@ -89,6 +90,68 @@ def test_connection_lost_between_calls_reconnects_but_mid_call_loss_is_reported(
     c.conn = DiesAfterSend()
     with pytest.raises(EOFError):
         c.call("status")
+
+
+def _daemon_pid(env) -> int | None:
+    from vcds_bridge import daemon
+    p = daemon.pid_path()
+    return int(p.read_text()) if p.exists() else None
+
+
+def _alive(pid: int) -> bool:
+    if platform.system() == "Windows":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+        return str(pid) in out
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _wait_dead(pid: int, seconds: float = 10) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not _alive(pid):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_daemon_stop_is_refused_while_another_client_holds_the_session_but_force_ends_it(sim_env):
+    # Windows live: test runs left 13 daemons behind, because a client kept alive in a traceback held the lease
+    # and the teardown's plain stop was refused.
+    holder = DaemonClient("holder")
+    assert holder.call("start")["ok"]
+    pid = _daemon_pid(sim_env)
+    assert pid and _alive(pid)
+    out, rc = cli(sim_env, "daemon", "stop")
+    assert rc == 2 and out["error"] == "session_busy" and "--force" in out["next_step"]
+    out, rc = cli(sim_env, "daemon", "stop", "--force")
+    assert rc == 0 and out["shutdown"] and out["forced"]
+    assert _wait_dead(pid)
+    holder.close()
+
+
+def test_daemon_with_no_session_and_no_client_exits_when_idle(sim_env):
+    env = {**sim_env, "VCDS_BRIDGE_DAEMON_IDLE_S": "1"}
+    c = subprocess.Popen([sys.executable, "-m", "vcds_bridge.daemon"], env=env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 10
+    while _daemon_pid(env) is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    pid = _daemon_pid(env)
+    assert pid
+    assert _wait_dead(pid, 15)
+    c.wait(timeout=5)
+    assert _daemon_pid(env) is None  # it removed its pid file
+
+
+def test_force_stop_never_kills_a_pid_when_no_daemon_holds_the_lock(sim_env):
+    # A stale pid file can name a process that Windows has since given to another program.
+    from vcds_bridge import cli as cli_mod, daemon
+    daemon.pid_path().write_text(str(os.getpid()))
+    assert cli_mod._kill_stale_daemon(daemon) == {"ok": True, "stopped": False, "message": "daemon was not running"}
 
 
 def test_helper_hang_gives_unknown_outcome_and_recovers(make_bridge):

@@ -34,6 +34,25 @@ def is_port_test_text(text: str) -> bool:
     return bool(_PT_PORT.search(text) or _PT_INTERFACE.search(text) or _PT_VBAT.search(text))
 
 
+LOW_BATTERY_V = 12.0       # engine off: a rested, healthy battery shows about 12.4-12.7 V
+VERY_LOW_BATTERY_V = 11.5  # live Passat B7: ECUs answered slowly or not at all near 11.4 V
+NO_POWER_V = 9.0
+
+
+def battery_assessment(vbat: float | None) -> dict:
+    """Plain-words battery state from VBat, so an agent warns before modules start timing out."""
+    if vbat is None or vbat < NO_POWER_V:
+        return {}
+    if vbat < VERY_LOW_BATTERY_V:
+        return {"battery": "very_low", "battery_note": (
+            f"Battery {vbat:.1f} V. Control modules may not answer and writes are risky. "
+            "Connect a charger that is actually charging (or start the engine) before going on.")}
+    if vbat < LOW_BATTERY_V:
+        return {"battery": "low", "battery_note": (
+            f"Battery {vbat:.1f} V. Fine for short reads; for long sessions or any write, connect a charger.")}
+    return {"battery": "ok"}
+
+
 def parse_port_test(text: str) -> dict:
     def grab(pat: re.Pattern[str]):
         m = pat.search(text)
@@ -58,6 +77,7 @@ def parse_port_test(text: str) -> dict:
         "adapter": "found" if found else "not_found",
         "obd_power": None if vb is None else vb >= 9.0,
         "ignition_on": None if vi is None else vi >= 9.0,
+        **battery_assessment(vb),
     }
 
 # ------------------------------------------------------------------- faults
@@ -235,6 +255,8 @@ def parse_autoscan(text: str) -> dict:
             out["end"] = {"elapsed": elapsed,
                           "vbatt_start": _num(e.group(2)) if e.group(2) else None,
                           "vbatt_end": _num(e.group(3)) if e.group(3) else None}
+            seen = [v for v in (out["end"]["vbatt_start"], out["end"]["vbatt_end"]) if v and v >= NO_POWER_V]
+            out["end"].update(battery_assessment(min(seen)) if seen else {})
             cur = None
             continue
         if m := ADDR_HEAD.match(s):

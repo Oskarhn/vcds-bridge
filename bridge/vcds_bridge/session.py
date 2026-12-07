@@ -256,7 +256,9 @@ class Session:
             return self._bind_first(timeout)
         exe = self.cfg.vcds_exe
         if not exe or not Path(exe).exists():
-            raise BridgeError("bad_request", f"VCDS.EXE not found: {exe}")
+            raise BridgeError("bad_request", f"VCDS.EXE not found: {exe}", user_action=(
+                "Install VCDS from ross-tech.com (the user runs the installer), or set VCDS_BRIDGE_VCDS_EXE "
+                "or vcds_exe in the bridge's config.json to where VCDS.EXE is."))
         # Check for an already-open VCDS before starting Xvfb; a second one would fight over HEX-V2.
         if self.cfg.native_windows:
             probe = HelperProcess(self._helper_argv(), self.cfg.wine_env(None))
@@ -448,6 +450,8 @@ class Session:
 
     def snapshot(self, *, bump: bool = True) -> "Session":
         wins = self._fetch_windows_with_controls()
+        if not wins and self.pid and not self.vcds_running():  # checked only when nothing is on screen
+            raise BridgeError("vcds_exited", f"VCDS (pid {self.pid}) has exited")
         screens: list[Screen] = []
         disabled = {w["hwnd"] for w in wins if not w["enabled"]}
         for w in wins:

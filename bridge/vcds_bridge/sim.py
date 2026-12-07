@@ -182,6 +182,7 @@ class FakeVcds:
             B("&About"), B("E&xit"),
             W("Button", "Select Control Module", kind="groupbox", rect=(17, 102, 237, 224)),
             W("Button", "Auto-Scan", kind="groupbox", rect=(255, 102, 475, 224)),
+            W("Static", "Release 26.9.0"),  # as on the live 26.9.0 main screen
             W("Static", "34716 Codes Loaded"),
         ]
         return w

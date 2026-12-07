@@ -70,7 +70,7 @@ async def main(script: list[dict], label: str) -> int:
         schema = json.dumps([t.model_dump(exclude_none=True) for t in tools.tools])
         meta = {"event": "init", "ms": round((time.perf_counter() - t) * 1000, 1), "tools": len(tools.tools),
                 "tools_chars": len(schema), "instructions_chars": len(init.instructions or "")}
-        with out.open("a") as f:
+        with out.open("a", encoding="utf-8") as f:
             f.write(json.dumps(meta) + "\n")
         print(json.dumps(meta))
         for step in script:
@@ -98,7 +98,7 @@ async def main(script: list[dict], label: str) -> int:
                        "tokens_est": chars // 4, "got": got, "expect": exp, "pass": passed,
                        "note": step.get("note"), "active": ((body or {}).get("now_active") or
                                                             (body or {}).get("active_screen") or {}).get("screen")}
-                with out.open("a") as f:
+                with out.open("a", encoding="utf-8") as f:
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 print(("PASS " if passed else "FAIL ") + json.dumps({k: rec[k] for k in
                       ("tool", "got", "expect", "ms", "chars", "active", "note")}, ensure_ascii=False))

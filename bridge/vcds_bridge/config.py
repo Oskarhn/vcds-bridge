@@ -14,6 +14,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .paths import state_dir  # noqa: F401  (re-exported: session, garage and toolbox import it from here)
+
 CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "vcds-bridge" / "config.json"
 DESKTOP_FILE = Path.home() / ".local/share/applications/ross-tech-vcds.desktop"
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -40,20 +42,6 @@ def pause(seconds: float) -> None:
     """Sleep scaled by VCDS_BRIDGE_PACE (tests on the simulator use 0)."""
     if seconds > 0 and PACE > 0:
         time.sleep(seconds * PACE)
-
-
-def state_dir() -> Path:
-    if platform.system() == "Windows":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "vcds-bridge"
-    else:
-        base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "vcds-bridge"
-    base.mkdir(parents=True, exist_ok=True)
-    if platform.system() != "Windows":
-        try:
-            os.chmod(base, 0o700)
-        except OSError:
-            pass
-    return base
 
 
 @dataclass
@@ -123,6 +111,24 @@ def _from_desktop(cfg: Config) -> None:
             cfg.vcds_exe = cfg.vcds_exe or exe
 
 
+def _find_windows_vcds_exe() -> str:
+    """Locate VCDS.EXE on Windows, including localized installs like VCDS-DRV."""
+    exact = (
+        Path(r"C:\Ross-Tech\VCDS\VCDS.EXE"),
+        Path(r"C:\Program Files (x86)\Ross-Tech\VCDS\VCDS.EXE"),
+        Path(r"C:\Program Files\Ross-Tech\VCDS\VCDS.EXE"),
+    )
+    for cand in exact:
+        if cand.is_file():
+            return str(cand)
+    for root in (Path(r"C:\Ross-Tech"), Path(r"C:\Program Files (x86)\Ross-Tech"), Path(r"C:\Program Files\Ross-Tech")):
+        if root.is_dir():
+            for cand in sorted(root.glob("VCDS*/VCDS.EXE")):
+                if cand.is_file():
+                    return str(cand)
+    return r"C:\Ross-Tech\VCDS\VCDS.EXE"
+
+
 def load_config() -> Config:
     cfg = Config()
     if CONFIG_FILE.exists():
@@ -152,12 +158,7 @@ def load_config() -> Config:
         if cfg.backend == "wine":
             cfg.backend = "native"
         if not cfg.vcds_exe:
-            for cand in (r"C:\Ross-Tech\VCDS\VCDS.EXE", r"C:\Program Files (x86)\Ross-Tech\VCDS\VCDS.EXE"):
-                if Path(cand).is_file():
-                    cfg.vcds_exe = cand
-                    break
-            else:
-                cfg.vcds_exe = r"C:\Ross-Tech\VCDS\VCDS.EXE"
+            cfg.vcds_exe = _find_windows_vcds_exe()
     else:
         _from_desktop(cfg)
         cfg.wine = cfg.wine or "wine"

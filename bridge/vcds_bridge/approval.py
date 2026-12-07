@@ -68,6 +68,29 @@ class ChangePlan:
         return d
 
 
+# MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 (No is the default) | MB_SYSTEMMODAL | MB_SETFOREGROUND | MB_TOPMOST.
+# The daemon has no window of its own, so without TOPMOST the box can open behind whatever the user is looking at.
+MB_FLAGS = 0x04 | 0x30 | 0x100 | 0x1000 | 0x10000 | 0x40000
+IDYES = 6
+
+
+def _windows_yes_no(title: str, text: str, timeout: int) -> bool:
+    """Ask on the user's desktop and give up after `timeout` s, so an unanswered box never holds the session.
+
+    MessageBoxTimeoutW has shipped in user32 since Windows XP but is undocumented. It answers 32000 when time
+    runs out, which counts as No. If it is ever missing, plain MessageBoxW still asks, only without the limit."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    timed = getattr(user32, "MessageBoxTimeoutW", None)
+    if timed is None:
+        return user32.MessageBoxW(None, text, title, MB_FLAGS) == IDYES
+    timed.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT, wintypes.WORD,
+                      wintypes.DWORD]
+    timed.restype = ctypes.c_int
+    return timed(None, text, title, MB_FLAGS, 0, max(1, int(timeout)) * 1000) == IDYES
+
+
 class GuiApprover:
     """Local approval dialog on the user's own display (zenity on Linux, MessageBoxW on Windows)."""
 
@@ -76,8 +99,9 @@ class GuiApprover:
     def ask(self, title: str, text: str, timeout: int = 180) -> bool:
         if os.name == "nt":
             import ctypes
-            # MB_YESNO (0x04) | MB_ICONWARNING (0x30) | MB_DEFBUTTON2 (0x100) | MB_SETFOREGROUND (0x10000); IDYES == 6.
-            return ctypes.windll.user32.MessageBoxW(0, text, title, 0x00010134) == 6
+            # MB_YESNO (0x04) | MB_ICONWARNING (0x30) | MB_DEFBUTTON2 (0x100)
+            # | MB_SYSTEMMODAL (0x1000) | MB_SETFOREGROUND (0x10000) | MB_TOPMOST (0x40000); IDYES == 6.
+            return ctypes.windll.user32.MessageBoxW(0, text, title, 0x00051134) == 6
         exe = shutil.which("zenity")
         if not exe:
             raise BridgeError("approval_denied", "no local approval dialog available (install zenity)")

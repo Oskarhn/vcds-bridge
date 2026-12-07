@@ -26,6 +26,14 @@ _PT_FW = re.compile(r"FW:\s*([^\n]+)", re.I)
 _PT_STATUS = re.compile(r"Status:\s*(?!OK)([A-Za-zÀ-ÿ][^\n]*)", re.I)
 
 
+_PT_INTERFACE = re.compile(r"\bInterface:", re.I)
+
+
+def is_port_test_text(text: str) -> bool:
+    """True for the port test's own answer (found or not found), False for an unrelated VCDS message box."""
+    return bool(_PT_PORT.search(text) or _PT_INTERFACE.search(text) or _PT_VBAT.search(text))
+
+
 def parse_port_test(text: str) -> dict:
     def grab(pat: re.Pattern[str]):
         m = pat.search(text)

@@ -1,6 +1,7 @@
 """Daemon, two clients, connection loss, installed CLI and MCP stdio (simulated backend)."""
 import json
 import os
+import platform
 import subprocess
 import sys
 import time
@@ -16,7 +17,7 @@ BIN = Path(sys.executable).parent
 @pytest.fixture
 def sim_env(tmp_path, monkeypatch):
     env = {"VCDS_BRIDGE_BACKEND": "sim", "VCDS_BRIDGE_RUNS_DIR": str(tmp_path / "runs"), "VCDS_BRIDGE_PACE": "0",
-           "XDG_STATE_HOME": str(tmp_path / "state")}
+           "XDG_STATE_HOME": str(tmp_path / "state"), "LOCALAPPDATA": str(tmp_path / "state")}
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     yield {**os.environ, **env}
@@ -138,6 +139,7 @@ def test_socket_path_stays_short_for_deep_state_dirs(monkeypatch, tmp_path):
     assert len(daemon.address()) < 100
 
 
+@pytest.mark.skipif(platform.system() == "Windows", reason="POSIX AF_UNIX socket fallback")
 def test_socket_fallback_is_private(monkeypatch, tmp_path):
     from vcds_bridge import daemon
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
@@ -149,8 +151,12 @@ def test_socket_fallback_is_private(monkeypatch, tmp_path):
 def test_minimal_client_env_gets_the_same_socket_as_a_full_env():
     # MCP clients pass a stripped env; both ends must still agree on the address.
     code = "from vcds_bridge import daemon; print(daemon.address())"
-    full = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout
-    env = {k: v for k, v in os.environ.items() if k in ("HOME", "PATH", "USER", "XDG_STATE_HOME")}
+    real = dict(os.environ)
+    if platform.system() == "Windows":  # conftest points LOCALAPPDATA at tmp; a real full env has the default
+        real["LOCALAPPDATA"] = os.path.join(os.environ["USERPROFILE"], "AppData", "Local")
+    full = subprocess.run([sys.executable, "-c", code], env=real, capture_output=True, text=True).stdout
+    keep = ("PATH", "SYSTEMROOT", "USERPROFILE") if platform.system() == "Windows" else ("HOME", "PATH", "USER", "XDG_STATE_HOME")
+    env = {k: v for k, v in os.environ.items() if k in keep}
     bare = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout
     assert full and full == bare
 

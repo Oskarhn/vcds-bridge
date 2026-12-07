@@ -1,8 +1,9 @@
-"""Native Wine contract & fuzz tests for hands/vcdshelper.exe (skipped automatically if Wine is absent)."""
+"""Native Windows / Wine contract & fuzz tests for hands/vcdshelper.exe."""
 from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -15,32 +16,44 @@ from vcds_bridge.session import MIN_HELPER_VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 HELPER_EXE = ROOT / "bridge" / "vcds_bridge" / "bin" / "vcdshelper.exe"
+IS_WINDOWS = platform.system() == "Windows"
 
 
 def _wine_bin() -> str | None:
+    if IS_WINDOWS:
+        return None
     cfg = load_config()
     if cfg.wine and Path(cfg.wine).exists():
         return cfg.wine
     return shutil.which("wine")
 
 
+def _win32_cmd(exe: Path) -> list[str]:
+    return [str(exe)] if IS_WINDOWS else [WINE, str(exe)]  # type: ignore[list-item]
+
+
+def _win32_env() -> dict[str, str]:
+    if IS_WINDOWS:
+        return dict(os.environ)
+    return load_config().wine_env(os.environ.get("DISPLAY") or ":0")
+
+
 WINE = _wine_bin()
-SKIP = pytest.mark.skipif(not WINE or not HELPER_EXE.is_file(), reason="Wine or vcdshelper.exe not available")
+SKIP = pytest.mark.skipif((not IS_WINDOWS and not WINE) or not HELPER_EXE.is_file(),
+                          reason="Neither Windows nor Wine available, or vcdshelper.exe missing")
 
 
 @SKIP
 def test_helper_ping_version_and_json_fuzz_survival():
-    cfg = load_config()
-    env = cfg.wine_env(os.environ.get("DISPLAY") or ":0")
     proc = subprocess.Popen(
-        [WINE, str(HELPER_EXE)],
+        _win32_cmd(HELPER_EXE),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        env=env,
+        env=_win32_env(),
     )
     try:
         assert proc.stdin and proc.stdout
@@ -159,6 +172,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
 def _mingw_cc() -> list[str] | None:
     if shutil.which("x86_64-w64-mingw32-gcc"):
         return ["x86_64-w64-mingw32-gcc"]
+    if IS_WINDOWS and shutil.which("gcc"):
+        return ["gcc"]
     tc = ROOT / ".toolchain" / "root" / "usr"
     gcc = tc / "bin" / "x86_64-w64-mingw32-gcc"
     if gcc.is_file():
@@ -168,7 +183,7 @@ def _mingw_cc() -> list[str] | None:
 
 @SKIP
 def test_helper_bound_win32_controls_under_wine(tmp_path):
-    """T1: Bind vcdshelper.exe to a real dummy Win32 VCDS.EXE under Wine and test click/set_text/select/check/items/close."""
+    """T1: Bind vcdshelper.exe to a real dummy Win32 VCDS.EXE (native on Windows, Wine on Linux) and test controls."""
     cc = _mingw_cc()
     if not cc:
         pytest.skip("MinGW compiler not available to build dummy VCDS.EXE")
@@ -178,17 +193,16 @@ def test_helper_bound_win32_controls_under_wine(tmp_path):
     env_cc = dict(os.environ)
     tc_bin = ROOT / ".toolchain" / "root" / "usr" / "bin"
     if tc_bin.is_dir():
-        env_cc["PATH"] = f"{tc_bin}:{env_cc.get('PATH', '')}"
+        env_cc["PATH"] = f"{tc_bin}{os.pathsep}{env_cc.get('PATH', '')}"
     subprocess.run(
         [*cc, "-O2", "-mwindows", "-o", str(exe), str(src), "-static", "-lcomctl32", "-luser32", "-lgdi32"],
         check=True, env=env_cc, capture_output=True, text=True,
     )
 
-    cfg = load_config()
-    env = cfg.wine_env(os.environ.get("DISPLAY") or ":0")
-    vcds = subprocess.Popen([WINE, str(exe)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    env = _win32_env()
+    vcds = subprocess.Popen(_win32_cmd(exe), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     helper = subprocess.Popen(
-        [WINE, str(HELPER_EXE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        _win32_cmd(HELPER_EXE), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", env=env,
     )
     try:
@@ -217,7 +231,7 @@ def test_helper_bound_win32_controls_under_wine(tmp_path):
         assert pid is not None, "dummy VCDS.EXE did not appear"
         snap = ask({"op": "snapshot"})
         assert snap["ok"] and snap["windows"], snap
-        win = snap["windows"][0]
+        win = next(w for w in snap["windows"] if w.get("class") == "DummyVcdsWnd")
         ctrls = {c["id"]: c for c in win["controls"]}
         assert {101, 102, 103, 104, 105, 106} <= set(ctrls), ctrls
 
@@ -225,7 +239,8 @@ def test_helper_bound_win32_controls_under_wine(tmp_path):
         assert ask({"op": "click", "hwnd": ctrls[101]["hwnd"]})["ok"]
         time.sleep(0.15)
         snap2 = ask({"op": "snapshot"})
-        c2 = {c["id"]: c for c in snap2["windows"][0]["controls"]}
+        win2 = next(w for w in snap2["windows"] if w["hwnd"] == win["hwnd"])
+        c2 = {c["id"]: c for c in win2["controls"]}
         assert c2[102]["text"] == "clicked", c2[102]
 
         # 2. set_text on Edit (readback verified), missing text -> bad_request, ES_READONLY -> not_actionable

@@ -2,13 +2,13 @@
 
 **Your VCDS, driven by an AI agent. It reads everything, and it changes the car when you say so.**
 
-You own VCDS and a Ross-Tech interface. You may not know every module in your car, or which of forty fault codes matters, or what _Basic Settings_ on channel 010 actually does. An AI agent can search that out far faster than you can click through it. vcds-bridge lets Claude Code, Codex or Antigravity operate VCDS for you: every screen, button and field, the same way you would, just faster.
+You own VCDS and a Ross-Tech interface. You may not know every module in your car, or which of forty fault codes matters, or what _Basic Settings_ on channel 010 actually does. An AI agent can search that out far faster than you can click through it. vcds-bridge lets an AI agent operate VCDS for you: Claude Code, Codex, Antigravity, a local model, or anything else that speaks MCP or can run a command and read JSON. It uses every screen, button and field the same way you would, just faster.
 
 You plug in the interface, turn the ignition on, and write what you want in plain language: _"find out what's wrong with my parking brake"_. The agent runs the port test and an Auto-Scan, then digs into every module that matters: fault codes with freeze frames, live sensor values, adaptation channels. You can also take it for a drive and have it watch live readings in real time, swapping in new channels on the fly if something looks off. When a test would settle the question, it runs Output Tests or Basic Settings. Then it tells you what it found in plain language you can act on, not a raw wall of fault codes.
 
 Reading never changes the car, so the agent reads freely. Writing is your call. By default the agent tells you what it wants to change and why, and waits for your yes. If you would rather let it work, give it full access with one click, and it codes, adapts and clears codes on its own until the session ends.
 
-> **Status:** tested live on Fedora 45 with VCDS 26.9.0 (English + German `VCDS DRV`) under Wine 11.22, a HEX-V2, an **Audi A6 C6 (4F) 3.2 FSI** (TP2.0/KWP2000) and a **2012 VW Passat B7 (3C/7N0) 2.0 TDI CFFB** (both UDS and TP2.0). Full read coverage (Auto-Scan, 4 s Gateway Installation List, 687-channel UDS AMV with live on-the-fly channel swaps, Measuring Blocks, UDS & classic Adaptation, Readiness, Advanced ID, OBD-II Mode 9, Long Coding Helper `LCode.EXE`) and live writes (reversible Adaptation write + read-back + restore, Coding + read-back, Security Access, Clear Codes, and Output Tests) have all run against a real car. Localized VCDS builds (German, French, Spanish, Polish, etc.) are supported via language-independent Win32 Control IDs. Native Windows is experimental / untested. [`logbook/what-is-proven.md`](logbook/what-is-proven.md) tracks every row with evidence.
+> **Status:** tested live on Fedora 45 with VCDS 26.9.0 (English + German `VCDS DRV`) under Wine 11.22, a HEX-V2, an **Audi A6 C6 (4F) 3.2 FSI** (TP2.0/KWP2000) and a **2012 VW Passat B7 (3C/7N0) 2.0 TDI CFFB** (both UDS and TP2.0). Full read coverage (Auto-Scan, 4 s Gateway Installation List, 687-channel UDS AMV with live on-the-fly channel swaps, Measuring Blocks, UDS & classic Adaptation, Readiness, Advanced ID, OBD-II Mode 9, Long Coding Helper `LCode.EXE`) and live writes (reversible Adaptation write + read-back + restore, Coding + read-back, Security Access, Clear Codes, and Output Tests) have all run against a real car. Localized VCDS builds (German, French, Spanish, Polish, etc.) are supported via language-independent Win32 Control IDs. On **native Windows 11** with VCDS 26.9.0, the Passat has had port test, every module read, AMV, Auto-Scan (90 s), Clear Codes and an adaptation write with read-back ([`logbook/windows-live.md`](logbook/windows-live.md)). [`logbook/what-is-proven.md`](logbook/what-is-proven.md) tracks every row with evidence.
 
 ![VCDS main screen, captured by the bridge from its private display](logbook/img/01-main-screen-xvfb.png)
 
@@ -22,7 +22,7 @@ The bridge works through VCDS's own windows and the files VCDS writes. It does n
 | [`hands/`](hands/)                   | `vcdshelper.exe`, a small Win32 program that runs next to VCDS and does the reading and clicking.                              |
 | [`garage/`](garage/)                 | Things to run: the one-shot car check, CLI and MCP examples, and simulated cars for trying it all without one.                 |
 | [`logbook/`](logbook/)               | How it was built, what happened in the car, and what is proven. Screenshots included.                                          |
-| [`proving-ground/`](proving-ground/) | 189 tests against a simulated VCDS, native Wine/MinGW helper tests (run when Wine + MinGW are present), concurrency proofs, multilingual Control-ID tests and Unix-socket daemon tests. |
+| [`proving-ground/`](proving-ground/) | 208 tests against a simulated VCDS, Windows live-findings regressions, native Wine/MinGW helper tests (run when Wine + MinGW are present), concurrency proofs, multilingual Control-ID tests and Unix-socket daemon tests. |
 | [`toolbox/`](toolbox/)               | Setup without root (Xvfb, MinGW, Wine fonts) and the tools behind the documentation.                                           |
 
 ## Install
@@ -57,7 +57,7 @@ EOF
 
 These are the default Wine paths. If VCDS lives elsewhere, `find ~ -iname VCDS.EXE 2>/dev/null` shows where, and `which wine wineserver` shows the Wine programs.
 
-### Windows (not tested yet)
+### Windows (tested on Windows 11)
 
 VCDS is a Windows program, and Ross-Tech supports only Windows. The helper runs natively there. In PowerShell:
 
@@ -67,10 +67,21 @@ winget install --id astral-sh.uv -e
 git clone https://github.com/Oskarhn/vcds-bridge.git $HOME\vcds-bridge
 cd $HOME\vcds-bridge
 uv tool install --editable .
-vcds-bridge start; vcds-bridge status
 ```
 
-The bridge looks for `C:\Ross-Tech\VCDS\VCDS.EXE`, talks over a named pipe instead of a Unix socket, and uses a native Windows confirmation dialog for full-access approval.
+`uv` puts `vcds-bridge` and `vcds-bridge-mcp` in `%USERPROFILE%\.local\bin`. A PowerShell window that was open before the install does not see that folder yet; open a new one, then:
+
+```powershell
+vcds-bridge start; vcds-bridge port-test
+```
+
+The bridge finds VCDS in `C:\Ross-Tech\VCDS` (or `Program Files`, or a localized folder such as `VCDS-DRV`), keeps its state in `%LOCALAPPDATA%\vcds-bridge`, talks over a named pipe and opens no console windows. The full-access question is a Windows dialog that stays on top and counts as no after 180 seconds.
+
+Three things to know on Windows:
+
+- **Do not run VCDS as Administrator.** The VCDS installer's last page starts VCDS with Administrator rights. Windows then blocks the bridge from reading, clicking or closing it, and the agent will ask you to close that VCDS window. A VCDS you opened normally is picked up as it is.
+- **After installing or updating VCDS, save the port once.** Until Options → Test → Save has run in the new version, VCDS greys out Select, Auto-Scan and the other car buttons. The agent can do this for you, and asks first.
+- **The port test passes, but no module answers?** Check the battery (above 12 V), let VCDS save the port as above if it says _Firmware update recommended_, then unplug the HEX-V2, switch the ignition fully off and on, and try again. [`logbook/windows-live.md`](logbook/windows-live.md) has the whole story.
 
 ### Mac
 
@@ -168,7 +179,8 @@ The car is the one thing here that cannot be rolled back with git, so the bridge
 - Full access takes a click in a dialog on your own desktop. The agent cannot give it to itself, so a web page or file that tries to talk the agent into it gets no further than the chat. It lasts until the session stops, and saying "ask me again" takes it back.
 - Before changing coding or an adaptation value, the bridge records what was on screen first. After coding, it reopens the module and checks the read-back against `new_coding`; after adaptation, it records the post-save values. Each plan runs once and is refused if the session, VIN, module, or plan parameters changed since `prepare`.
 - Every action is logged to `events.jsonl` in `~/.local/state/vcds-bridge/runs/...`. Scans, measurements and logs stay locally on your PC with the real VIN intact. In MCP replies to the AI agent, the VIN is masked by default so it does not leave your PC unless you say so; tell the agent to show the VIN for the session (`vcds_session(action="show_vin")`) whenever you want it visible in chat.
-- On startup, the bridge reads the Ross-Tech VCDS release number off the main screen. If VCDS has been updated past the tested version (`26.9.0`), the agent checks GitHub for a matching bridge release and, if none exists yet, falls back to dynamic screen inspection.
+- On startup, the bridge reads the Ross-Tech VCDS release number off the main screen and reports it next to the version it was tested on (`26.9.0`). The agent runs `check-update` once per session: it reports the newest bridge release on GitHub and the newest VCDS release on Ross-Tech's download page, and the agent offers an update when one exists. Installing VCDS stays your step, because it needs Administrator rights and your acceptance of Ross-Tech's license. If VCDS is newer than any bridge release, the agent falls back to dynamic screen inspection.
+- The agent is told to write its findings the [Humanizer](https://github.com/oskarhn/humanizer) way: every code, number and unit exact, the important part first, plain words, and no cause or certainty the data does not support.
 
 What it cannot protect against: in the default mode the bridge trusts the agent's word that you said yes. The daemon socket and run logs are private (`0600`/`0700`) to your OS user, while client IDs and leases are cooperative coordination between your own local tools (CLI, MCP, scripts) rather than a security boundary. An agent that can also run any shell command on your PC can do anything you can. Watch the first writes, and keep the car in a safe state (in Park, handbrake on, wheels free where a test needs it) when the agent runs Output Tests or Basic Settings.
 

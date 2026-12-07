@@ -4,7 +4,7 @@ Scope: **VCDS 26.9.0 (x64), Wine 11.22, Fedora 45, HEX-V2 (CB 0.4713.4, FW 0.258
 - **Audi A6 C6 (4F) 3.2 FSI** (TP2.0/KWP2000)
 - **2012 VW Passat B7 (3C/7N0) 2.0 TDI (CFFB)** (mixed UDS + TP2.0, 19 modules)
 
-Other versions and cars are not covered.
+Native Windows 11 has its own table below. Other versions and cars are not covered.
 
 Status words:
 
@@ -57,6 +57,24 @@ Every screen below was opened, inspected and closed without a commit. One commit
 | Change with the user's yes, end to end     | Adaptation (`09` ch 31 `3→4→3`), Coding (`53` `0022167`), Security Access (`01` `27971`), Output Tests (`17` `IDE00286`) | **live** (Passat B7) + simulated | confirmed `"Are you SURE?"`, `"Coding accepted"`, `"Security access 27971 accepted!"`; read-back verified |
 | Full access: one desktop yes, lasts the session | –          | simulated only                   | `test_full_access_takes_one_yes_on_the_desktop_and_lasts_the_session` |
 | Clear codes                                | `09-Cent. Elect.` (`1 → 0`) | **live** (Passat B7) + simulated | cleared intermittent 2021 DRL fault `02746`; read before (`1`) and after (`0`) |
+
+## Windows 11 (native)
+
+Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x64), HEX-V2 CB 0.4713.4 / FW 0.258, 2012 Passat B7 2.0 TDI**. Evidence: [`windows-live.md`](windows-live.md), `img/60-64`, `proving-ground/test_windows_live_findings.py`. On VCDS 26.3.0 only the port test and the screens without a car ran; no ECU answered (see `windows-live.md` for why), so 26.3.0 has no live car row.
+
+| Function | Status | Evidence | Limits |
+| --- | --- | --- | --- |
+| Start, attach, stop (graceful WM_CLOSE), no console windows | live | `windows-live.md` | an Administrator VCDS cannot be attached or closed: `access_denied` with a `user_action` |
+| Port test | live (1.5 s) | `img/60` | the first run after an update must not click VCDS's firmware notice |
+| Module open, faults, Advanced ID, Readiness, adaptation list and channel read (01, 02, 17, 19) | live | `img/61`, `img/63` | Supported Codes and Meas. Blocks are greyed on the UDS engine: `unsupported` |
+| AMV channels, select, snapshot, CSV log | live (687 channels, 15 samples in 5 s) | `img/63` | – |
+| Gateway Installation List | live (4.5 s, 24 modules) | `img/63` | – |
+| Auto-Scan, export equals the screen | live (90 s, 19 modules, 7 faults) | `img/63` | an unknown `--chassis` returns the 15 closest names |
+| Clear Codes with the user's yes | live (09: 1 → 0, 14.7 s) | `img/64` | OS-translated Yes/No buttons are read by id |
+| Adaptation write with read-back | live (09 ch 31: 3 → 4 → 3, `read_back_matches` true) | `img/63` | read-back only for numbered classic channels |
+| Full-access dialog (yes, no, 180 s timeout) | live | `windows-live.md` | – |
+| OBD-II, SRI Reset, Applications screens classed | live, no commit | `img/63` | – |
+| Coding, Security Access, Output Tests, Basic Settings on Windows | not run on Windows | – | proven live on Linux/Wine (table above) |
 
 ## Cross-cutting behaviour
 

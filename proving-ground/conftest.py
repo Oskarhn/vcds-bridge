@@ -32,4 +32,6 @@ def make_bridge(tmp_path):
 @pytest.fixture(autouse=True)
 def _isolated_state(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    # Windows keeps state in %LOCALAPPDATA%: without this, tests would share the user's real daemon pipe and key.
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))

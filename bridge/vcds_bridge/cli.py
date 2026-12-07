@@ -6,7 +6,6 @@ import json
 import os
 import sys
 
-from .bridge import Bridge, dumps
 from .errors import BridgeError
 
 
@@ -179,14 +178,15 @@ def main(argv: list[str] | None = None) -> int:
                 reply = cl.conn.recv()
             except EOFError:
                 reply = {"ok": True, "stopped": True}
-            print(dumps(reply))
+            _emit(reply)
             return 0 if reply.get("ok", True) else 2
         except (BridgeError, EOFError, OSError):
-            print(dumps({"ok": True, "stopped": False, "message": "daemon was not running"}))
+            _emit({"ok": True, "stopped": False, "message": "daemon was not running"})
             return 0
     try:
         op, args = to_request(a)
         if a.direct:
+            from .bridge import Bridge  # in-process only: the daemon path never needs the heavy imports
             res = Bridge().handle(op, args, a.client)
         else:
             from .daemon import DaemonClient
@@ -206,8 +206,19 @@ def main(argv: list[str] | None = None) -> int:
     except (EOFError, OSError):
         res = BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; "
                                            "the outcome is unknown, check status before repeating").to_dict()
-    print(dumps(res) if not sys.stdout.isatty() else json.dumps(res, indent=2, ensure_ascii=False, default=str))
+    _emit(res)
     return 0 if res.get("ok", True) else 2
+
+
+def _emit(res: dict) -> None:
+    """Print one JSON reply. A Windows pipe defaults to cp1252, which cannot hold every character VCDS shows
+    (Polish letters, arrows): there, escape non-ASCII as \\uXXXX so the JSON always arrives whole and parseable.
+    A console (tty) gets readable text; Python writes it through the wide-character console API."""
+    if sys.stdout.isatty():
+        print(json.dumps(res, indent=2, ensure_ascii=False, default=str))
+        return
+    utf8 = (sys.stdout.encoding or "").lower().replace("-", "") in ("utf8", "utf8sig")
+    print(json.dumps(res, ensure_ascii=not utf8, default=str))
 
 
 if __name__ == "__main__":

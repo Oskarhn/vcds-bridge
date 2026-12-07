@@ -7,19 +7,15 @@ from __future__ import annotations
 
 import hashlib
 import os
-import platform
-import secrets
 import signal
 import stat
-import subprocess
 import sys
 import threading
 import time
 from multiprocessing.connection import Client, Listener
 from pathlib import Path
 
-from .bridge import Bridge
-from .config import state_dir
+from .paths import IS_WINDOWS, state_dir
 from .errors import BridgeError
 
 
@@ -29,10 +25,11 @@ def _suffix() -> str:
 
 
 def address() -> str:
-    if platform.system() == "Windows":
-        return rf"\\.\pipe\vcds-bridge-{os.environ.get('USERNAME', 'user')}{_suffix()}"
-    # sun_path holds 107 bytes: use a short runtime path, named after the state dir.
+    # Derive a short, username-free tag from state_dir() so minimal client envs agree on the same endpoint.
     tag = hashlib.sha256(str(state_dir()).encode()).hexdigest()[:10]
+    if IS_WINDOWS:
+        return rf"\\.\pipe\vcds-bridge-{tag}{_suffix()}"
+    # sun_path holds 107 bytes: use a short runtime path, named after the state dir.
     return str(_private_runtime_dir() / f"vcds-bridge-{tag}{_suffix()}.sock")
 
 
@@ -52,6 +49,7 @@ def authkey() -> bytes:
     d = state_dir()
     p = d / f"daemon{_suffix()}.key"
     if not p.exists():
+        import secrets  # only the first run on this machine writes a key
         tmp = d / f".daemon{_suffix()}.key.{os.getpid()}.{secrets.token_hex(4)}"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
@@ -73,11 +71,24 @@ def authkey() -> bytes:
 
 
 def _acquire_daemon_lock():
-    """Prevent two auto-started daemons from unlinking each other's socket."""
-    if platform.system() == "Windows":
-        return None
+    """Prevent two auto-started daemons from colliding on the same socket or named pipe."""
+    lock_path = state_dir() / f"daemon{_suffix()}.lock"
+    if IS_WINDOWS:
+        import msvcrt
+        f = open(lock_path, "a+b")
+        try:
+            f.seek(0)
+            if not f.read(1):
+                f.write(b"0")
+                f.flush()
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            f.close()
+            return False
+        return f
     import fcntl
-    f = open(state_dir() / f"daemon{_suffix()}.lock", "a+")
+    f = open(lock_path, "a+")
     try:
         fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -92,11 +103,12 @@ def serve() -> None:
         print("vcds-bridge daemon already running", file=sys.stderr, flush=True)
         return
     addr = address()
-    if platform.system() != "Windows" and Path(addr).exists():
+    if not IS_WINDOWS and Path(addr).exists():
         Path(addr).unlink()
+    from .bridge import Bridge  # clients import this module too; only the server needs the bridge
     bridge = Bridge()
     listener = Listener(addr, authkey=authkey())
-    if platform.system() != "Windows":
+    if not IS_WINDOWS:
         os.chmod(addr, 0o600)
     print(f"vcds-bridge daemon listening on {addr} (backend={bridge.cfg.backend})", file=sys.stderr, flush=True)
     open_conns: dict[str, int] = {}  # client id -> open connections, to end a lease when its last one closes
@@ -169,8 +181,9 @@ class DaemonClient:
         except (FileNotFoundError, ConnectionRefusedError, OSError):
             if not autostart:
                 raise BridgeError("no_session", "daemon is not running") from None
-        kw = {"start_new_session": True} if platform.system() != "Windows" else \
-            {"creationflags": 0x00000008 | 0x00000200}  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+        import subprocess  # only needed to autostart the daemon
+        kw = {"start_new_session": True} if not IS_WINDOWS else \
+            {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
         with open(state_dir() / f"daemon{_suffix()}.log", "ab") as log:
             subprocess.Popen([sys.executable, "-m", "vcds_bridge.daemon"], stdout=log, stderr=log,
                              stdin=subprocess.DEVNULL, **kw)

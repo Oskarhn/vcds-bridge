@@ -22,6 +22,7 @@ from .screens import (
     Control,
     Screen,
     assign_context,
+    canonical_msgbox_labels,
     classify_window,
     control_from_raw,
     control_risk,
@@ -29,9 +30,16 @@ from .screens import (
     resolve,
 )
 
-IGNORED_CLASSES = {"ime", "wine ime"}
+IGNORED_CLASSES = {
+    "ime",
+    "wine ime",
+    "msctfime ui",
+    "uac_inputindicatoroverlaywnd",
+    "uac input indicator",
+}
 RISK_ORDER = ["read", "navigate", "staging", "clear_codes", "write"]
 BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
+PRESS_ENABLE_WAIT_S = 8.0  # how long a flow waits for a greyed-out VCDS button to come back
 MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 TESTED_VCDS_VERSION = "26.9.0"
@@ -90,6 +98,32 @@ class Display:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+
+
+def _check_windows_elevation(pid: int) -> None:
+    """Detect UAC/UIPI elevation mismatch when binding to VCDS.EXE on native Windows."""
+    if os.name != "nt":
+        return
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    # PROCESS_QUERY_INFORMATION (0x0400) | PROCESS_VM_READ (0x0010) fails with ERROR_ACCESS_DENIED (5)
+    # when target VCDS.EXE is elevated (Run as Administrator) and vcds-bridge is not.
+    handle = k32.OpenProcess(0x0410, False, int(pid))
+    if handle:
+        k32.CloseHandle(handle)
+        return
+    if ctypes.get_last_error() == 5:
+        # Seen live 2026-12-07: the VCDS installer's last page starts VCDS with the installer's
+        # Administrator rights. Windows then blocks us from reading, clicking or even closing it,
+        # so only the user can close that window. A VCDS the user opened normally is attached as is.
+        raise BridgeError(
+            "access_denied",
+            "VCDS.EXE is running as Administrator (often because the VCDS installer started it), "
+            "while vcds-bridge is not, so Windows blocks the bridge from reading, clicking or closing it.",
+            elevated_vcds_pid=int(pid),
+            user_action="Close the open VCDS window, then let the agent start VCDS again. "
+                        "Do not tick 'Run as administrator' for VCDS.",
+        )
 
 
 def _pidfd(pid: int) -> int | None:
@@ -286,6 +320,8 @@ class Session:
 
     def _bind(self, pid: int) -> dict:
         assert self.helper
+        if self.cfg.native_windows and self.cfg.backend != "sim":
+            _check_windows_elevation(pid)
         r = self.helper.call("bind", pid=pid)
         if not r.get("ok"):
             raise BridgeError(r.get("error", "no_process"), r.get("message", ""))
@@ -305,7 +341,17 @@ class Session:
         step = 0.2
         while time.time() < deadline:
             try:
-                if any(s.screen_id == "main" for s in self.snapshot().screens):
+                screens = self.snapshot().screens
+                # Dismiss non-interactive startup balloons (e.g. "VCDS: software out of date" BalloonHelpClassDS)
+                # that leave Main Screen buttons disabled until closed.
+                for b in screens:
+                    if b.screen_id == "balloon_notice":
+                        try:
+                            self.call("close", hwnd=b.hwnd)
+                        except BridgeError:
+                            pass
+                main = next((s for s in screens if s.screen_id == "main"), None)
+                if main and (not main.controls or any(c.kind == "push" and c.enabled for c in main.controls)):
                     return True
             except BridgeError:
                 pass
@@ -313,7 +359,26 @@ class Session:
             step = min(step * 1.5, 0.5)
         return False
 
+    def _close_vcds_politely(self, wait: float = 8.0) -> bool:
+        """Ask our own VCDS to exit the way a user does (WM_CLOSE on the Main Screen), so it releases the
+        HEX-V2 cleanly. Killing it mid-conversation can leave the interface confused for the next session."""
+        if not (self.vcds_proc and self.vcds_proc.poll() is None and self.helper and self.helper.alive):
+            return False
+        try:
+            main = next((w for w in self.call("windows", timeout=3)["windows"]
+                         if w.get("visible", True) and w["enabled"] and classify_window(w["title"], [])[0] == "main"),
+                        None)
+            if main is None:  # a dialog is open over it, or VCDS is busy: the caller falls back to terminate
+                return False
+            self.call("close", hwnd=main["hwnd"], timeout=3)
+            self.vcds_proc.wait(timeout=wait)
+            return True
+        except (BridgeError, subprocess.TimeoutExpired):
+            return False
+
     def stop(self, *, force: bool = False) -> None:
+        if not force and self.started_by_us:
+            self._close_vcds_politely()
         self.stopped = True
         if self.helper:
             if force and hasattr(self.helper, "kill"):
@@ -380,6 +445,7 @@ class Session:
             if not w.get("visible", True) or w["class"].lower() in IGNORED_CLASSES:
                 continue
             controls = [control_from_raw(c, w["hwnd"]) for c in w["controls"]]
+            canonical_msgbox_labels(w["class"], controls)
             assign_context(controls)
             visible_kinds = [c.kind for c in controls if c.visible and c.kind]
             push_texts = [c.text for c in controls if c.visible and c.kind == "push"]
@@ -388,6 +454,8 @@ class Session:
             statics = "\n".join(c.text for c in controls if c.kind == "static" and c.text.strip())
             sid, risk = classify_window(w["title"], push_texts, control_kinds=visible_kinds,
                                         message=statics, control_ids=visible_ids, push_ids=push_ids)
+            if w["class"].lower() == "balloonhelpclassds" and not controls:
+                sid, risk = "balloon_notice", "read"
             if w.get("busy"):  # UI thread did not answer: control texts are missing, so nothing is known
                 sid, risk = "busy", "unknown"
             msg = statics if sid in ("message", "port_test_result", "session_log_close") else ""
@@ -617,6 +685,24 @@ class Session:
         if not fresh or not self.screens:
             self.snapshot()
         c = resolve(self.screens, text=text, kind=kind, screen=screen, context=context)
+        if not c.enabled:
+            # Live 26.9.0: after Options closes, VCDS greys out the main buttons for a moment while it
+            # reopens the interface. Wait for the button like a person would, instead of failing.
+            def ready(s: "Session"):
+                x = resolve(s.screens, text=text, kind=kind, screen=screen, context=context)
+                return x if x.enabled else None
+            try:
+                c = self.wait_for(ready, PRESS_ENABLE_WAIT_S, interval=0.2, what=f"'{text}' to become enabled")
+            except BridgeError as e:
+                if e.code == "timeout" and screen == "main":
+                    # Live 26.9.0, first start after an update: Select, Auto-Scan, SRI, OBD-II and Applications
+                    # stay grey until the port is tested and saved once (Options > Test > Save).
+                    raise BridgeError(
+                        "not_actionable", f"VCDS keeps '{text}' greyed out on the main screen",
+                        likely_cause="VCDS has not confirmed the interface since it was installed or updated",
+                        fix="Run vcds_port_test; then open Options, press Test and, once Save is enabled, press Save "
+                            "(a local VCDS setting, asks like any write).") from None
+                raise
         return self.act("click", c.ref, snapshot_id=self.generation, approved=approved, settle=settle, fresh=True)
 
     def wait_for(self, pred, timeout: float, interval: float = 0.5, what: str = "screen",

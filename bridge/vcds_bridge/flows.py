@@ -17,7 +17,8 @@ from . import config
 from .approval import CHANGE_KINDS, ApprovalBook, ChangePlan
 from .config import pause
 from .errors import BridgeError
-from .parsers import parse_autoscan, parse_faults, parse_measure_csv, parse_port_test, redact_vin, last_scan, scan_started_at
+from .parsers import (is_port_test_text, last_scan, parse_autoscan, parse_faults, parse_measure_csv, parse_port_test,
+                      redact_vin, redact_vins, scan_started_at)
 from .screens import BUTTON_IDS, Screen, norm
 from .session import Session
 
@@ -33,7 +34,7 @@ FUNCTION_NA = re.compile(
 )
 NO_RESPONSE = re.compile(
     r"no response|not respond|can'?t (find|connect)|cannot be reached|unable to (connect|open)|"
-    r"controller not found|no communication|"
+    r"controller not found|no communication|too many communications? errors|session unreliable|"
     r"keine antwort|nicht erreichbar|steuergerät antwortet nicht|"
     r"aucune réponse|impossible à contacter|pas de réponse|"
     r"sin respuesta|no se puede acceder|brak odpowiedzi|nie można osiągnąć|geen antwoord|niet bereikbaar",
@@ -90,6 +91,12 @@ def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False, abort: b
             raise BridgeError("no_session", "VCDS has no windows")
         if act.screen_id == "main":
             return {"ok": True, "path": path}
+        if act.screen_id == "busy":
+            # VCDS is talking to the car and its window does not answer yet: wait for it here, so the agent
+            # is not handed a vcds_busy it can only retry. wait_for stretches the time from the busy budget.
+            sess.wait_for(lambda s: (a := s.active()) and a.screen_id != "busy" and a, 30, what="VCDS to answer")
+            path.append("busy:waited")
+            continue
         if act.screen_id == "basic_settings" and not abort and _first_button(act, ["Stop"]):
             raise BridgeError("modal_blocked",
                               "Basic Settings procedure is still running; press Stop first before navigating away",
@@ -202,6 +209,8 @@ def _stable_text(sess: Session, screen_id: str, timeout: float, complete=None) -
         first[0] = False
         s = sess.find(screen_id)
         if s is None:
+            if any(x.screen_id == "busy" for x in sess.screens):
+                return ""  # VCDS UI thread is busy talking to the car; keep polling until it responds
             raise BridgeError("stale_view", f"{screen_id} screen closed while reading")
         return _screen_text(sess, s)
     return _quiet_text(read, timeout, f"{screen_id} text", complete=complete)
@@ -236,9 +245,22 @@ def port_test(sess: Session) -> dict:
     sess.press("Test", screen="options", fresh=True)
     # No interface: a message box. Interface found: a "Port Test" window whose
     # text fills in while VCDS probes CAN/K, so read it until it stops changing.
-    msg = sess.wait_for(lambda s: next((x for x in s.screens
-                                        if x.screen_id in ("message", "port_test_result")), None), 45,
-                        what="port test result", check_current=True)
+    # Live 26.9.0 on Windows also shows a short-lived untitled box while it probes the HEX-V2.
+    # Clicking its OK upset the test (a second Port Test window appeared behind our back), so
+    # other boxes are only noted, never clicked: they close by themselves.
+    other_messages: list[str] = []
+
+    def result(s: Session):
+        boxes = [x for x in s.screens if x.screen_id in ("message", "port_test_result")]
+        for x in boxes:
+            if x.screen_id == "port_test_result" or is_port_test_text(_message_text(x)):
+                return x
+        for x in boxes:
+            t = redact_vins(_message_text(x)).strip()
+            if t and t not in other_messages:
+                other_messages.append(t)
+        return None
+    msg = sess.wait_for(result, 45, what="port test result", check_current=True)
     text = _message_text(msg)
     if msg.screen_id == "port_test_result":
         def read() -> str:
@@ -251,6 +273,13 @@ def port_test(sess: Session) -> dict:
     shot = sess.capture(msg.hwnd, name="port-test")
     result = parse_port_test(text)
     _dismiss(sess, msg, fresh=True)
+    # Live 26.9.0: the first test after VCDS starts opens two Port Test windows; close every one.
+    for _ in range(3):
+        sess.snapshot()
+        extra = sess.find("port_test_result")
+        if not extra:
+            break
+        _dismiss(sess, extra, fresh=True)
     opts = sess.find("options")
     if opts:
         btn = _first_button(opts, ["Cancel"])
@@ -263,6 +292,7 @@ def port_test(sess: Session) -> dict:
     return {"ok": True, "raw_text": text, **result, "selected_port": selected_port,
             "usb_option_present": usb is not None, "usb_checked": bool(usb and usb.checked == 1),
             "screenshot": shot["path"],
+            **({"other_messages": other_messages} if other_messages else {}),
             "interpretation": ("adapter found, car not powered/connected" if result["interface_found"] and
                                not result["obd_power"] else "adapter found and OBD power present"
                                if result["interface_found"] else "adapter not found")}
@@ -284,7 +314,7 @@ def open_module(sess: Session, address: str) -> dict:
                           address=a, retry_after=round(until - now, 2))
     go_main(sess)
     sess.press("Select", screen="main", fresh=True)
-    sm = _wait_screen(sess, {"select_module"}, 20, "Select Control Module")
+    sm = _wait_screen(sess, {"select_module"}, 35, "Select Control Module")
     edits = [c for c in sm.controls if c.kind == "edit" and c.visible and c.enabled]
     if len(edits) != 1:
         raise BridgeError("ambiguous_control", f"expected one Direct Entry field, found {len(edits)}",
@@ -344,7 +374,11 @@ def _press_function(sess: Session, label: str, a: str, settle: float = 0.4) -> N
         if not (ctl and ctl.enabled):
             return None
         want_id = BUTTON_IDS.get(("controller", label.lower()))
-        btn = next((c for c in ctl.controls if c.kind == "push" and (c.label == label or (want_id and c.id == want_id))), None)
+        # The label wins: on a UDS controller the KWP button id can belong to another, enabled button
+        # (live 26.9.0, engine 01), which made a greyed-out Meas. Blocks look ready.
+        pushes = [c for c in ctl.controls if c.kind == "push"]
+        btn = (next((c for c in pushes if c.label == label), None)
+               or next((c for c in pushes if want_id and c.id == want_id), None))
         if btn and btn.enabled:
             return ctl
         # If Fault Codes - 02 is enabled and Controller Info is populated, VCDS finished init and this button is greyed out.
@@ -453,10 +487,10 @@ def gateway_list(sess: Session) -> dict:
     sess.press("Applications", screen="main", settle=0.8, fresh=True)
     _wait_screen(sess, {"applications"}, 15, "Applications screen")
     sess.press("Gateway Installation List", screen="applications", settle=1.0, fresh=True)
-    scr = _wait_screen(sess, {"autoscan", "installation_list", "message"}, 20, "Gateway Installation List")
+    scr = _wait_screen(sess, {"autoscan", "installation_list", "message"}, 30, "Gateway Installation List")
     if scr.screen_id == "message":
         _raise_for_message(sess, scr, "19")
-    text = _stable_text(sess, scr.screen_id, 20)
+    text = _stable_text(sess, scr.screen_id, 60)
     status = []
     for ln in text.splitlines():
         m = re.match(r"^\s*([0-9A-Fa-f]{2})-([^\-]+?)--\s*Status:\s*(.+?)\s*$", ln)
@@ -465,9 +499,26 @@ def gateway_list(sess: Session) -> dict:
             status.append({"address": m.group(1).upper(), "name": m.group(2).strip(), "status": st,
                            "ok": st.upper().startswith("OK")})
     go_main(sess, fresh=True)
+    if not status:
+        msg = " ".join(ln.strip() for ln in text.splitlines() if ln.strip())[:300]
+        if "not supported" in msg.lower():
+            raise BridgeError("unsupported", msg or "Gateway Installation List not supported by the gateway")
+        raise BridgeError("no_communication", msg or "no modules returned by Gateway Installation List")
     malfunctions = [m for m in status if not m["ok"]]
     return {"ok": True, "source": "control_text", "module_count": len(status),
             "malfunction_count": len(malfunctions), "malfunctions": malfunctions, "status_list": status}
+
+
+def _closest_labels(wanted: str, labels: list[str], limit: int = 15) -> list[str]:
+    """Chassis entries that share a word or code with what the agent asked for, best first.
+    The full list has hundreds of entries in alphabetical order: its first 60 rarely held the right car."""
+    tokens = {t for t in re.split(r"[^0-9a-z]+", wanted.lower()) if len(t) >= 2}
+
+    def score(label: str) -> int:
+        words = set(re.split(r"[^0-9a-z]+", label.lower()))
+        return sum(2 if t in words else 1 for t in tokens if t in label.lower())
+    ranked = sorted((lb for lb in labels if score(lb) > 0), key=lambda lb: -score(lb))
+    return ranked[:limit] or labels[:limit]
 
 
 def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, gateway_only: bool = False) -> dict:
@@ -487,7 +538,8 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
         want = (chassis or "auto-detect").lower().replace(" ", "-")
         idx = next((i for i, l in enumerate(labels) if want in l.lower().replace(" ", "-")), None)
         if idx is None and chassis:
-            raise BridgeError("not_found", f"chassis {chassis!r} not in list", options=labels[:60])
+            raise BridgeError("not_found", f"chassis {chassis!r} not in list; pass one of 'closest' exactly",
+                              closest=_closest_labels(chassis, labels), option_count=len(labels))
         if idx is not None:
             sess.act("select", combo.ref, index=idx, fresh=True)
             chosen = labels[idx]
@@ -1335,6 +1387,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
         uds = _is_uds_adaptation(scr)
         try:
             ch = str(p["channel"]).strip()
+            numbered = False
             if not uds and re.fullmatch(r"\d{1,3}", ch) and 0 <= int(ch) <= 255:
                 num = f"{int(ch):02d}"
                 _set_field(sess, "adaptation", num, context_hint="channel", settle=0)
@@ -1349,6 +1402,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
                     return v if same else None
                 sess.wait_for(_read_ready, 20, what="adaptation channel values")
                 before["channel"] = num
+                numbered = True
             else:
                 before["channel"] = _select_item(sess, "adaptation", ch)
             adapt = sess.find("adaptation")
@@ -1376,6 +1430,18 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
             result = _after_commit(sess)
             adapt = sess.find("adaptation")
             result["after_values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else None
+            if adapt and numbered:
+                # Live 26.9.0: after Save, classic Adaptation blanks every field, so the screen proves nothing.
+                # Read the channel again on the same screen (the controller, and any Security Access, stays open).
+                try:
+                    _set_field(sess, "adaptation", before["channel"], context_hint="channel", settle=0)
+                    sess.press("Read", screen="adaptation", settle=0, fresh=True)
+                    last[0] = None
+                    rb = sess.wait_for(_read_ready, 20, what="adaptation read-back")
+                    result["read_back"] = rb.get("stored_value")
+                    result["read_back_matches"] = norm(str(rb.get("stored_value") or "")) == norm(new_val)
+                except BridgeError as e:
+                    result["read_back_error"] = f"{e.code}: {e.message}"
             return result
         finally:
             if sess.find("adaptation"):

@@ -1,0 +1,18 @@
+PS> vcds-bridge port-test        # first run after installing VCDS 26.9.0
+{"ok": false, "error": "modal_blocked", ... "title": "VCDS Release 26.9.0:  Port Test" ...}
+PS> vcds-bridge inspect
+  message "VCDS": Firmware update recommended. An internet connection will be required.
+                  Please go to Options->Test for more details.          [OK id=2]
+PS> # main screen after that, every car button greyed out:
+  ('Select', False) ('Auto-Scan', False) ('SRI Reset', False) ('OBD-II', False)
+  ('Applications', False) ('Options', True) ('About', True) ('Exit', True)
+PS> vcds-bridge act click <Options>; act click <Test>; act click <OK>   # Save turns enabled
+PS> vcds-bridge act click <Save> --user-confirmed                      # local VCDS setting
+  ('Select', True) ('Auto-Scan', True) ('SRI Reset', True) ('OBD-II', True) ...
+PS> Select-String C:\Ross-Tech\VCDS\VCDS.CFG '^LastCB='
+  LastCB=4713          # was 4671 before Save; the HEX-V2 already ran CB 0.4713.4
+PS> # Options > Config (VCDS Interface Config V2.307) offered no firmware update:
+  CB: 0.4713   FW: 0.258   Unit Registered   Unlimited VINs
+PS> # unplug HEX-V2, ignition fully off and on, then:
+PS> vcds-bridge module open 01
+  open 01 9.7s  {"ok": true, "address": "01", ... "Protocol": "UDS"}

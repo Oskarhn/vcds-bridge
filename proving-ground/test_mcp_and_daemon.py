@@ -197,6 +197,170 @@ assert b.call("stop")["ok"]
                 proc.kill()
 
 
+@pytest.mark.skipif(platform.system() != "Windows", reason="Windows named pipe daemon test")
+def test_real_named_pipe_daemon_multi_client_windows():
+    with tempfile.TemporaryDirectory() as td:
+        env = dict(os.environ)
+        env["LOCALAPPDATA"] = td
+        env["VCDS_BRIDGE_BACKEND"] = "sim"
+        env["VCDS_BRIDGE_PACE"] = "0"
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "vcds_bridge.daemon"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            # Wait for 32-byte key to appear (daemon listening on named pipe)
+            key_files = []
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                key_files = list((Path(td) / "vcds-bridge").glob("daemon*.key"))
+                if key_files:
+                    break
+                time.sleep(0.05)
+            assert key_files and len(key_files[0].read_bytes()) == 32
+
+            # Verify a second daemon instance exits cleanly due to the Windows lock
+            dup = subprocess.run([sys.executable, "-m", "vcds_bridge.daemon"],
+                                 env=env, capture_output=True, text=True, timeout=5)
+            assert dup.returncode == 0 and "already running" in dup.stderr
+
+            # Two concurrent clients over named pipe: lease conflict, disconnect release, emergency stop
+            code = """
+import time
+from vcds_bridge.daemon import DaemonClient, address
+addr = address()
+assert addr.startswith(r"\\\\.\\pipe\\vcds-bridge-"), addr
+a = DaemonClient("client-a", autostart=False)
+b = DaemonClient("client-b", autostart=False)
+assert a.call("start")["ok"]
+assert a.call("module", action="open", address="53")["ok"]
+r = b.call("module", action="open", address="01")
+assert not r["ok"] and r["error"] == "session_busy"
+a.conn.close()
+time.sleep(0.2)
+assert b.call("module", action="open", address="01")["ok"]
+assert b.call("stop")["ok"]
+"""
+            res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=15)
+            assert res.returncode == 0, res.stderr
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+def test_balloon_notice_classified_and_dismissed_on_wait_main(monkeypatch, tmp_path):
+    from vcds_bridge.config import Config
+    from vcds_bridge.session import Session
+
+    closed = []
+
+    class _H:
+        alive = True
+
+        def call(self, op, timeout=10.0, **a):
+            if op == "close":
+                closed.append(a["hwnd"])
+            return {"ok": True}
+
+        def close(self):
+            pass
+
+    s = Session(Config(runs_dir=str(tmp_path)), helper=_H())
+    balloon = {"hwnd": 10, "title": "VCDS: software out of date", "class": "BalloonHelpClassDS",
+               "visible": True, "enabled": True, "owner": 0, "rect": [0, 0, 300, 100], "controls": []}
+    main_disabled = {"hwnd": 20, "title": "VCDS:  Main Screen", "class": "#32770", "visible": True, "enabled": True,
+                     "owner": 0, "rect": [0, 0, 640, 460],
+                     "controls": [{"hwnd": 21, "class": "Button", "text": "Options", "id": 1029,
+                                   "visible": True, "enabled": False, "button_kind": "push", "rect": [10, 10, 80, 40]}]}
+    main_enabled = {**main_disabled, "controls": [{**main_disabled["controls"][0], "enabled": True}]}
+    monkeypatch.setattr(s, "_fetch_windows_with_controls", lambda: [main_enabled] if closed else [balloon, main_disabled])
+    assert s._wait_main(time.time() + 5) is True
+    assert closed == [10]
+
+
+def test_stable_text_tolerates_transient_busy_window(make_bridge, monkeypatch):
+    from vcds_bridge import flows
+    from vcds_bridge.screens import Control, Screen
+
+    b = make_bridge()
+    monkeypatch.setattr(config, "PACE", 0.0)
+    busy_scr = Screen(hwnd=1, title="VCDS: Auto-Scan", screen_id="busy", risk="unknown",
+                      owner=0, enabled=True, modal_over=None, controls=[])
+    ok_ctrl = Control(hwnd=2, window=1, cls="Edit", text="01-Engine -- Status: OK 0000", id=1,
+                      visible=True, enabled=True, rect=[0, 0, 500, 300], kind="edit")
+    ready_scr = Screen(hwnd=1, title="VCDS: Auto-Scan", screen_id="autoscan", risk="read",
+                       owner=0, enabled=True, modal_over=None, controls=[ok_ctrl])
+    seq = iter([busy_scr, busy_scr, ready_scr, ready_scr, ready_scr])
+    b.session.screens = [busy_scr]
+
+    def fake_snap(*, bump=True):
+        b.session.screens = [next(seq, ready_scr)]
+        return b.session
+
+    monkeypatch.setattr(b.session, "snapshot", fake_snap)
+    txt = flows._stable_text(b.session, "autoscan", 5.0)
+    assert "01-Engine -- Status: OK 0000" in txt
+
+
+def test_start_error_is_not_masked_as_stopped_during_start(tmp_path):
+    from vcds_bridge.bridge import Bridge
+    from vcds_bridge.config import Config
+
+    class _NeverAsked:  # a real backend refuses ScriptedApprover; start never asks anyway
+        def ask(self, *a, **k):
+            raise AssertionError("start must not ask for approval")
+
+    b = Bridge(Config(backend="native", native_windows=True, vcds_exe=str(tmp_path / "missing.exe"),
+                      runs_dir=str(tmp_path)), approver=_NeverAsked())
+    r = b.handle("start", {}, client="c1")
+    assert not r["ok"] and r["error"] == "bad_request" and "not found" in r["message"]
+
+
+def test_windows_uac_input_indicator_overlay_windows_are_ignored(monkeypatch, tmp_path):
+    from vcds_bridge.config import Config
+    from vcds_bridge.session import Session
+
+    class _H:
+        alive = True
+        def call(self, op, timeout=10.0, **a):
+            return {"ok": True}
+        def close(self):
+            pass
+
+    s = Session(Config(runs_dir=str(tmp_path)), helper=_H())
+    raw = [
+        {"hwnd": 1, "title": "", "class": "UAC_InputIndicatorOverlayWnd", "visible": True, "enabled": True,
+         "owner": 0, "rect": [0, 0, 0, 0], "controls": []},
+        {"hwnd": 2, "title": "", "class": "UAC Input Indicator", "visible": True, "enabled": True,
+         "owner": 0, "rect": [1488, 912, 1488, 912],
+         "controls": [{"hwnd": 3, "class": "DirectUIHWND", "text": "", "id": 0, "visible": True, "enabled": True}]},
+        {"hwnd": 4, "title": "VCDS Release 26.3.0: Main Screen", "class": "#32770", "visible": True, "enabled": True,
+         "owner": 0, "rect": [0, 0, 700, 500], "controls": []},
+    ]
+    monkeypatch.setattr(s, "_fetch_windows_with_controls", lambda: raw)
+    screens = s.snapshot().screens
+    assert len(screens) == 1 and screens[0].screen_id == "main", screens
+
+
+def test_windows_elevation_mismatch_reports_clear_error(monkeypatch):
+    import ctypes
+    from vcds_bridge import session as sess_mod
+
+    class _FakeK32:
+        def OpenProcess(self, access, inherit, pid):
+            return 0
+
+    monkeypatch.setattr(sess_mod.os, "name", "nt")
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=False: _FakeK32(), raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    with pytest.raises(BridgeError) as e:
+        sess_mod._check_windows_elevation(1234)
+    assert e.value.code == "access_denied" and "Administrator" in e.value.message
+
+
 def test_helper_process_lifecycle_timeouts_and_fd_cleanup():
     from vcds_bridge.helper import HelperProcess
 

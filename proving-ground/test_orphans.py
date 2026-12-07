@@ -1,6 +1,9 @@
 """A VCDS left on the bridge's own Xvfb by a dead daemon is adopted and cleaned up; a desktop VCDS is not."""
+import os
 import subprocess
 import sys
+
+import pytest
 
 from vcds_bridge import session as sess_mod
 from vcds_bridge.config import Config
@@ -37,6 +40,7 @@ def _run(monkeypatch, tmp_path, display, xvfb_pid):
     return info, alive
 
 
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="Linux pidfd/Xvfb adoption test")
 def test_orphan_on_bridge_xvfb_is_adopted_and_stopped(monkeypatch, tmp_path):
     info, alive = _run(monkeypatch, tmp_path, ":93", xvfb_pid=True)
     assert info["attached_existing"] and info["adopted"]
@@ -49,6 +53,7 @@ def test_desktop_vcds_is_attached_but_never_killed(monkeypatch, tmp_path):
     assert alive == (True, True)
 
 
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="Linux pidfd/Xvfb adoption test")
 def test_adopted_process_that_already_exited_is_never_signalled_by_pid(monkeypatch, tmp_path):
     # PID reuse: if the adopted VCDS died before stop(), its number may now belong to another process.
     vcds, xvfb = _sleeper(), _sleeper()

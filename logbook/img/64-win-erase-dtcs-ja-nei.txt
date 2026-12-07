@@ -1,0 +1,11 @@
+PS> vcds-bridge clear-codes 09 --user-confirmed      # before the fix
+{"ok": false, "error": "modal_blocked", "message": "unexpected dialog while clearing codes; nothing was confirmed",
+ "dialog": {"title": "VCDS: Erase DTCs", "screen": "unknown", "risk": "unknown"}}
+PS> vcds-bridge inspect
+  == unknown [VCDS: Erase DTCs]
+    push 'Ja'  id=6  risk=write          # Windows draws message box buttons in its own language
+    push 'Nei' id=7  risk=write
+    static 'Are you sure you want to erase DTCs?'
+PS> # fix: plain #32770 boxes get English labels from the fixed ids (6 = Yes, 7 = No)
+PS> vcds-bridge clear-codes 09 --user-confirmed      # after the fix
+{"ok": true, "address": "09", "before": 1, "after": 0, "remaining": []}

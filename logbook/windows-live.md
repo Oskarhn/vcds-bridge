@@ -1,0 +1,75 @@
+# Windows 11, live in the car
+
+Two nights, 6 and 7 December 2026. Windows 11 Pro (Norwegian display language), the bridge installed with `uv tool install --editable .`, a HEX-V2 on USB and the 2012 Passat B7 2.0 TDI on a battery charger. VCDS 26.3.0 first, then 26.9.0.
+
+The short version: on 26.9.0 every read function, Auto-Scan, Clear Codes and an adaptation write with read-back ran against the car. On 26.3.0 nothing past the port test reached an ECU. Eleven bridge bugs that only Windows or this car could show were found and fixed; each has a regression test in `proving-ground/test_windows_live_findings.py`.
+
+## What ran, and how long it took (26.9.0)
+
+![The run, as timed](img/63-win-car-sweep.png)
+
+The picture shows the times the CLI measured, not a raw transcript. Raw replies stay in the run folders on the PC, because they carry the VIN.
+
+| Function | Time | Result |
+| --- | --- | --- |
+| `start` (VCDS hidden behind the bridge, no console window) | 1.5 s | main screen ready |
+| `port-test` | 1.5 s | HEX-V2 CB 0.4713.4 / FW 0.258, CAN/K1/K2 OK, VBat 11.43–11.66 V |
+| `module open 01` | 9.7 s | UDS, 03L 906 018 PA |
+| `module faults 01` / `02` / `17` / `19` | 0.9 / 4.8 / 4.2 / 5.4 s | 19 holds 00469 with its freeze frame |
+| `module read 01`: Advanced ID, Readiness, adaptation list | 4.8 / 0.6 / 0.5 s | 49 lines; MIL off; 9 UDS channels |
+| `module read 01 --function supported_codes` | 0.4 s | `unsupported`: VCDS greys the button on this ECU |
+| `measure channels / select / snapshot / log 5 s` on 01 | 0.5 / 0.8 / 0.3 / 6.1 s | 687 channels; 15 samples in the CSV |
+| `measure blocks 01` | 9.9 s | `unsupported` (UDS ECU; use Adv. Meas. Values) |
+| `autoscan --gateway-only` | 4.5 s | 24 modules, 4 with a malfunction |
+| `autoscan --chassis "36 - VW Passat B7"` | 90 s | 19 modules, 7 faults, saved export equals the screen |
+| `clear-codes 09 --user-confirmed` | 14.7 s | 1 fault before, 0 after |
+| `change` adaptation 09 channel 31, 3 → 4 → 3 | 10.6 s each | read back 4, then 3 |
+| OBD-II, SRI Reset, Applications screens | 1.6–1.7 s each | every button classed; commits stay gated |
+
+![Port test on 26.9.0](img/60-win-port-test.png) ![Engine 01 open over UDS](img/61-win-engine-01-uds-open.png)
+
+## Why the car did not answer at first
+
+On 26.3.0, opening engine 01 or Generic OBD-II ended after 100–124 s in _Too Many Communications Errors to Continue!_ In the first hour on 26.9.0, engine 01 sat on `CAN init... UDS` for over four minutes, now and then reaching _Retrieving Slaves_ before falling back. The port test passed the whole time.
+
+It was not the bridge. With the bridge doing nothing but two clicks and one look every 30 seconds, VCDS still spent over 250 s on `CAN init`.
+
+It began to work after all of these, in this order, and we cannot say which one did it:
+
+1. VCDS 26.9.0 was installed, and its port setting was saved once (Options → Test → Save). Before that Save, `VCDS.CFG` said `LastCB=4671`, an older interface firmware than the HEX-V2 actually runs (CB 0.4713.4), and VCDS 26.9.0 said _Firmware update recommended_. After the Save it said `LastCB=4713`, and the notice stopped. The Interface Config tool (V2.307) offered no update, so the HEX-V2 firmware was already current.
+2. The HEX-V2 was unplugged from both the PC and the car.
+3. The ignition was switched fully off and on again.
+
+When the port test passes but no module answers, check these, roughly in order:
+
+- **Battery voltage.** VBat fell from 11.88 V to 11.43 V during the session; the charger was connected but not charging. Below about 12 V, control modules can answer slowly or not at all.
+- **Interface firmware against the VCDS version.** If VCDS shows _Firmware update recommended_, or `LastCB` in `VCDS.CFG` does not match the CB the port test shows, run Options → Test → Save once in the current VCDS. An older VCDS (26.3.0 here) paired with firmware that a newer VCDS installed is a possible mismatch.
+- **A stuck interface or bus.** Unplug the HEX-V2, switch the ignition fully off, wait, and start again.
+
+![First start after the update](img/62-win-first-start-after-update.png)
+
+## Bugs found on Windows, and what changed
+
+| What happened | Fix |
+| --- | --- |
+| The full-access dialog never appeared. Antigravity ran the bridge on a separate desktop. | It is now topmost and system-modal, with a 180 s timeout that counts as no (`MessageBoxTimeoutW`). |
+| _Session Unreliable_ has one OK with id 2 (IDCANCEL). Its text says "Continue", so it was gated as a write and the agent had to ask to close an error. | An OK with IDCANCEL alone on a box is a way out, not a commit. The error is `no_communication`. |
+| `back` gave up while VCDS was busy talking to the car. | It waits for VCDS to answer. |
+| `stop` killed VCDS in the middle of a conversation with the HEX-V2. | It closes VCDS the way a user does (WM_CLOSE on the main screen, 0.8 s) and only then falls back to terminating it. |
+| The CLI crashed on `→` and Polish letters in a cp1252 pipe. | JSON on a pipe escapes non-ASCII unless the pipe is UTF-8. |
+| The port test clicked away VCDS's own _Firmware update recommended_ box as if it were the result, then left a Port Test window open. | Only the port test's own text counts; other boxes are noted, never clicked; every Port Test window is closed. |
+| After an update VCDS greys out Select, Auto-Scan, SRI, OBD-II and Applications until the port is saved. The bridge failed at once with `not_actionable`. | Flows wait up to 8 s for a greyed button, then say what is wrong and how to fix it (Test, then Save). |
+| On a UDS ECU a greyed _Meas. Blocks_ looked ready, because the button id from the KWP layout belongs to another button there. | The label wins over the id. |
+| On a Norwegian Windows, _Erase DTCs_ offers "Ja"/"Nei". The OS draws those buttons, not VCDS, so clear-codes stopped as `modal_blocked`. | Plain message boxes get English labels from their fixed ids (6 = Yes, 7 = No); the shown text is kept in `shown_text`. |
+| `autoscan --chassis` with an unknown name listed the first 60 of 312 chassis, alphabetically. The Passat was not among them. | It returns the closest 15 by shared words and codes. |
+| After _Save_, classic Adaptation blanks every field, so `after_values` proved nothing. | The bridge reads the channel again on the same screen and returns `read_back` and `read_back_matches`. |
+
+![Erase DTCs on a Norwegian Windows](img/64-win-erase-dtcs-ja-nei.png)
+
+## A VCDS the user already opened
+
+`start` attaches to a VCDS that is already running, as before. The exception is a VCDS running as Administrator. The VCDS installer's last page starts VCDS with the installer's Administrator rights, and Windows then stops the bridge from reading, clicking or even closing that window (`Stop-Process` got _Access denied_). The bridge now says so with `access_denied`, the pid and a `user_action` for the agent to pass on: close the VCDS window, then let the agent start VCDS again. Running the agent as Administrator would also work, but it gives the agent more power over the PC than it needs, so the bridge does not suggest it.
+
+## Versions
+
+`start` reports `vcds_version` and the version the bridge was tested on. `check-update` now also reads Ross-Tech's download page and reports the newest VCDS release (`vcds_latest_release`, `vcds_update_available`) next to the newest bridge release. It only reports: installing VCDS needs Administrator rights and the user's acceptance of Ross-Tech's license, so the user does that step. On 7 December 2026 the newest release was 26.9.0 (installer 87,639,664 bytes, signed by Ross-Tech, LLC); a 26.11.0.1 beta existed and was not used.

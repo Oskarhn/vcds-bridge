@@ -296,6 +296,31 @@ class Control:
         return (self.window, self.cls.lower(), self.id, stable_text)
 
 
+# Windows draws the buttons of a standard message box (class #32770) in the OS display language, not VCDS's:
+# on a Norwegian Windows "Are you sure you want to erase DTCs?" offers "Ja"/"Nei" (live 2026-12-07).
+# The ids are fixed (IDOK..IDNO, IDTRYAGAIN, IDCONTINUE), so they give the English meaning back.
+MSGBOX_ID_LABELS = {1: "OK", 2: "Cancel", 3: "Abort", 4: "Retry", 5: "Ignore", 6: "Yes", 7: "No",
+                    10: "Try Again", 11: "Continue"}
+_ENGLISH_MSGBOX_LABELS = {v.lower() for v in MSGBOX_ID_LABELS.values()}
+
+
+def canonical_msgbox_labels(window_class: str, controls: list[Control]) -> None:
+    """Rename OS-translated message box buttons to English by their standard id; keep what was shown.
+    Only plain boxes (statics and buttons) qualify, and a button already in English is left alone,
+    so an "OK" that VCDS gave IDCANCEL stays "OK"."""
+    if window_class != "#32770":
+        return
+    visible = [c for c in controls if c.visible]
+    pushes = [c for c in visible if c.kind == "push"]
+    if (not pushes or any(c.kind not in ("push", "static") for c in visible)
+            or any(c.id not in MSGBOX_ID_LABELS for c in pushes)):
+        return
+    for c in pushes:
+        if c.label.lower() not in _ENGLISH_MSGBOX_LABELS:
+            c.extra["shown_text"] = c.text
+            c.text = MSGBOX_ID_LABELS[c.id]
+
+
 def control_from_raw(raw: dict, window: int) -> Control:
     cls = raw.get("class", "")
     low = cls.lower()
@@ -372,6 +397,10 @@ def control_risk(screen: Screen, c: Control) -> str:
         return "clear_codes"
     if screen.screen_id == "message":
         push_btns = [b for b in screen.controls if b.kind == "push" and b.visible]
+        # The only way out of the box, and it carries IDCANCEL (2): pressing it is what Escape does. Live 26.3.0
+        # "Session Unreliable" ("Too Many Communications Errors to Continue!") has exactly one such OK button.
+        if push_btns == [c] and c.id == 2:
+            return "navigate"
         # Any two-choice dialog (OK/Cancel, Yes/No) is a decision; OK/Yes also fails closed on confirm words.
         if (label.lower() in ("ok", "yes") or c.id in (1, 6)) and (
                 len(push_btns) > 1 or CONFIRM_WORDS.search(screen.message_text)):
@@ -382,6 +411,8 @@ def control_risk(screen: Screen, c: Control) -> str:
     if ALWAYS_WRITE.search(label) and not (screen.screen_id == "options" and label.lower() == "test"):
         return "write"
     if screen.screen_id == "controller" and OPEN_FUNCTION_BUTTONS.match(label):
+        return "navigate"
+    if screen.screen_id == "select_module" and re.match(r"^[0-9a-f]{2}-", label, re.I):
         return "navigate"
     if screen.screen_id == "coding" and label.lower() == "long coding helper":
         return "navigate"

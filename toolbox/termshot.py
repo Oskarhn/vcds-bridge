@@ -16,13 +16,15 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-FONT = "/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf"
+FONTS = ("/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf", r"C:\Windows\Fonts\consola.ttf",
+         r"C:\Windows\Fonts\cour.ttf")
+SHELL = "PowerShell, Windows 11" if sys.platform == "win32" else "bash, Fedora 45"
 BG, FG, PROMPT, DIM = (30, 32, 36), (220, 223, 228), (120, 200, 120), (130, 135, 145)
 MAX_LINES, WIDTH_CHARS = 60, 120
 
 
 def render(title: str, body: str, png: Path) -> None:
-    font = ImageFont.truetype(FONT, 15)
+    font = ImageFont.truetype(next(f for f in FONTS if Path(f).exists()), 15)
     lines = []
     for raw in body.splitlines():
         lines.extend(textwrap.wrap(raw, WIDTH_CHARS, replace_whitespace=False, drop_whitespace=False) or [""])
@@ -43,7 +45,7 @@ def render(title: str, body: str, png: Path) -> None:
     for ln in lines:
         d.text((20, y), ln, font=font, fill=PROMPT if ln.startswith("$ ") else FG)
         y += line_h
-    d.text((20, h - 28), f"captured {time.strftime('%Y-%m-%d %H:%M')} - Fedora 45, bash", font=font, fill=DIM)
+    d.text((20, h - 28), f"captured {time.strftime('%Y-%m-%d %H:%M')} - {SHELL}", font=font, fill=DIM)
     img.save(png)
 
 
@@ -51,7 +53,7 @@ def main() -> None:
     stem = Path(sys.argv[1])
     stem.parent.mkdir(parents=True, exist_ok=True)
     if sys.argv[2] == "--from":
-        body = Path(sys.argv[3]).read_text()
+        body = Path(sys.argv[3]).read_text(encoding="utf-8")
         title = sys.argv[4] if len(sys.argv) > 4 else stem.name
     else:
         cmd = " ".join(sys.argv[3:])
@@ -62,7 +64,7 @@ def main() -> None:
         title = "bash - vcds-bridge"
         print(r.stdout, end="")
         print(r.stderr, end="", file=sys.stderr)
-    stem.with_suffix(".txt").write_text(body)
+    stem.with_suffix(".txt").write_text(body, encoding="utf-8")
     render(title, body, stem.with_suffix(".png"))
 
 

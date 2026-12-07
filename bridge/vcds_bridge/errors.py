@@ -4,7 +4,7 @@ from __future__ import annotations
 NEXT_STEPS = {
     "no_session": "Start or attach a session first: vcds_session(action='start').",
     "no_vehicle": "The adapter answers but no ECU does. Check that the ignition is on, the HEX-V2 is seated in the OBD port and the car battery is above ~11.5 V, then retry. Run vcds_port_test to see VBat/K1/CAN.",
-    "no_adapter": "VCDS cannot find the HEX-V2. Check the USB cable and udev rule, then run vcds_port_test.",
+    "no_adapter": "VCDS cannot find the HEX-V2. Check the USB cable (and on Linux the udev rule), then run vcds_port_test.",
     "no_communication": "This control module did not answer. It may not be installed, or the bus may be asleep. Compare with the Auto-Scan module list before concluding.",
     "cooldown": "This module just failed to respond. Wait retry_after seconds before retrying so repeated CAN init attempts do not congest the gateway.",
     "stale_view": "The screen changed since your snapshot. Call vcds_inspect again and use the new refs.",
@@ -23,6 +23,7 @@ NEXT_STEPS = {
     "vcds_busy": "VCDS is busy talking to the car and its window does not answer. Wait a few seconds, then inspect again.",
     "timeout": "VCDS did not reach the expected screen in time. Inspect the screen to see where it stopped.",
     "rejected": "VCDS or the control module rejected the change. Read the dialog text before trying anything else.",
+    "access_denied": "VCDS runs as Administrator and the bridge cannot touch it. Ask the user to close the VCDS window (see user_action), then call vcds_session(action='start') again. Do not run the agent as Administrator to get around it.",
     "internal_error": "Unexpected error inside vcds-bridge. Inspect the current screen before retrying.",
     "bad_request": "Check the arguments.",
 }

@@ -331,6 +331,8 @@ class Bridge:
             out["language_notice"] = (
                 "Non-English VCDS UI detected: using language-independent Win32 Control ID matching. "
                 "Standard screens work across all VCDS languages; use vcds_inspect + vcds_act if a localized dialog differs.")
+        if self.cfg.warnings:
+            out["config_warnings"] = list(self.cfg.warnings)
         return out
 
     def _use_vcds_exe(self, vcds_exe: str) -> str:
@@ -388,6 +390,8 @@ class Bridge:
             except BridgeError:
                 pass
         info.setdefault("visible", s.visible)
+        if self.cfg.warnings:
+            info["config_warnings"] = list(self.cfg.warnings)
         self._watch_for_user_opens(s)
         if saved_to:
             info["vcds_exe_saved_to"] = saved_to
@@ -521,7 +525,15 @@ class Bridge:
     def op_screenshot(self, ref: str | None = None) -> dict:
         s = self._sess()
         hwnd = parse_ref(ref) if ref else None
-        return s.capture(hwnd)
+        r = s.capture(hwnd)
+        if self.cfg.native_windows and self.cfg.backend != "sim" and r.get("window"):
+            from . import winproc
+            if winproc.is_minimized(r["window"]):
+                # Seen live: a minimised VCDS gives a 199x34 picture of its title bar. Restoring it would pop it
+                # up in front of the user, so say what happened instead.
+                Path(r["path"]).unlink(missing_ok=True)
+                raise BridgeError("window_minimized", "the user minimised VCDS, so there is nothing to capture")
+        return r
 
     def op_events(self, last: int = 50) -> dict:
         if not isinstance(last, int) or isinstance(last, bool) or not 1 <= last <= 5000:

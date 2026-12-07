@@ -20,7 +20,18 @@ from .paths import state_dir  # noqa: F401  (re-exported: session, garage and to
 CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "vcds-bridge" / "config.json"
 DESKTOP_FILE = Path.home() / ".local/share/applications/ross-tech-vcds.desktop"
 PACKAGE_DIR = Path(__file__).resolve().parent
-PACE = float(os.environ.get("VCDS_BRIDGE_PACE", "1"))
+
+
+def env_float(name: str, default: float) -> float:
+    """A number from the environment; a typo there falls back to the default instead of stopping the bridge."""
+    try:
+        v = float(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+    return v if v == v and v >= 0 else default  # no NaN, no negatives
+
+
+PACE = env_float("VCDS_BRIDGE_PACE", 1.0)
 
 
 def _default_runtime_dir() -> None:
@@ -59,6 +70,7 @@ class Config:
     backend: str = "wine"  # wine | native | sim
     visible: bool = False  # show VCDS on the user's screen; hidden runs it where it cannot get in the way
     wine_audio: bool = False  # VCDS needs no sound; Wine's audio drivers can grab or reconfigure the PC's sound
+    warnings: list[str] = field(default_factory=list)  # settings that were wrong and what the bridge did instead
 
     def wine_env(self, display: str | None) -> dict[str, str]:
         env = dict(os.environ)
@@ -198,8 +210,8 @@ def save_setting(key: str, value) -> Path:
     data = {}
     if path.exists():
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
             data = {}
     data = {**(data if isinstance(data, dict) else {}), key: value}
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,6 +243,27 @@ def _find_windows_vcds_exe() -> str:
     return str(Path(drive) / "Ross-Tech" / "VCDS" / "VCDS.EXE")
 
 
+def _check_vcds_exe(cfg: Config) -> None:
+    """A VCDS path that is gone or is not VCDS (a typo, an uninstalled copy, another program) is replaced by
+    the VCDS that is installed, if there is one."""
+    if cfg.backend == "sim":
+        return
+    given = cfg.vcds_exe
+    if given and _looks_like_vcds(given) and Path(given).is_file():
+        return
+    found = _find_windows_vcds_exe()
+    if not given:
+        cfg.vcds_exe = found
+        return
+    why = "is not VCDS" if not _looks_like_vcds(given) else "does not exist"
+    if Path(found).is_file():
+        cfg.vcds_exe = found
+        cfg.warnings.append(f"vcds_exe {given} {why}; using the installed VCDS at {found}")
+    elif not _looks_like_vcds(given):
+        cfg.vcds_exe = found  # never start another program in VCDS's place
+        cfg.warnings.append(f"vcds_exe {given} is not VCDS; ignored it")
+
+
 def _config_file() -> Path:
     """Return the active config.json path (%APPDATA%\\vcds-bridge\\config.json on Windows if present, else CONFIG_FILE)."""
     if platform.system() == "Windows":
@@ -243,21 +276,58 @@ def _config_file() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vcds-bridge" / "config.json"
 
 
+_TRUE = ("1", "true", "yes", "on")
+_FALSE = ("0", "false", "no", "off", "")
+_BOOL_KEYS = ("visible", "wine_audio")
+_STR_KEYS = ("wine", "wineprefix", "wineserver", "winearch", "vcds_exe", "helper_exe", "xvfb", "runs_dir", "backend")
+
+
+def _read_config_file(cfg: Config, path: Path) -> None:
+    """Take what is usable from config.json. A file that cannot be read is moved aside (kept for the user) so
+    the next start is clean; a value of the wrong kind is skipped. Either way the bridge starts and says so."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))  # -sig: Notepad may save with a BOM
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
+        raw, why = None, f"not valid JSON ({getattr(e, 'msg', e)})"
+    else:
+        why = "" if isinstance(raw, dict) else "not a JSON object"
+    if why:
+        aside = path.with_name("config.broken.json")
+        try:
+            os.replace(path, aside)
+            cfg.warnings.append(f"{path} was {why}; moved it to {aside} and started with default settings")
+        except OSError:
+            cfg.warnings.append(f"{path} was {why}; ignored it and started with default settings")
+        return
+    for k, v in raw.items():
+        if k in _BOOL_KEYS:
+            b = v if isinstance(v, bool) else (str(v).strip().lower() in _TRUE if str(v).strip().lower()
+                                               in _TRUE + _FALSE else None)
+            if b is None:
+                cfg.warnings.append(f"config.json: {k}={v!r} is not true/false; ignored")
+            else:
+                setattr(cfg, k, b)
+        elif k in _STR_KEYS:
+            if isinstance(v, str) or v is None:
+                setattr(cfg, k, v)
+            else:
+                cfg.warnings.append(f"config.json: {k}={v!r} is not text; ignored")
+        # unknown keys (notes, settings of a newer bridge) are left alone
+
+
+def _looks_like_vcds(exe: str | None) -> bool:
+    if not exe:
+        return False
+    p = Path(exe)
+    return p.name.upper().startswith("VCDS") and p.suffix.upper() == ".EXE"
+
+
 def load_config() -> Config:
+    """Never fails: a wrong setting is replaced by a working default and reported in cfg.warnings."""
     cfg = Config()
     cfg_file = _config_file()
     if cfg_file.exists():
-        try:
-            raw = json.loads(cfg_file.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as e:
-            from .errors import BridgeError
-            raise BridgeError("bad_request", f"invalid JSON in {cfg_file}: {e.msg}") from None
-        if not isinstance(raw, dict):
-            from .errors import BridgeError
-            raise BridgeError("bad_request", f"{cfg_file} must contain a JSON object")
-        for k, v in raw.items():
-            if hasattr(cfg, k):
-                setattr(cfg, k, v)
+        _read_config_file(cfg, cfg_file)
     env_map = {
         "VCDS_BRIDGE_WINE": "wine", "VCDS_BRIDGE_WINEPREFIX": "wineprefix",
         "VCDS_BRIDGE_WINESERVER": "wineserver", "VCDS_BRIDGE_VCDS_EXE": "vcds_exe",
@@ -270,17 +340,25 @@ def load_config() -> Config:
             setattr(cfg, attr, os.environ[env])
     for env, attr in (("VCDS_BRIDGE_VISIBLE", "visible"), ("VCDS_BRIDGE_WINE_AUDIO", "wine_audio")):
         if os.environ.get(env):
-            setattr(cfg, attr, os.environ[env].strip().lower() in ("1", "true", "yes", "on"))
+            setattr(cfg, attr, os.environ[env].strip().lower() in _TRUE)
+    if cfg.backend not in ("wine", "native", "sim"):
+        cfg.warnings.append(f"backend={cfg.backend!r} is unknown; using the default")
+        cfg.backend = "wine"
     if platform.system() == "Windows":
         cfg.native_windows = True
         if cfg.backend == "wine":
             cfg.backend = "native"
-        if not cfg.vcds_exe:
-            cfg.vcds_exe = _find_windows_vcds_exe()
+        _check_vcds_exe(cfg)
     else:
         _from_desktop(cfg)
         cfg.wine = cfg.wine or "wine"
-    Path(cfg.runs_dir).mkdir(parents=True, exist_ok=True)
+    try:
+        Path(cfg.runs_dir).mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        default = str(state_dir() / "runs")
+        cfg.warnings.append(f"runs_dir {cfg.runs_dir} cannot be used ({e.strerror or e}); saving runs in {default}")
+        cfg.runs_dir = default
+        Path(cfg.runs_dir).mkdir(parents=True, exist_ok=True)
     if platform.system() != "Windows":
         try:
             os.chmod(cfg.runs_dir, 0o700)

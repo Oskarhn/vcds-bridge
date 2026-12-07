@@ -12,7 +12,6 @@ import stat
 import sys
 import threading
 import time
-from multiprocessing.connection import Client, Listener
 from pathlib import Path
 
 from .paths import IS_WINDOWS, state_dir
@@ -61,19 +60,22 @@ def _alternative_address() -> str:
     return base + tail if IS_WINDOWS else base[:-len(".sock")] + tail + ".sock"
 
 
-def _listen(key: bytes):
-    """Listen on the usual endpoint, or on a fresh one if another program holds it; write down which."""
+def _listen():
+    """Listen on the usual endpoint, or on a fresh one if another program holds it; write down which.
+    No authkey here: Listener would run the key handshake inside accept(), so one program that connects and
+    stays silent would block every client. Each client thread checks the key instead (_authenticate)."""
     fixed = os.environ.get("VCDS_BRIDGE_ENDPOINT")
     addr = address() if fixed else default_address()
     try:
+        from multiprocessing.connection import Listener  # the server only; clients use the lighter wire module
         if not IS_WINDOWS and Path(addr).exists():
             Path(addr).unlink()
-        listener = Listener(addr, authkey=key)
+        listener = Listener(addr)
     except OSError as e:
         if fixed:
             raise BridgeError("bad_request", f"VCDS_BRIDGE_ENDPOINT {addr} is taken by another program: {e}") from None
         addr = _alternative_address()
-        listener = Listener(addr, authkey=key)
+        listener = Listener(addr)
         addr_path().write_text(addr)
         print(f"default endpoint taken ({e}); using {addr}", file=sys.stderr, flush=True)
         return listener, addr
@@ -85,14 +87,20 @@ def _listen(key: bytes):
 
 
 def _connect(addr: str, key: bytes, timeout: float = CONNECT_TIMEOUT_S):
-    """Client() with a time limit: it blocks forever on a pipe whose owner accepts but never answers."""
-    from multiprocessing import AuthenticationError
+    """Connect and check keys both ways, with a time limit: a pipe whose owner accepts but never answers would
+    otherwise block forever."""
+    from . import wire
     box: dict = {}
 
     def run():
+        conn = None
         try:
-            box["conn"] = Client(addr, authkey=key)
+            conn = wire.connect(addr)
+            wire.client_handshake(conn, key)
+            box["conn"] = conn
         except BaseException as e:  # noqa: B036 - handed to the caller below
+            if conn is not None:
+                conn.close()
             box["err"] = e
     t = threading.Thread(target=run, daemon=True)
     t.start()
@@ -100,7 +108,7 @@ def _connect(addr: str, key: bytes, timeout: float = CONNECT_TIMEOUT_S):
     if "conn" in box:
         return box["conn"]
     err = box.get("err")
-    if t.is_alive() or isinstance(err, (AuthenticationError, EOFError)):
+    if t.is_alive() or isinstance(err, (wire.AuthError, EOFError)):
         raise ConnectionRefusedError(f"{addr} is not a vcds-bridge daemon")
     raise err if err else ConnectionRefusedError(addr)
 
@@ -117,9 +125,39 @@ def _private_runtime_dir() -> Path:
     return d
 
 
+def _authenticate(conn, key: bytes) -> bool:
+    """A two-way key check, run in the client's own thread (see wire.py)."""
+    from . import wire
+    try:
+        wire.server_handshake(conn, key)
+    except (wire.AuthError, EOFError, OSError):
+        return False
+    return True
+
+
+def key_path() -> Path:
+    return state_dir() / f"daemon{_suffix()}.key"
+
+
+def _daemon_lock_held() -> bool:
+    lock = _acquire_daemon_lock()
+    if lock is False:
+        return True
+    lock.close()
+    return False
+
+
 def authkey() -> bytes:
     d = state_dir()
-    p = d / f"daemon{_suffix()}.key"
+    p = key_path()
+    if not p.exists() or p.stat().st_size != 32:
+        # Deleted or damaged while a daemon runs (a user tidying up): it writes its key back within seconds.
+        # A new key now would lock this client out and start a second daemon that cannot get the pipe.
+        deadline = time.monotonic() + KEEP_FILES_S * 2.5
+        while time.monotonic() < deadline and not (p.exists() and p.stat().st_size == 32) and _daemon_lock_held():
+            time.sleep(0.1)
+        if p.exists() and p.stat().st_size != 32 and not _daemon_lock_held():
+            p.unlink()  # damaged and nobody uses it: make a fresh one
     if not p.exists():
         import secrets  # only the first run on this machine writes a key
         tmp = d / f".daemon{_suffix()}.key.{os.getpid()}.{secrets.token_hex(4)}"
@@ -141,8 +179,41 @@ def authkey() -> bytes:
                 pass
     key = p.read_bytes()
     if len(key) != 32:
-        raise BridgeError("bad_request", f"corrupt daemon key at {p} (expected 32 bytes, got {len(key)})")
+        raise BridgeError("bad_request", f"corrupt daemon key at {p} (expected 32 bytes, got {len(key)})",
+                          next_step="Run `vcds-bridge daemon stop --force`, then try again; a new key is made.")
     return key
+
+
+KEEP_FILES_S = 2.0
+LOG_MAX_BYTES = 1_000_000
+
+
+def _keep_files(key: bytes, addr: str, alternative: bool) -> None:
+    """Put back the key, pid and endpoint files if someone deletes or changes them while the daemon runs."""
+    wanted = [(key_path(), key), (pid_path(), str(os.getpid()).encode())]
+    if alternative:
+        wanted.append((addr_path(), addr.encode()))
+    for path, data in wanted:
+        try:
+            if path.exists() and path.read_bytes() == data:
+                continue
+            tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+            tmp.write_bytes(data)
+            if not IS_WINDOWS:
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+            print(f"{path.name} was missing or changed; restored it", file=sys.stderr, flush=True)
+        except OSError:
+            pass
+
+
+def _rotate_log(path: Path) -> None:
+    """Keep one older log; without this daemon.log grew past 1 MB on a PC used for a few days."""
+    try:
+        if path.stat().st_size > LOG_MAX_BYTES:
+            os.replace(path, path.with_name(path.name + ".1"))
+    except OSError:
+        pass  # missing, or still open in a daemon that is running: try again next time
 
 
 def _acquire_daemon_lock():
@@ -207,7 +278,9 @@ def serve() -> None:
     pid_path().write_text(str(os.getpid()))
     from .bridge import Bridge  # clients import this module too; only the server needs the bridge
     bridge = Bridge()
-    listener, addr = _listen(authkey())
+    key = authkey()
+    listener, addr = _listen()
+    alternative = addr != default_address() and not os.environ.get("VCDS_BRIDGE_ENDPOINT")
     if not IS_WINDOWS:
         os.chmod(addr, 0o600)
     print(f"vcds-bridge daemon listening on {addr} (backend={bridge.cfg.backend})", file=sys.stderr, flush=True)
@@ -230,6 +303,9 @@ def serve() -> None:
             os._exit(0)
 
     def client_loop(conn):
+        if not _authenticate(conn, key):  # not a vcds-bridge client: hang up, the others are not held up
+            conn.close()
+            return
         seen: set[str] = set()
         with conns_lock:
             live["conns"] += 1
@@ -288,6 +364,12 @@ def serve() -> None:
                 _remove_pid_file()
                 os._exit(0)
 
+    def keeper():
+        while True:
+            time.sleep(KEEP_FILES_S)
+            _keep_files(key, addr, alternative)
+
+    threading.Thread(target=keeper, daemon=True).start()
     limit = idle_exit_seconds()
     if limit > 0:
         threading.Thread(target=idle_watchdog, args=(limit,), daemon=True).start()
@@ -315,20 +397,32 @@ class DaemonClient:
         import subprocess  # only needed to autostart the daemon
         kw = {"start_new_session": True} if not IS_WINDOWS else \
             {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
-        with open(state_dir() / f"daemon{_suffix()}.log", "ab") as log:
-            subprocess.Popen([sys.executable, "-m", "vcds_bridge.daemon"], stdout=log, stderr=log,
-                             stdin=subprocess.DEVNULL, **kw)
+        logfile = state_dir() / f"daemon{_suffix()}.log"
+        _rotate_log(logfile)
+        start_at = logfile.stat().st_size if logfile.exists() else 0
+        with open(logfile, "ab") as log:
+            proc = subprocess.Popen([sys.executable, "-m", "vcds_bridge.daemon"], stdout=log, stderr=log,
+                                    stdin=subprocess.DEVNULL, **kw)
         deadline = time.time() + 20
         step = 0.05
         while time.time() < deadline:
             try:
                 return _connect(address(), authkey(), timeout=max(0.5, min(CONNECT_TIMEOUT_S, deadline - time.time())))
             except (FileNotFoundError, ConnectionRefusedError, OSError):
+                if proc.poll() is not None:  # it died: no point in waiting out the 20 seconds
+                    try:
+                        return _connect(address(), authkey(), timeout=1)  # another client's daemon won the race
+                    except (FileNotFoundError, ConnectionRefusedError, OSError):
+                        break
                 time.sleep(step)
                 step = min(step * 1.5, 0.2)
-        logfile = state_dir() / f"daemon{_suffix()}.log"
-        tail = logfile.read_text(encoding="utf-8", errors="replace").splitlines()[-8:] if logfile.exists() else []
-        raise BridgeError("helper_failed", "daemon did not start", log=str(logfile), log_tail=tail)
+        tail = []
+        if logfile.exists():
+            with open(logfile, "rb") as f:
+                f.seek(start_at)
+                tail = f.read().decode("utf-8", "replace").splitlines()[-8:]
+        raise BridgeError("daemon_failed", "the bridge's background process did not start", log=str(logfile),
+                          log_tail=tail, exit_code=proc.poll())
 
     def call(self, op: str, **args) -> dict:
         try:  # the daemon never speaks first, so a readable idle connection means it hung up (EOF)

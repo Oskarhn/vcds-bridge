@@ -27,6 +27,8 @@ NEXT_STEPS = {
     "vcds_exited": "VCDS is no longer running (closed by the user, crashed or killed). Call vcds_session(action='start'); it opens VCDS again or attaches to one the user opened. Anything that was in progress has an unknown outcome: read before you change.",
     "internal_error":"Unexpected error inside vcds-bridge. Inspect the current screen before retrying.",
     "bad_request": "Check the arguments.",
+    "window_minimized": "The user minimised VCDS. Everything except the picture still works (vcds_inspect gives the screen's text). If they want a screenshot, ask them to restore the VCDS window; do not do it for them.",
+    "daemon_failed": "The bridge's background process stopped while starting. log_tail says why; fix that (often a VCDS_BRIDGE_* variable or config.json) and try again. If it is not clear, show the user log_tail.",
 }
 
 

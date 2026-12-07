@@ -201,6 +201,8 @@ vcds-bridge stop                   # closes VCDS and the session
 
 Errors carry a code and a next step the agent can act on: `no_vehicle`, `no_adapter`, `no_communication`, `vcds_busy`, `stale_view`, `modal_blocked`, `incomplete_data`, `unknown_outcome`, `approval_required`, `approval_denied`, `session_busy` and more. A command that timed out without knowing whether it took effect is never repeated automatically.
 
+The bridge mends what it can by itself and says what it did. A `config.json` with a typo is moved to `config.broken.json` and the bridge starts with defaults. A setting of the wrong kind is skipped. A VCDS path that is gone, or points at another program, is replaced by the installed VCDS. A runs folder that cannot be made falls back to the default. `start` lists all of these under `config_warnings`. If someone deletes or edits the bridge's key or pid file while it runs, it writes them back. A program that connects to its pipe and says nothing no longer holds up other clients. A CLI argument mistake comes back as JSON with the usage, and `--ref`/`--address` work as well as the bare value.
+
 ## Safety
 
 The car is the one thing here that cannot be rolled back with git, so the bridge knows the difference between looking and touching.

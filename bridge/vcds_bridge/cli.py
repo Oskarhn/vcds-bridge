@@ -9,8 +9,22 @@ import sys
 from .errors import BridgeError
 
 
+class JsonArgumentParser(argparse.ArgumentParser):
+    """A wrong argument is answered in JSON like everything else, so an agent reading stdout can act on it."""
+
+    def error(self, message: str):
+        _emit(BridgeError("bad_request", f"{self.prog}: {message}", usage=self.format_usage().strip(),
+                          next_step=f"Fix the arguments; `{self.prog} --help` lists them.").to_dict())
+        sys.exit(2)
+
+
+def _flag_alias(s: argparse.ArgumentParser, name: str) -> None:
+    """Accept --ref/--address as well as the bare value: agents that know the MCP tools write it that way."""
+    s.add_argument(f"--{name}", dest=f"{name}_flag", help=argparse.SUPPRESS)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="vcds-bridge", description="Drive Ross-Tech VCDS and read results as JSON.")
+    p = JsonArgumentParser(prog="vcds-bridge", description="Drive Ross-Tech VCDS and read results as JSON.")
     p.add_argument("--direct", action="store_true", help="run in this process instead of the shared daemon")
     p.add_argument("--client", default=os.environ.get("VCDS_BRIDGE_CLIENT", "cli"), help="client id for the lease")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -30,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("act", help="low-level action on a ref from inspect")
     s.add_argument("action", choices=["click", "set_text", "select", "check", "key", "mouse", "close", "command"])
     s.add_argument("ref", nargs="?")
+    _flag_alias(s, "ref")
     s.add_argument("--snapshot-id", type=int)
     s.add_argument("--text")
     s.add_argument("--index", type=int)
@@ -42,11 +57,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--selector", help='JSON, e.g. {"text":"Options","kind":"push","screen":"main"}')
     s.add_argument("--user-confirmed", action="store_true", help="you agreed to this write")
     s = sub.add_parser("read", help="page through a list, table or text control")
-    s.add_argument("ref")
+    s.add_argument("ref", nargs="?")
+    _flag_alias(s, "ref")
     s.add_argument("--offset", type=int, default=0)
     s.add_argument("--limit", type=int, default=200)
     s = sub.add_parser("screenshot", help="window-bounded PNG of the active (or given) window")
     s.add_argument("ref", nargs="?")
+    _flag_alias(s, "ref")
     sub.add_parser("back", help="return to the main screen without committing anything")
     sub.add_parser("port-test", help="Options > Test: adapter vs. car power")
     s = sub.add_parser("autoscan", help="run, save and parse a full Auto-Scan")
@@ -56,18 +73,21 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("module", help="open | close | faults | read (with --function)")
     s.add_argument("action", choices=["open", "close", "faults", "read"])
     s.add_argument("address", nargs="?")
+    _flag_alias(s, "address")
     s.add_argument("--no-freeze-frame", action="store_true", help="with faults: omit freeze frames")
     s.add_argument("--function", choices=["advanced_id", "readiness", "supported_codes", "adaptation"])
     s.add_argument("--channel", help="adaptation channel: a listed name or a number")
     s = sub.add_parser("measure", help="channels | select | snapshot | log (AMV) | blocks (Measuring Blocks)")
     s.add_argument("action", choices=["channels", "select", "snapshot", "log", "blocks"])
     s.add_argument("address", nargs="?")
+    _flag_alias(s, "address")
     s.add_argument("--search")
     s.add_argument("--channel", action="append", dest="channels", help="loc or name; repeat up to 12 times")
     s.add_argument("--group", action="append", dest="groups", help="measuring block group; repeat up to 3 times")
     s.add_argument("--seconds", type=float, default=10)
     s = sub.add_parser("clear-codes", help="clear fault codes in one module (needs --user-confirmed)")
-    s.add_argument("address")
+    s.add_argument("address", nargs="?")
+    _flag_alias(s, "address")
     s.add_argument("--user-confirmed", action="store_true")
     s = sub.add_parser("change", help="prepare | execute a guided change (coding, adaptation, ...)")
     s.add_argument("action", choices=["prepare", "execute"])
@@ -99,7 +119,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def to_request(a: argparse.Namespace) -> tuple[str, dict]:
+    for name in ("ref", "address"):
+        flag = getattr(a, f"{name}_flag", None)
+        if flag is not None:
+            if getattr(a, name, None) not in (None, flag):
+                raise BridgeError("bad_request", f"two different {name}s given: {getattr(a, name)} and --{name} {flag}")
+            setattr(a, name, flag)
     c = a.cmd
+    if c in ("read", "clear-codes") and not getattr(a, "ref" if c == "read" else "address", None):
+        raise BridgeError("bad_request", f"{c} needs a {'ref (from inspect)' if c == 'read' else 'module address'}")
     if c == "start":
         return "start", {"visible": a.visible, "attach": a.attach, "pid": a.pid,
                          **({"vcds_exe": a.vcds_exe} if a.vcds_exe else {})}

@@ -187,6 +187,10 @@ def give_focus_back(prev_hwnd: int, vcds_pid: int) -> bool:
     return ok
 
 
+def is_minimized(hwnd: int) -> bool:
+    return bool(_u32.IsIconic(wintypes.HWND(hwnd)))
+
+
 def seconds_since_input() -> float:
     lii = _LASTINPUTINFO(cbSize=ctypes.sizeof(_LASTINPUTINFO))
     if not _u32.GetLastInputInfo(ctypes.byref(lii)):

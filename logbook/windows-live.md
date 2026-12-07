@@ -126,6 +126,35 @@ The first run of the busy case went wrong: the CLI lets go of its lease when eac
 
 Not covered on this PC: the same focus checks under Wine on Linux, and the Wine audio change, which only Fedora can confirm. The helper in this commit was built with MinGW 8.1, whose headers lack UI Automation; `uia` replies `uia_unavailable` until it is rebuilt with a newer MinGW.
 
+## A user who has never used a PC
+
+A fifth pass, on 8 December, did what a confused user might: typos in settings, files deleted or edited by hand, windows dragged about, and other programs poking at the bridge. HEX-V2 plugged in, no car.
+
+| What was done | Before | Now |
+| --- | --- | --- |
+| `VCDS_BRIDGE_PACE=abc` | the background process died; 20.7 s wait, then a wrong "helper" error | default used; start in 3.0 s |
+| `config.json` with a syntax error | same as above | moved to `config.broken.json`, defaults used, said in `config_warnings`; 3.0 s |
+| `config.json` saved with a BOM (Notepad) | same as above | read as normal |
+| A number where a path belongs, `"yes please"` for `visible` | `internal_error` | skipped, with a warning each |
+| `runs_dir` on a drive that does not exist | the background process died | runs saved in the default folder, with a warning |
+| `vcds_exe` pointing at `notepad.exe` | Notepad started, 62 s wait, then `timeout` | the installed VCDS is used instead, with a warning |
+| `VCDS_BRIDGE_VCDS_EXE` pointing at nothing | `VCDS.EXE not found` | the installed VCDS is used, with a warning |
+| The key file deleted while VCDS ran | the next command started a second background process that failed; `stop` went nowhere and VCDS was left running | the background process writes the key back within 2 s; the command went through in 0.7 s |
+| The key file overwritten with `hello`, the pid file deleted | – | both written back |
+| A program connected to the pipe and stayed silent | every other client waited, then got `daemon_failed` after 11.7 s | other clients answered in 0.66 s |
+| Ten CLI commands at once | – | all answered, 2 s in total |
+| VCDS minimised (shown mode) | `inspect`, port test and `back` worked; the screenshot was a 199×34 picture of the title bar | the same, but the screenshot says `window_minimized` and asks the agent not to restore it for the user |
+| VCDS dragged off screen and shrunk | – | everything worked, screenshot included |
+| Options left open by the user, then the agent opens a module | – | the bridge went back to the main screen by itself |
+| VCDS closed with its X mid-session | – | `vcds_exited`, then `start` in 1.8 s |
+| `vcds-bridge make-coffee`, `read --ref x` | argparse usage text, not JSON | JSON with `bad_request` and the usage; `--ref` and `--address` accepted |
+
+`daemon.log` had grown to 1.08 MB over a few days; it is now moved to `daemon.log.1` once it passes 1 MB.
+
+Each CLI call also got faster. Importing Python's `multiprocessing.connection` took about 300 ms of each call. The client now uses a small module of its own (`wire.py`) that frames messages the same way, and both ends use the same key check. `status` went from about 540 to 490 ms, `inspect` from about 650 to 480 ms.
+
+One `module open` timed out once right after a minimise and restore; it did not happen again in three tries.
+
 ## Versions
 
 `start` reports `vcds_version` and the version the bridge was tested on. `check-update` now also reads Ross-Tech's download page and reports the newest VCDS release (`vcds_latest_release`, `vcds_update_available`) next to the newest bridge release. It only reports: installing VCDS needs Administrator rights and the user's acceptance of Ross-Tech's license, so the user does that step. On 7 December 2026 the newest release was 26.9.0 (installer 87,639,664 bytes, signed by Ross-Tech, LLC); a 26.11.0.1 beta existed and was not used.

@@ -87,6 +87,9 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | VCDS path given once by the agent is remembered | simulated | `test_agent_can_point_the_bridge_at_vcds_and_it_is_remembered` | – |
 | User opens VCDS during a hidden session: shown if idle, notice if busy | live (no car) | `windows-live.md`; `test_user_and_vcds.py` | Windows only; the same single-copy clash under Wine is not handled |
 | Silent notice when a long job ends with VCDS hidden | live toast + simulated | `test_a_long_job_with_vcds_hidden_ends_with_a_notice` | Linux uses notify-send, not run |
+| Wrong settings, broken `config.json`, deleted key/pid files: the bridge mends them and says so | live + simulated | `windows-live.md`; `test_clumsy_user.py` | – |
+| A silent program on the pipe does not hold up other clients | live + simulated (real processes) | `test_a_silent_program_on_the_pipe_does_not_hold_up_other_clients` | Unix socket path not run |
+| Light CLI client (`wire.py`) | live (Windows pipe) + WSL Ubuntu (Unix socket against a real `multiprocessing` Listener: key check both ways, 70 kB message, hang-up) | full test suite | the whole daemon not yet run on Linux with it |
 | Wine audio drivers off, so the PC's sound is not touched | not verified | `Config.wine_env` | needs a Fedora run with music playing |
 
 ## Cross-cutting behaviour

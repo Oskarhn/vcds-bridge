@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import platform
 import re
 
 import pytest
@@ -393,3 +394,79 @@ def test_no_adapter_hint_says_whether_windows_sees_the_hex_v2(monkeypatch):
     monkeypatch.setattr(usbprobe, "adapter_on_usb", lambda: None)
     hint = flows._no_adapter_hint()
     assert hint["usb_seen_by_windows"] is None and "likely_cause" not in hint and hint["next_step"]
+
+
+def test_visible_and_wine_audio_come_from_config_or_environment(monkeypatch, tmp_path):
+    # Fedora: the PC's sound cut out while VCDS ran under Wine. VCDS needs no sound, so Wine's audio drivers
+    # stay off for VCDS unless the user turns them on.
+    from vcds_bridge import config
+    monkeypatch.setattr(config.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(config, "_from_desktop", lambda cfg: None)
+    monkeypatch.setenv("VCDS_BRIDGE_RUNS_DIR", str(tmp_path / "runs"))
+    monkeypatch.delenv("VCDS_BRIDGE_VISIBLE", raising=False)
+    monkeypatch.setenv("WINEDLLOVERRIDES", "mscoree=d")
+    cfg = config.load_config()
+    assert cfg.visible is False
+    env = cfg.wine_env(":91")
+    assert env["WINEDLLOVERRIDES"].startswith("mscoree=d;") and "winepulse.drv" in env["WINEDLLOVERRIDES"]
+    monkeypatch.setenv("VCDS_BRIDGE_VISIBLE", "1")
+    monkeypatch.setenv("VCDS_BRIDGE_WINE_AUDIO", "yes")
+    cfg = config.load_config()
+    assert cfg.visible is True and cfg.wine_env(None)["WINEDLLOVERRIDES"] == "mscoree=d"
+
+
+def test_start_without_visible_uses_the_users_setting_and_reports_it(make_bridge):
+    b = make_bridge()
+    st = b.handle("status", {})
+    assert st["visible"] is False
+    assert b.handle("start", {})["already_running"]  # same mode: nothing restarts
+
+
+def test_user_activity_is_only_watched_on_a_visible_windows_vcds(make_bridge):
+    b = make_bridge()
+    assert b.session.user_activity() is None  # simulator: nothing to watch
+    r = b.handle("act", {"action": "click", "selector": {"text": "Options", "screen": "main"}})
+    assert r["ok"] and "user_activity" not in r
+
+
+@pytest.mark.skipif(platform.system() != "Windows", reason="Windows desktops")
+def test_a_program_on_the_hidden_desktop_runs_without_a_window_on_the_users_screen():
+    # Windows live: VCDS took focus from the user's window when the bridge started it. On the bridge's own
+    # desktop it cannot: nothing of it reaches the user's screen.
+    import subprocess as sp
+    from vcds_bridge import winproc
+    desk = winproc.HiddenDesktop("vcds-bridge-test")
+    try:
+        fg = winproc.foreground_window()
+        p = winproc.spawn(["cmd.exe", "/c", "exit", "3"], cwd="C:\\", desktop=desk.name)
+        assert p.wait(timeout=15) == 3 and p.poll() == 3
+        assert winproc.foreground_window() == fg
+        assert winproc.desktop_exists("vcds-bridge-test")
+        q = winproc.spawn(["cmd.exe", "/c", "ping", "-n", "30", "127.0.0.1"], cwd="C:\\", desktop=desk.name)
+        other = winproc.open_process(q.pid)
+        with pytest.raises(sp.TimeoutExpired):
+            other.wait(timeout=0.2)
+        other.terminate()
+        assert q.wait(timeout=10) is not None
+    finally:
+        desk.close()
+
+
+def test_agent_can_point_the_bridge_at_vcds_and_it_is_remembered(make_bridge, monkeypatch, tmp_path):
+    # VCDS can live anywhere. When start cannot find it, the agent passes the path once; the next start finds it.
+    import json as _json
+    from vcds_bridge import config
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    exe = tmp_path / "D" / "Tools" / "VCDS-DRV" / "VCDS.EXE"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"MZ")
+    b = make_bridge()
+    b.handle("stop", {})
+    out = b.handle("start", {"vcds_exe": str(exe)})
+    assert out["ok"] and b.cfg.vcds_exe == str(exe)
+    saved = _json.loads(open(out["vcds_exe_saved_to"], encoding="utf-8").read())
+    assert saved["vcds_exe"] == str(exe)
+    assert str(tmp_path) in out["vcds_exe_saved_to"]  # never the real user's config in tests
+    bad = b.handle("start", {"vcds_exe": str(tmp_path / "notepad.exe")})
+    assert bad["error"] == "bad_request"
+    assert config.save_setting.__doc__

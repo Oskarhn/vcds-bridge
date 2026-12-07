@@ -80,6 +80,12 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | Battery warning from VBat | fixture + live VBat 11.4–11.9 V | `test_port_test_warns_about_a_low_battery_in_plain_words` | thresholds 12.0 V and 11.5 V |
 | VCDS found through the registry | live (C:) + simulated (other drive) | `test_vcds_is_found_through_the_installer_registry_entry_on_any_drive` | – |
 | Coding, Security Access, Output Tests, Basic Settings on Windows | not run on Windows | – | proven live on Linux/Wine (table above) |
+| VCDS out of sight on its own desktop: the user's window keeps the keyboard, no mouse moves | live (no car) | `windows-live.md`; `test_a_program_on_the_hidden_desktop_runs_without_a_window_on_the_users_screen` | Windows only |
+| Shown VCDS opens behind the user's window (`focus_returned`) | live (no car) | `windows-live.md` | not checked under Wine |
+| User clicking in VCDS reported as `user_activity` | live, input sent by a script | `windows-live.md`; `test_user_activity_is_only_watched_on_a_visible_windows_vcds` | Windows only |
+| Pipe name held by another program: the bridge moves, clients time out instead of hanging | simulated (real processes) | `test_daemon_moves_to_a_new_endpoint_when_another_program_holds_the_name` | – |
+| VCDS path given once by the agent is remembered | simulated | `test_agent_can_point_the_bridge_at_vcds_and_it_is_remembered` | – |
+| Wine audio drivers off, so the PC's sound is not touched | not verified | `Config.wine_env` | needs a Fedora run with music playing |
 
 ## Cross-cutting behaviour
 

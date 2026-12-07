@@ -73,7 +73,9 @@ def test_cli_to_request_full_subcommand_parity():
     cases = [
         (["status"], "status", {}),
         (["start", "--visible"], "start", {"visible": True, "attach": False, "pid": None}),
-        (["start", "--attach", "--pid", "42"], "start", {"visible": False, "attach": True, "pid": 42}),
+        (["start", "--attach", "--pid", "42"], "start", {"visible": None, "attach": True, "pid": 42}),
+        (["start", "--hidden"], "start", {"visible": False, "attach": False, "pid": None}),
+        (["start", "--visible"], "start", {"visible": True, "attach": False, "pid": None}),
         (["stop"], "stop", {}),
         (["access", "full"], "access", {"mode": "full"}),
         (["access", "ask"], "access", {"mode": "ask"}),

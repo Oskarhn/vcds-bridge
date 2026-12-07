@@ -91,6 +91,32 @@ Two bugs came out of the test suite itself:
 - **Background processes piled up.** 13 test daemons (26 processes) were still running. A Windows virtual-env `python.exe` is a launcher that starts the real Python as a child, so terminating the launcher left the daemon alive. And `daemon stop` was refused with `session_busy` whenever a client that the test still held open owned the session. Now an idle daemon with no VCDS session and no client exits after 30 minutes, `daemon stop --force` ends a session whoever holds it, and the tests stop their daemons that way. `--force` only kills by process id while the daemon's lock is still held, so a stale id that Windows has given to another program is never touched.
 - **VCDS was only looked for on C:.** The bridge now reads the installer's Uninstall entry in the registry (`DisplayIcon` points at `VCDS.exe`) and takes the newest version, then falls back to the usual folders on the system drive.
 
+## Out of sight, or shown without getting in the way
+
+A fourth pass, on 7 December, with the HEX-V2 plugged in and no car, checked that the bridge leaves the rest of the PC alone. Notepad was the window in front for every step. A script polled the window in front, the mouse position and any VCDS window above Notepad.
+
+What was wrong before: clicks were already fine (window messages only, no mouse moves), but starting VCDS put the VCDS window in front and took the keyboard. VCDS ignores the "show without activating" flags Windows passes at launch.
+
+What changed: by default VCDS now starts on a separate Windows desktop. The helper joins that desktop, so it reads, clicks and screenshots VCDS there as before. With `visible=true` VCDS starts on the user's desktop, and the bridge hands the keyboard straight back to the window that had it and puts VCDS behind it.
+
+| Step (hidden unless noted) | Time | Notepad still in front | Mouse moved | VCDS window above Notepad |
+| --- | --- | --- | --- | --- |
+| `start` | 1.9–2.3 s | yes | no | none (no window on the user's desktop) |
+| `port-test` (HEX-V2 found) | 2.8–3.4 s | yes | no | none |
+| clicks, `inspect`, `screenshot` | – | yes | no | none; the screenshot is the right image |
+| `back` from Applications | 0.4 s | yes | no | none |
+| daemon killed, then `start` | – | yes | no | none; it took over the hidden VCDS |
+| `start --visible` (switch from hidden) | 1.8 s | yes, `focus_returned` true | no | none; VCDS sits behind |
+| `stop` | 0.4 s | yes | no | no VCDS left |
+
+Clicking inside the shown VCDS while the agent worked came back as `user_activity` on the next action, with a request to pause after three times in a row, and was gone again after 4 s without input. The input was sent by a script, not a hand.
+
+No-car MCP run in hidden mode: start 1.6 s; `module open 01` gave `no_communication` in 1.5 s; the gateway Auto-Scan gave `no_communication` in 3.5 s; `clear_codes` gave `approval_required`; `check_update` worked. `act close` on Applications is refused, as it should be, because that window's only way out could be a commit; the refusal now points the agent to `back`, which MCP agents can now call too (`vcds_session(action="back")`).
+
+There is no network port. MCP runs over stdio, and the CLI and MCP reach the background process over a named pipe. When a test program held the pipe name and never answered, the CLI used to hang; it now gives up after 5 s, and a new background process moves to another name and writes it down for its clients.
+
+Not covered on this PC: the same focus checks under Wine on Linux, and the Wine audio change, which only Fedora can confirm. The helper in this commit was built with MinGW 8.1, whose headers lack UI Automation; `uia` replies `uia_unavailable` until it is rebuilt with a newer MinGW.
+
 ## Versions
 
 `start` reports `vcds_version` and the version the bridge was tested on. `check-update` now also reads Ross-Tech's download page and reports the newest VCDS release (`vcds_latest_release`, `vcds_update_available`) next to the newest bridge release. It only reports: installing VCDS needs Administrator rights and the user's acceptance of Ross-Tech's license, so the user does that step. On 7 December 2026 the newest release was 26.9.0 (installer 87,639,664 bytes, signed by Ross-Tech, LLC); a 26.11.0.1 beta existed and was not used.

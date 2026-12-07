@@ -146,6 +146,9 @@ class Bridge:
                 if self.session:
                     self.session.reset_busy_budget()
                 res = fn(**args)
+                if mutating and self.session and isinstance(res, dict):
+                    if seen := self.session.user_activity():
+                        res["user_activity"] = seen
                 with self._lease_lock:
                     stopped_mid = (self._stop_epoch != epoch0)
                 if op == "start" and stopped_mid:
@@ -187,6 +190,14 @@ class Bridge:
                              helper_calls=self.session.helper_calls - calls0, ok=res.get("ok", True))
         return res
 
+    @staticmethod
+    def _require_main_screen(s: Session, what: str) -> None:
+        s.snapshot(bump=False)
+        act = s.active()
+        if not act or act.screen_id != "main":
+            raise BridgeError("not_actionable", f"cannot {what} while VCDS shows '{act.title if act else '?'}'",
+                              next_step="Finish or close what is open (vcds_session back), then try again.")
+
     def _take_lease(self, client: str) -> None:
         with self._lease_lock:
             now = time.time()
@@ -218,7 +229,8 @@ class Bridge:
                 active = {"error": e.code}
         veh = dict(s.vehicle) if not s.redact_vin else {k: v for k, v in s.vehicle.items() if k != "vin"}
         out = {"session": s.id, "backend": self.cfg.backend, "vcds_pid": s.pid, "helper_alive": alive,
-               "vcds_running": running, "display": s.display.name if s.display else None, "active_screen": active,
+               "vcds_running": running, "display": s.display.name if s.display else None, "visible": s.visible,
+               "active_screen": active,
                "adapter": s.adapter, "vehicle": veh, "access": s.access, "redact_vin": s.redact_vin,
                "vcds_version": s.vcds_version, "tested_vcds_version": TESTED_VCDS_VERSION,
                "lease": self.lease, "run_dir": str(s.run_dir)}
@@ -232,11 +244,31 @@ class Bridge:
                 "Standard screens work across all VCDS languages; use vcds_inspect + vcds_act if a localized dialog differs.")
         return out
 
-    def op_start(self, visible: bool = False, attach: bool = False, pid: int | None = None) -> dict:
+    def _use_vcds_exe(self, vcds_exe: str) -> str:
+        """Take a VCDS.EXE path from the agent (found on this PC or given by the user) and remember it."""
+        from pathlib import Path
+        from .config import save_setting
+        p = Path(vcds_exe).expanduser()
+        if not (p.is_file() and p.name.upper().startswith("VCDS") and p.suffix.upper() == ".EXE"):
+            raise BridgeError("bad_request", f"not a VCDS program: {vcds_exe}",
+                              next_step="Pass the full path of VCDS.EXE (e.g. D:\\Ross-Tech\\VCDS\\VCDS.EXE).")
+        self.cfg.vcds_exe = str(p)
+        return str(save_setting("vcds_exe", str(p)))
+
+    def op_start(self, visible: bool | None = None, attach: bool = False, pid: int | None = None,
+                 vcds_exe: str | None = None) -> dict:
+        saved_to = self._use_vcds_exe(vcds_exe) if vcds_exe else None
+        if visible is None:
+            visible = bool(self.cfg.visible)
         if self.session:
-            if self.session.helper and self.session.helper.alive and self.session.vcds_running():
-                return {"already_running": True, **self.op_status()}
-            self.session.stop()  # VCDS or the helper died: replace the dead session
+            s = self.session
+            if s.helper and s.helper.alive and s.vcds_running():
+                if visible == s.visible or not s.started_by_us:
+                    return {"already_running": True, **self.op_status()}
+                self._require_main_screen(s, "switch between showing and hiding VCDS")
+                s.stop()  # the user wants to watch (or stop watching): reopen VCDS that way
+            else:
+                s.stop()  # VCDS or the helper died: replace the dead session
             self.session = None
         helper = self.helper_factory() if self.helper_factory else None
         s = Session(self.cfg, helper=helper)
@@ -266,6 +298,9 @@ class Bridge:
                 s.snapshot(bump=False)
             except BridgeError:
                 pass
+        info.setdefault("visible", s.visible)
+        if saved_to:
+            info["vcds_exe_saved_to"] = saved_to
         out = {"started": not attach and not info.get("attached_existing"), "redact_vin": s.redact_vin, "vcds_version": s.vcds_version,
                "tested_vcds_version": TESTED_VCDS_VERSION, **info}
         if s.vcds_version and s.vcds_version != TESTED_VCDS_VERSION:

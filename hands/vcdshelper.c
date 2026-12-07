@@ -22,7 +22,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define HELPER_VERSION "0.6.4"
+#define HELPER_VERSION "0.7.0"
 #define MSG_TIMEOUT_MS 1500
 
 static DWORD g_pid = 0;
@@ -431,11 +431,30 @@ static void describe(sbuf *s, HWND h, int depth) {
 
 /* ------------------------------------------------------------- operations */
 
+static WCHAR g_desktop[128] = L"";  /* the bridge's own hidden desktop, or "" for the user's desktop */
+
 static void op_ping(void) {
     sbuf s = {0};
-    sb_printf(&s, "{\"ok\":true,\"version\":\"%s\",\"helper_pid\":%lu,\"bound_pid\":%lu}",
+    sb_printf(&s, "{\"ok\":true,\"version\":\"%s\",\"helper_pid\":%lu,\"bound_pid\":%lu,\"desktop\":",
               HELPER_VERSION, GetCurrentProcessId(), g_pid);
+    sb_wstr(&s, g_desktop);
+    sb_puts(&s, "}");
     emit(&s);
+}
+
+/* VCDS_BRIDGE_DESKTOP names a desktop the bridge created so VCDS runs where the user never sees it and it can
+   never take focus. EnumWindows only lists the calling thread's desktop, so the helper moves there first,
+   before COM or anything else gives this thread a window. */
+static int use_bridge_desktop(void) {
+    DWORD n = GetEnvironmentVariableW(L"VCDS_BRIDGE_DESKTOP", g_desktop, 128);
+    if (!n) return 1;
+    if (n >= 128) { g_desktop[0] = 0; return 0; }
+    HDESK d = OpenDesktopW(g_desktop, 0, FALSE, GENERIC_ALL);
+    if (!d || !SetThreadDesktop(d)) {
+        fprintf(stderr, "vcdshelper: cannot use desktop (error %lu)\n", GetLastError());
+        return 0;
+    }
+    return 1;
 }
 
 static void op_processes(const char *line) {
@@ -1147,6 +1166,14 @@ static void op_msaa(const char *line) {
     emit(&s);
 }
 
+#ifndef __IUIAutomation_INTERFACE_DEFINED__
+/* Older MinGW (e.g. 8.1 bundled with Code::Blocks) ships uiautomation.h without the C interfaces.
+   UIA is a diagnostic fallback only, so build without it rather than demand a newer compiler. */
+static void op_uia(const char *line) {
+    (void)line;
+    reply_error("uia_unavailable", "helper was built without UI Automation headers");
+}
+#else
 static void op_uia(const char *line) {
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "window no longer exists"); return; }
@@ -1195,10 +1222,12 @@ static void op_uia(const char *line) {
     IUIAutomation_Release(uia);
     emit(&s);
 }
+#endif
 
 /* ------------------------------------------------------------------- main */
 
 int main(void) {
+    if (!use_bridge_desktop()) return 3;
     char *line = malloc(65536);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);

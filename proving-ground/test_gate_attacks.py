@@ -57,6 +57,14 @@ def test_close_on_titled_ok_only_box_classed_as_write_screen_is_refused():
     assert refused(s, WINDOW, "close")
 
 
+def test_refused_close_points_the_agent_to_back():
+    # Seen live: 'close' on Applications is refused; without a way out an agent can get stuck there.
+    s = screen("applications", "write", [ctl(10, "Go!", "push", id=5), ctl(11, "Done, Go Back", "push", id=6)])
+    with pytest.raises(BridgeError) as e:
+        Session.guard(None, s, WINDOW, "close")
+    assert "back" in e.value.to_dict()["next_step"]
+
+
 def test_close_with_cancel_stays_navigation_on_write_screens():
     s = screen("coding", "write", [ctl(10, "Do It!", "push", id=5), ctl(11, "Cancel", "push", id=2)])
     assert Session.guard(None, s, WINDOW, "close") == "navigate"

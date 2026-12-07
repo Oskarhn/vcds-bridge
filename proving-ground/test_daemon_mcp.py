@@ -268,3 +268,30 @@ def test_change_schema_offers_only_implemented_kinds():
     from vcds_bridge import flows, mcp_server
     kinds = set(typing.get_args(typing.get_args(typing.get_type_hints(mcp_server.vcds_change)["kind"])[0]))
     assert kinds == set(flows.REQUIRED_PARAMS)
+
+
+def test_daemon_moves_to_a_new_endpoint_when_another_program_holds_the_name(sim_env):
+    # Windows: a program that held the bridge's pipe name made every CLI call hang forever (it accepted the
+    # connection and never answered). The client now gives up after a few seconds and the daemon moves.
+    from multiprocessing.connection import Listener
+    from vcds_bridge import daemon
+    squatter = Listener(daemon.default_address(), authkey=b"x" * 32)
+    try:
+        c = DaemonClient("after-squat")
+        assert c.call("status")["ok"]
+        assert daemon.addr_path().exists() and daemon.address() != daemon.default_address()
+        c.close()
+    finally:
+        cli(sim_env, "daemon", "stop", "--force")
+        squatter.close()
+    deadline = time.monotonic() + 10
+    while daemon.addr_path().exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not daemon.addr_path().exists()  # clients go back to the default once that daemon is gone
+
+
+def test_endpoint_can_be_set_by_the_user(monkeypatch):
+    from vcds_bridge import daemon
+    monkeypatch.setenv("VCDS_BRIDGE_ENDPOINT", "my-bridge")
+    addr = daemon.address()
+    assert addr.endswith("my-bridge") and (not daemon.IS_WINDOWS or addr.startswith("\\\\.\\pipe\\"))

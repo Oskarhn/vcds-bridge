@@ -20,6 +20,7 @@ Bridge to Ross-Tech VCDS on this PC. Drive VCDS yourself; never ask the user to 
 
 Reading never changes the car, so read freely:
 1. Call vcds_session(action="start") directly (idempotent; returns full status).
+   - Screen: VCDS runs out of sight by default, so the user can use the PC as normal; nothing takes focus or sound. If they want to watch, start with visible=true (and false to hide again). They may click in VCDS too: on user_activity, inspect before acting, and pause and ask them if it keeps happening.
    - VIN: saved locally on PC, masked in MCP by default. Ask once at session start if they want VIN hidden (default) or visible for this session (show_vin / hide_vin). Never post/commit a VIN online unless asked.
    - Version: start reports vcds_version and tested_vcds_version. Call check_update once per session; tell the user if a newer bridge or VCDS exists and offer to update (only on their yes). On 'version_notice' with no matching release, adapt via vcds_inspect + vcds_act.
 2. vcds_port_test: distinguishes USB adapter (interface_found) from car power (VBat/Vign). Pass on any battery_note before long reads or writes. On vcds_exited, start again.
@@ -109,20 +110,27 @@ def vcds_status() -> dict[str, Any]:
 
 @mcp.tool()
 def vcds_session(
-    action: Literal["start", "attach", "stop", "full_access", "ask", "show_vin", "hide_vin", "check_update"] = "start",
-    visible: bool = False,
+    action: Literal["start", "attach", "stop", "back", "full_access", "ask", "show_vin", "hide_vin",
+                    "check_update"] = "start",
+    visible: bool | None = None,
     pid: int | None = None,
+    vcds_exe: str | None = None,
 ) -> dict[str, Any]:
-    """Session control: start/attach/stop, full_access/ask, show_vin/hide_vin, or check_update."""
+    """Session control: start/attach/stop, back (to the main screen, commits nothing), full_access/ask, show_vin/hide_vin,
+    or check_update.
+    visible: true shows VCDS so the user can watch, false keeps it out of sight; omit for the user's setting.
+    vcds_exe: full path of VCDS.EXE when start says it was not found; it is remembered."""
     if action == "stop":
         return call("stop")
+    if action == "back":
+        return call("back")
     if action in ("full_access", "ask"):
         return call("access", mode="full" if action == "full_access" else "ask")
     if action in ("show_vin", "hide_vin"):
         return call("vin", mode="show" if action == "show_vin" else "hide")
     if action == "check_update":
         return call("check_update")
-    return call("start", visible=visible, attach=action == "attach", pid=pid)
+    return call("start", visible=visible, attach=action == "attach", pid=pid, vcds_exe=vcds_exe)
 
 
 @mcp.tool()

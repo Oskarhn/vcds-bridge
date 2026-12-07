@@ -43,7 +43,7 @@ PRESS_ENABLE_WAIT_S = 8.0  # how long a flow waits for a greyed-out VCDS button 
 MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 TESTED_VCDS_VERSION = "26.9.0"
-MIN_HELPER_VERSION = (0, 6, 4)
+MIN_HELPER_VERSION = (0, 7, 0)  # 0.7.0: runs on the bridge's hidden desktop (VCDS_BRIDGE_DESKTOP)
 VCDS_RELEASE_RE = re.compile(r"\b(?:Release|DRV|FRM|EST|AKP|NEZ|PRI|HGJ|PCI|MFT|RKS)\s+(\d+\.\d+(?:\.\d+)?)\b", re.I)
 NON_ENGLISH_VCDS_RE = re.compile(
     r"Hauptbildschirm|Hauptmenü|Steuergeräte|Fehlerspeicher|Einstellungen|Écran Principal|Sélection|Configuración|Wybór",
@@ -207,6 +207,8 @@ class Session:
         self.vcds_version: str | None = None
         self.non_english_ui: bool = False
         self.display: Display | None = None
+        self.visible: bool = cfg.visible
+        self.desktop = None  # winproc.HiddenDesktop when VCDS runs out of sight on Windows
         self.vcds_proc: subprocess.Popen | None = None
         self.helper = helper
         self.pid: int | None = None
@@ -234,6 +236,22 @@ class Session:
     def reset_busy_budget(self) -> None:
         self._busy_budget = BUSY_GRACE
 
+    def user_activity(self) -> dict | None:
+        """Report that the user is clicking or typing in VCDS while the agent drives it. Not an error: the user may
+        use VCDS at any time. The agent re-reads the screen, and after several in a row asks them to pause."""
+        if not (self.visible and self.pid and self.cfg.native_windows and self.cfg.backend != "sim"):
+            return None
+        from . import winproc
+        if not winproc.user_is_in(self.pid):
+            self._user_activity_streak = 0
+            return None
+        self._user_activity_streak = getattr(self, "_user_activity_streak", 0) + 1
+        out = {"times_in_a_row": self._user_activity_streak,
+               "note": "The user is working in the VCDS window too. Inspect before the next action."}
+        if self._user_activity_streak >= 3:
+            out["note"] += " It keeps happening: ask the user to leave VCDS alone until you say you are done."
+        return out
+
     # ------------------------------------------------------------- lifecycle
     def _helper_argv(self) -> list[str]:
         if self.cfg.native_windows:
@@ -256,25 +274,17 @@ class Session:
             return self._bind_first(timeout)
         exe = self.cfg.vcds_exe
         if not exe or not Path(exe).exists():
-            raise BridgeError("bad_request", f"VCDS.EXE not found: {exe}", user_action=(
-                "Install VCDS from ross-tech.com (the user runs the installer), or set VCDS_BRIDGE_VCDS_EXE "
-                "or vcds_exe in the bridge's config.json to where VCDS.EXE is."))
+            raise BridgeError("bad_request", f"VCDS.EXE not found: {exe}", next_step=(
+                "Look for VCDS.EXE on this PC (or ask the user where VCDS is installed), then call start with "
+                "vcds_exe=<full path>; the bridge remembers it."), user_action=(
+                "If VCDS is not installed: install it from ross-tech.com (the user runs the installer)."))
         # Check for an already-open VCDS before starting Xvfb; a second one would fight over HEX-V2.
         if self.cfg.native_windows:
-            probe = HelperProcess(self._helper_argv(), self.cfg.wine_env(None))
-            try:
-                running = probe.call("processes", name="VCDS.EXE").get("processes", [])
-            except BaseException:
-                probe.close()
-                raise
-            if running:
-                self.helper = probe
-                info = self._bind(running[-1]["pid"])
-                return {**info, "attached_existing": True,
-                        "note": "VCDS was already open; attached to it instead"}
-            self.helper = probe
-        elif info := self._attach_existing_linux():
+            return self._start_windows(exe, visible, timeout)
+        if info := self._attach_existing_linux():
+            self.visible = not info.get("adopted")
             return info
+        self.visible = visible
         self.display = Display(self.cfg, visible)
         disp = self.display.start()
         argv = [exe] if self.cfg.native_windows else [self.cfg.wine, exe]
@@ -284,6 +294,51 @@ class Session:
         self.started_by_us = True
         self._start_helper(disp)
         return self._bind_first(timeout, newest=True)
+
+    def _windows_helper(self, desktop: str | None) -> HelperProcess:
+        env = self.cfg.wine_env(None)
+        if desktop:
+            env["VCDS_BRIDGE_DESKTOP"] = desktop
+        else:
+            env.pop("VCDS_BRIDGE_DESKTOP", None)
+        return HelperProcess(self._helper_argv(), env)
+
+    def _start_windows(self, exe: str, visible: bool, timeout: float) -> dict:
+        from . import winproc
+        probe = self._windows_helper(None)
+        self.helper = probe  # stop() closes it if anything below fails
+        running = probe.call("processes", name="VCDS.EXE").get("processes", [])
+        if running:
+            pid = running[-1]["pid"]
+            info = self._bind(pid)
+            if not self.call("windows", timeout=3)["windows"] and winproc.desktop_exists():
+                # Left on the bridge's hidden desktop by a daemon that died: follow it there and own it again.
+                probe.close()
+                self.desktop = winproc.HiddenDesktop()
+                self.helper = self._windows_helper(self.desktop.name)
+                info = self._bind(pid)
+                self.vcds_proc = winproc.open_process(pid)
+                self.visible, self.started_by_us = False, self.vcds_proc is not None
+                return {**info, "attached_existing": True, "visible": False,
+                        "note": "took over a hidden VCDS left by an earlier bridge session; stop will close it"}
+            self.visible = True
+            return {**info, "attached_existing": True, "visible": True,
+                    "note": "VCDS was already open; attached to it instead"
+                            + ("" if visible else ". It stays on screen, since the user opened it")}
+        self.visible = visible
+        if not visible:
+            probe.close()
+            self.desktop = winproc.HiddenDesktop()
+            self.helper = self._windows_helper(self.desktop.name)
+        before = winproc.foreground_window()
+        self.vcds_proc = winproc.spawn([exe], cwd=str(Path(exe).parent),
+                                       desktop=self.desktop.name if self.desktop else None)
+        self.started_by_us = True
+        info = self._bind_first(timeout, newest=True)
+        out = {**info, "visible": visible}
+        if visible:
+            out["focus_returned"] = winproc.give_focus_back(before, self.pid or 0)
+        return out
 
     def _attach_existing_linux(self) -> dict | None:
         found = _find_existing_vcds_linux()
@@ -404,6 +459,9 @@ class Session:
                 self.vcds_proc.kill()
         if self.display:
             self.display.stop()
+        if self.desktop:  # Windows frees it once VCDS and the helper on it have exited
+            self.desktop.close()
+            self.desktop = None
         for fd in self.adopted.values():  # VCDS first, then its Xvfb
             _terminate_pidfd(fd, 10)
         self.adopted = {}
@@ -613,7 +671,9 @@ class Session:
         if risk in ("write", "clear_codes") and not approved:
             msg = ("Clearing fault codes goes through vcds_clear_codes" if risk == "clear_codes"
                    else f"'{c.label or c.cls}' on '{s.title}' can change the car")
-            raise BridgeError("approval_required", msg, ref=c.ref, screen=s.screen_id, risk=risk)
+            hint = ({"next_step": "To leave without changing anything, use vcds_session(action='back') "
+                                  "(CLI: vcds-bridge back)."} if action == "close" else {})
+            raise BridgeError("approval_required", msg, ref=c.ref, screen=s.screen_id, risk=risk, **hint)
         if risk == "clear_codes" and not allow_clear_codes:
             raise BridgeError("unsupported",
                               "Clearing fault codes must go through vcds_clear_codes so codes and freeze frames are read before and after.",

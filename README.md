@@ -40,7 +40,7 @@ toolbox/fetch-xvfb.sh                          # lets VCDS run hidden while the 
 vcds-bridge start && vcds-bridge status
 ```
 
-`zenity` shows the one dialog the bridge ever needs: the full-access question. If VCDS shows jagged text, or `0`/`1`/`[]` where the window buttons should be, run `toolbox/fix-wine-fonts.sh`. It backs up the Wine registry, adds Fedora's Wine fonts to the local runtime without root, and turns on ClearType.
+`zenity` shows the one dialog the bridge ever needs: the full-access question. VCDS needs no sound, so the bridge starts Wine with its audio drivers off, and Wine does not open PipeWire/PulseAudio at all. This targets the PC sound cutting out that was seen on Fedora while VCDS ran; it has not been confirmed on Fedora yet. `VCDS_BRIDGE_WINE_AUDIO=1` turns the drivers back on. If VCDS shows jagged text, or `0`/`1`/`[]` where the window buttons should be, run `toolbox/fix-wine-fonts.sh`. It backs up the Wine registry, adds Fedora's Wine fonts to the local runtime without root, and turns on ClearType.
 
 Without the launcher, tell the bridge where things are in `~/.config/vcds-bridge/config.json`:
 
@@ -75,14 +75,15 @@ uv tool install --editable .
 vcds-bridge start; vcds-bridge port-test
 ```
 
-The bridge finds VCDS through the installer's entry in the registry, so an install on another drive works too; without one it looks in `C:\Ross-Tech\VCDS`, `Program Files` and localized folders such as `VCDS-DRV`. It keeps its state in `%LOCALAPPDATA%\vcds-bridge`, talks over a named pipe and opens no console windows. The full-access question is a Windows dialog that stays on top and counts as no after 180 seconds.
+The bridge finds VCDS through the installer's entry in the registry, so an install on another drive works too; without one it looks in `C:\Ross-Tech\VCDS`, `Program Files` localized folders such as `VCDS-DRV` and `Ross-Tech` on your other local drives. If it still cannot find VCDS, the agent asks you where it is and passes the path once (`vcds_exe`, or `--vcds-exe` on the CLI); the bridge remembers it in `%APPDATA%\vcds-bridge\config.json`. It keeps its state in `%LOCALAPPDATA%\vcds-bridge` and opens no console windows. The full-access question is a Windows dialog that stays on top and counts as no after 180 seconds.
 
-Four things to know on Windows:
+Five things to know on Windows:
 
+- **VCDS runs out of sight unless you ask to watch.** The bridge starts VCDS on a separate Windows desktop. No window pops up, nothing takes the keyboard, and you keep using the PC as normal. Say _"show me VCDS"_ and the agent restarts it with `visible=true` (`vcds-bridge start --visible`, or `VCDS_BRIDGE_VISIBLE=1` as your default). Shown, VCDS opens behind the window you are in. The bridge clicks its buttons with window messages, so the mouse does not move and VCDS never jumps to the front. If you click in VCDS while the agent works, the agent is told (`user_activity`). It looks at the screen again before its next step, and asks you to pause if it keeps happening.
 - **Do not run VCDS as Administrator.** The VCDS installer's last page starts VCDS with Administrator rights. Windows then blocks the bridge from reading, clicking or closing it, and the agent will ask you to close that VCDS window. A VCDS you opened normally is picked up as it is.
 - **After installing or updating VCDS, save the port once.** Until Options → Test → Save has run in the new version, VCDS greys out Select, Auto-Scan and the other car buttons. The agent can do this for you, and asks first.
 - **The port test passes, but no module answers?** Check the battery (above 12 V), let VCDS save the port as above if it says _Firmware update recommended_, then unplug the HEX-V2, switch the ignition fully off and on, and try again. [`logbook/windows-live.md`](logbook/windows-live.md) has the whole story.
-- **The bridge runs a small background process.** CLI and MCP clients share it, and it exits on its own after 30 minutes with no VCDS session and no client (`VCDS_BRIDGE_DAEMON_IDLE_S`; `0` keeps it). `vcds-bridge daemon stop` ends it. If another agent still holds the session, add `--force`.
+- **The bridge runs a small background process, with no network port.** CLI and MCP clients reach it over a named pipe, and MCP itself runs over stdio. Nothing listens on the network, so no other program's port can clash with it. If another program already holds the pipe name, the bridge moves to a new one by itself and tells its clients where. `VCDS_BRIDGE_ENDPOINT` sets the name by hand. The process exits on its own after 30 minutes with no VCDS session and no client (`VCDS_BRIDGE_DAEMON_IDLE_S`; `0` keeps it). `vcds-bridge daemon stop` ends it. If another agent still holds the session, add `--force`.
 
 ### Mac
 
@@ -186,7 +187,7 @@ vcds-bridge stop                   # closes VCDS and the session
 | MCP tool           | CLI                                                       | What it does                                                                                                 |
 | ------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `vcds_status`      | `status`                                                  | session, interface, vehicle, access mode                                                                     |
-| `vcds_session`     | `start`, `stop`, `access full/ask`, `vin show/hide`, `check-update` | start/attach/stop VCDS, set full access or ask mode, toggle VIN masking, check updates                       |
+| `vcds_session`     | `start [--visible/--hidden]`, `stop`, `back`, `access full/ask`, `vin show/hide`, `check-update` | start/attach/stop VCDS (shown or out of sight), back to the main screen, full access or ask mode, VIN masking, updates |
 | `vcds_inspect`     | `inspect`                                                 | every window and control on screen, with a `ref` and what pressing it would do                               |
 | `vcds_act`         | `act click/set_text/select/check/key/mouse/close/command` | any button, field, tab, list or menu command, including _Do It!_, _Go!_ and _Start_                          |
 | `vcds_read`        | `read REF`, `artifact PATH`                               | page through lists, tables, text and saved exports                                                           |

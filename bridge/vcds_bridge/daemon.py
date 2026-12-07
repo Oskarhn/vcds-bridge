@@ -24,13 +24,85 @@ def _suffix() -> str:
     return f"-{backend}" if backend and backend != "wine" else ""
 
 
-def address() -> str:
+CONNECT_TIMEOUT_S = 5.0  # a pipe or socket that accepts but never answers belongs to some other program
+
+
+def default_address() -> str:
     # Derive a short, username-free tag from state_dir() so minimal client envs agree on the same endpoint.
     tag = hashlib.sha256(str(state_dir()).encode()).hexdigest()[:10]
     if IS_WINDOWS:
         return rf"\\.\pipe\vcds-bridge-{tag}{_suffix()}"
     # sun_path holds 107 bytes: use a short runtime path, named after the state dir.
     return str(_private_runtime_dir() / f"vcds-bridge-{tag}{_suffix()}.sock")
+
+
+def addr_path() -> Path:
+    return state_dir() / f"daemon{_suffix()}.addr"
+
+
+def address() -> str:
+    """VCDS_BRIDGE_ENDPOINT if set; else the endpoint the running daemon wrote down (it moves there when another
+    program already holds the default name); else the default. There is no TCP port, so no port can clash."""
+    if env := os.environ.get("VCDS_BRIDGE_ENDPOINT"):
+        return env if not IS_WINDOWS or env.startswith("\\\\.\\pipe\\") else rf"\\.\pipe\{env}"
+    try:
+        written = addr_path().read_text().strip()
+        if written:
+            return written
+    except OSError:
+        pass
+    return default_address()
+
+
+def _alternative_address() -> str:
+    import secrets
+    base = default_address()
+    tail = f"-{secrets.token_hex(3)}"
+    return base + tail if IS_WINDOWS else base[:-len(".sock")] + tail + ".sock"
+
+
+def _listen(key: bytes):
+    """Listen on the usual endpoint, or on a fresh one if another program holds it; write down which."""
+    fixed = os.environ.get("VCDS_BRIDGE_ENDPOINT")
+    addr = address() if fixed else default_address()
+    try:
+        if not IS_WINDOWS and Path(addr).exists():
+            Path(addr).unlink()
+        listener = Listener(addr, authkey=key)
+    except OSError as e:
+        if fixed:
+            raise BridgeError("bad_request", f"VCDS_BRIDGE_ENDPOINT {addr} is taken by another program: {e}") from None
+        addr = _alternative_address()
+        listener = Listener(addr, authkey=key)
+        addr_path().write_text(addr)
+        print(f"default endpoint taken ({e}); using {addr}", file=sys.stderr, flush=True)
+        return listener, addr
+    try:
+        addr_path().unlink()  # the default works again: forget an old alternative
+    except OSError:
+        pass
+    return listener, addr
+
+
+def _connect(addr: str, key: bytes, timeout: float = CONNECT_TIMEOUT_S):
+    """Client() with a time limit: it blocks forever on a pipe whose owner accepts but never answers."""
+    from multiprocessing import AuthenticationError
+    box: dict = {}
+
+    def run():
+        try:
+            box["conn"] = Client(addr, authkey=key)
+        except BaseException as e:  # noqa: B036 - handed to the caller below
+            box["err"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout)
+    if "conn" in box:
+        return box["conn"]
+    err = box.get("err")
+    if t.is_alive() or isinstance(err, (AuthenticationError, EOFError)):
+        raise ConnectionRefusedError(f"{addr} is not a vcds-bridge daemon")
+    raise err if err else ConnectionRefusedError(addr)
 
 
 def _private_runtime_dir() -> Path:
@@ -118,9 +190,11 @@ def pid_path() -> Path:
 
 
 def _remove_pid_file() -> None:
+    """Called on every exit path: drop the pid file, and the endpoint note so clients go back to the default."""
     try:
         if pid_path().read_text().strip() == str(os.getpid()):
             pid_path().unlink()
+            addr_path().unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -131,12 +205,9 @@ def serve() -> None:
         print("vcds-bridge daemon already running", file=sys.stderr, flush=True)
         return
     pid_path().write_text(str(os.getpid()))
-    addr = address()
-    if not IS_WINDOWS and Path(addr).exists():
-        Path(addr).unlink()
     from .bridge import Bridge  # clients import this module too; only the server needs the bridge
     bridge = Bridge()
-    listener = Listener(addr, authkey=authkey())
+    listener, addr = _listen(authkey())
     if not IS_WINDOWS:
         os.chmod(addr, 0o600)
     print(f"vcds-bridge daemon listening on {addr} (backend={bridge.cfg.backend})", file=sys.stderr, flush=True)
@@ -237,7 +308,7 @@ class DaemonClient:
 
     def _connect(self, autostart: bool):
         try:
-            return Client(address(), authkey=authkey())
+            return _connect(address(), authkey())
         except (FileNotFoundError, ConnectionRefusedError, OSError):
             if not autostart:
                 raise BridgeError("no_session", "daemon is not running") from None
@@ -251,7 +322,7 @@ class DaemonClient:
         step = 0.05
         while time.time() < deadline:
             try:
-                return Client(address(), authkey=authkey())
+                return _connect(address(), authkey(), timeout=max(0.5, min(CONNECT_TIMEOUT_S, deadline - time.time())))
             except (FileNotFoundError, ConnectionRefusedError, OSError):
                 time.sleep(step)
                 step = min(step * 1.5, 0.2)

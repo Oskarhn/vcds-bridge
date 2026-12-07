@@ -115,6 +115,15 @@ No-car MCP run in hidden mode: start 1.6 s; `module open 01` gave `no_communicat
 
 There is no network port. MCP runs over stdio, and the CLI and MCP reach the background process over a named pipe. When a test program held the pipe name and never answered, the CLI used to hang; it now gives up after 5 s, and a new background process moves to another name and writes it down for its clients.
 
+Opening VCDS by hand during a hidden session first showed nothing at all. VCDS runs one copy at a time: the second copy found the hidden one, exited after 0.47 s with code 0, and left no window and no message. The bridge now polls the process list four times a second (0.1 ms each, no subprocess) and catches that short-lived copy:
+
+| Case | What happened |
+| --- | --- |
+| Bridge idle (no command for 20 s, no lease), VCDS on the main screen | VCDS on the user's screen 1.6 s after the click, in front; `stop` left it open for the user |
+| Agent busy (a command a moment ago) | VCDS stayed hidden; a silent notice said _VCDS is busy with your AI agent_; the agent's next reply carried `user_opened_vcds` with a note to tell the user and offer `visible=true` |
+
+The first run of the busy case went wrong: the CLI lets go of its lease when each command exits, so between two commands the bridge looked idle and handed VCDS over mid-task. Any command in the last 20 seconds now counts as busy. The notice is a Windows toast sent through the built-in Windows PowerShell, so it is labelled _Windows PowerShell_.
+
 Not covered on this PC: the same focus checks under Wine on Linux, and the Wine audio change, which only Fedora can confirm. The helper in this commit was built with MinGW 8.1, whose headers lack UI Automation; `uia` replies `uia_unavailable` until it is rebuilt with a newer MinGW.
 
 ## Versions

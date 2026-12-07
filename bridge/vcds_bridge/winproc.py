@@ -8,10 +8,13 @@ window the user was in. Clicks themselves never move focus: the helper only post
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import subprocess
 from ctypes import wintypes
 
-DESKTOP_NAME = "vcds-bridge"
+from .paths import state_dir
+
+DESKTOP_PREFIX = "vcds-bridge"
 _GENERIC_ALL = 0x10000000
 _WAIT_TIMEOUT = 0x102
 _STILL_ACTIVE = 259
@@ -65,10 +68,16 @@ _k32.CreateProcessW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void
                                 ctypes.POINTER(_STARTUPINFOW), ctypes.POINTER(_PROCESS_INFORMATION)]
 
 
+def desktop_name() -> str:
+    """One desktop per bridge install (state folder), so a second bridge, or the test suite, never shares it."""
+    return f"{DESKTOP_PREFIX}-{hashlib.sha256(str(state_dir()).encode()).hexdigest()[:10]}"
+
+
 class HiddenDesktop:
     """The bridge's own desktop. It lives while this handle is open or any process runs on it."""
 
-    def __init__(self, name: str = DESKTOP_NAME):
+    def __init__(self, name: str | None = None):
+        name = name or desktop_name()
         self.name = name
         self.handle = _u32.CreateDesktopW(name, None, None, 0, _GENERIC_ALL, None)  # opens it if it exists
         if not self.handle:
@@ -80,8 +89,8 @@ class HiddenDesktop:
             self.handle = None
 
 
-def desktop_exists(name: str = DESKTOP_NAME) -> bool:
-    h = _u32.OpenDesktopW(name, 0, False, _GENERIC_ALL)
+def desktop_exists(name: str | None = None) -> bool:
+    h = _u32.OpenDesktopW(name or desktop_name(), 0, False, _GENERIC_ALL)
     if h:
         _u32.CloseDesktop(h)
     return bool(h)
@@ -189,3 +198,39 @@ def user_is_in(pid: int, within_s: float = 3.0) -> bool:
     """True when the user is working in this process's window right now (it has focus and they just used it)."""
     fg = _u32.GetForegroundWindow()
     return bool(fg) and _window_pid(fg) == pid and seconds_since_input() <= within_s
+
+
+
+_psapi = ctypes.WinDLL("psapi", use_last_error=True)
+_psapi.EnumProcesses.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+_k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                            ctypes.POINTER(wintypes.DWORD)]
+
+
+def all_pids() -> set[int]:
+    """Every process id on the PC. Ids only, so it is cheap enough to call several times a second."""
+    n = 2048
+    while True:
+        arr = (wintypes.DWORD * n)()
+        got = wintypes.DWORD()
+        if not _psapi.EnumProcesses(arr, ctypes.sizeof(arr), ctypes.byref(got)):
+            return set()
+        count = got.value // ctypes.sizeof(wintypes.DWORD)
+        if count < n:
+            return set(arr[:count])
+        n *= 2
+
+
+def exe_name(pid: int) -> str:
+    """The program file name of a process ('' if it is gone or not ours to look at)."""
+    h = _k32.OpenProcess(_PROCESS_QUERY_LIMITED, False, int(pid))
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(len(buf))
+        if not _k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return ""
+        return buf.value.rsplit("\\", 1)[-1]
+    finally:
+        _k32.CloseHandle(h)

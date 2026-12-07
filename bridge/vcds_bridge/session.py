@@ -209,6 +209,8 @@ class Session:
         self.display: Display | None = None
         self.visible: bool = cfg.visible
         self.desktop = None  # winproc.HiddenDesktop when VCDS runs out of sight on Windows
+        self.watcher = None  # watch.OpenWatcher: notices the user opening VCDS while it is hidden
+        self.focus_back = True  # visible start: give focus back to the user's window (not when they asked for VCDS)
         self.vcds_proc: subprocess.Popen | None = None
         self.helper = helper
         self.pid: int | None = None
@@ -271,6 +273,7 @@ class Session:
 
     def _start(self, visible: bool, timeout: float) -> dict:
         if self.cfg.backend == "sim":
+            self.visible = visible
             return self._bind_first(timeout)
         exe = self.cfg.vcds_exe
         if not exe or not Path(exe).exists():
@@ -309,18 +312,11 @@ class Session:
         self.helper = probe  # stop() closes it if anything below fails
         running = probe.call("processes", name="VCDS.EXE").get("processes", [])
         if running:
+            if (taken := self._take_over_hidden([p["pid"] for p in running])) is not None:
+                probe.close()
+                return taken
             pid = running[-1]["pid"]
             info = self._bind(pid)
-            if not self.call("windows", timeout=3)["windows"] and winproc.desktop_exists():
-                # Left on the bridge's hidden desktop by a daemon that died: follow it there and own it again.
-                probe.close()
-                self.desktop = winproc.HiddenDesktop()
-                self.helper = self._windows_helper(self.desktop.name)
-                info = self._bind(pid)
-                self.vcds_proc = winproc.open_process(pid)
-                self.visible, self.started_by_us = False, self.vcds_proc is not None
-                return {**info, "attached_existing": True, "visible": False,
-                        "note": "took over a hidden VCDS left by an earlier bridge session; stop will close it"}
             self.visible = True
             return {**info, "attached_existing": True, "visible": True,
                     "note": "VCDS was already open; attached to it instead"
@@ -336,9 +332,30 @@ class Session:
         self.started_by_us = True
         info = self._bind_first(timeout, newest=True)
         out = {**info, "visible": visible}
-        if visible:
+        if visible and self.focus_back:
             out["focus_returned"] = winproc.give_focus_back(before, self.pid or 0)
         return out
+
+    def _take_over_hidden(self, pids: list[int]) -> dict | None:
+        """A VCDS left on this bridge's hidden desktop by a daemon that died: follow it there and own it again.
+        Only a VCDS that has its windows on that desktop counts, so a VCDS the user opened is never taken."""
+        from . import winproc
+        if not winproc.desktop_exists():
+            return None
+        desk = winproc.HiddenDesktop()
+        helper = self._windows_helper(desk.name)
+        for pid in reversed(pids):
+            r = helper.call("bind", pid=pid)
+            if r.get("ok") and helper.call("windows", timeout=3).get("windows"):
+                self.desktop, self.helper = desk, helper
+                info = self._bind(pid)
+                self.vcds_proc = winproc.open_process(pid)
+                self.visible, self.started_by_us = False, self.vcds_proc is not None
+                return {**info, "attached_existing": True, "visible": False,
+                        "note": "took over a hidden VCDS left by an earlier bridge session; stop will close it"}
+        helper.close()
+        desk.close()
+        return None
 
     def _attach_existing_linux(self) -> dict | None:
         found = _find_existing_vcds_linux()
@@ -443,6 +460,9 @@ class Session:
             return False
 
     def stop(self, *, force: bool = False) -> None:
+        if self.watcher:
+            self.watcher.stop()
+            self.watcher = None
         if not force and self.started_by_us:
             self._close_vcds_politely()
         self.stopped = True

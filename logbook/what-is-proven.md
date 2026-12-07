@@ -85,6 +85,8 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | User clicking in VCDS reported as `user_activity` | live, input sent by a script | `windows-live.md`; `test_user_activity_is_only_watched_on_a_visible_windows_vcds` | Windows only |
 | Pipe name held by another program: the bridge moves, clients time out instead of hanging | simulated (real processes) | `test_daemon_moves_to_a_new_endpoint_when_another_program_holds_the_name` | – |
 | VCDS path given once by the agent is remembered | simulated | `test_agent_can_point_the_bridge_at_vcds_and_it_is_remembered` | – |
+| User opens VCDS during a hidden session: shown if idle, notice if busy | live (no car) | `windows-live.md`; `test_user_and_vcds.py` | Windows only; the same single-copy clash under Wine is not handled |
+| Silent notice when a long job ends with VCDS hidden | live toast + simulated | `test_a_long_job_with_vcds_hidden_ends_with_a_notice` | Linux uses notify-send, not run |
 | Wine audio drivers off, so the PC's sound is not touched | not verified | `Config.wine_env` | needs a Fedora run with music playing |
 
 ## Cross-cutting behaviour

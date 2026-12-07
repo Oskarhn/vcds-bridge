@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import flows
+from . import flows, notify
 from .approval import ApprovalBook, GuiApprover, ScriptedApprover
 from .config import Config, load_config
 from .errors import BridgeError
@@ -64,6 +64,10 @@ FULL_ACCESS_TEXT = (
     "It will be able to code modules, change adaptations, run Basic Settings and Output Tests, and clear fault "
     "codes without asking you first. Reading is always allowed.\n\n"
     "This lasts until the session stops. You can take it back by telling the agent to ask again.")
+RECENT_S = 20.0  # an agent that acted this recently is mid-task, even if it holds no lease (CLI agents)
+LONG_OP_S = 30.0  # a job this long, with VCDS out of sight, ends with a desktop notice
+LONG_OP_NAMES = {"autoscan": "Auto-Scan", "measure": "Measuring", "module": "Module read",
+                 "change": "Change", "clear_codes": "Clearing fault codes", "port_test": "Port test"}
 
 
 class Bridge:
@@ -74,6 +78,8 @@ class Bridge:
         self._in_flight_client: str | None = None
         self._stop_epoch = 0
         self._starting_session: Session | None = None
+        self._notice: dict | None = None  # something the user did, for the agent's next reply
+        self._last_act = float("-inf")  # time.monotonic() when the last mutating op ended
         self.session: Session | None = None
         self.lease: dict | None = None
         self.helper_factory = helper_factory
@@ -163,6 +169,8 @@ class Bridge:
                                       original_error=e.code) from None
                 raise
             finally:
+                if op not in ("status", "events", "lease", "check_update"):  # the user's own checks do not count
+                    self._last_act = time.monotonic()
                 with self._lease_lock:
                     if mutating and self._in_flight_client == client:
                         self._in_flight_client = None
@@ -188,7 +196,88 @@ class Bridge:
         if self.session:  # per-op cost, read back with the events op
             self.session.log("op", op=op, ms=round((time.perf_counter() - t0) * 1000, 1),
                              helper_calls=self.session.helper_calls - calls0, ok=res.get("ok", True))
+        self._tell_when_done(op, time.perf_counter() - t0, res)
+        if self._notice and op not in ("events", "lease"):
+            notice, self._notice = self._notice, None
+            res["user_activity"] = {**(res.get("user_activity") or {}), **notice}
         return res
+
+    def _tell_when_done(self, op: str, seconds: float, res: dict) -> None:
+        """The user may be away from a VCDS they cannot see: tell them when a long job ends."""
+        s = self.session
+        if seconds < LONG_OP_S or op not in LONG_OP_NAMES or not s or s.visible:
+            return
+        ok = res.get("ok", True)
+        notify.notify(f"{LONG_OP_NAMES[op]} {'done' if ok else 'stopped'}",
+                      "Your AI agent has the result." if ok else "Your AI agent will tell you what happened.")
+
+    # ------------------------------------------------------ the user and VCDS
+    def _watch_for_user_opens(self, s: Session) -> None:
+        if not (self.cfg.native_windows and self.cfg.backend != "sim" and not s.visible and s.pid):
+            return
+        from . import winproc
+        from .watch import OpenWatcher
+        s.watcher = OpenWatcher(s.pid, lambda _pid: self.user_opened_vcds(s),
+                                all_pids=winproc.all_pids, exe_name=winproc.exe_name).start()
+
+    def _idle(self) -> bool:
+        if time.monotonic() - self._last_act < RECENT_S:
+            return False
+        with self._lease_lock:
+            return self._in_flight_client is None and (not self.lease or self.lease["expires"] <= time.time())
+
+    def user_opened_vcds(self, s: Session) -> bool:
+        """The user started VCDS while the bridge runs it out of sight. VCDS allows one copy, so theirs closed
+        at once without a word. If no agent is busy, show VCDS and hand it to them; otherwise tell them why
+        nothing opened, and tell the agent. Returns True when VCDS was shown."""
+        shown = None
+        if self.lock.acquire(blocking=False):
+            try:
+                if self.session is s and s.started_by_us and not s.visible and self._idle():
+                    shown = self._hand_vcds_to_user(s)
+            finally:
+                self.lock.release()
+        if shown == "closed":
+            notify.notify("Open VCDS again", "Your AI agent's hidden VCDS is closed now, so yours can start.")
+            self._notice = {"user_opened_vcds": True, "shown": False, "note": (
+                "The user opened VCDS while it was hidden for you. The bridge closed its hidden copy for them but "
+                "could not reopen it; they will start VCDS themselves. Call vcds_session start to attach to it.")}
+        elif shown:
+            notify.notify("VCDS is on your screen",
+                          "Your AI agent had it open out of sight. It stays open for you when the agent is done.")
+            self._notice = {"user_opened_vcds": True, "shown": True, "note": (
+                "The user opened VCDS themselves. It was idle, so the bridge put it on their screen and will leave "
+                "it open when the session stops. Inspect before acting: they may be using it.")}
+        else:
+            notify.notify("VCDS is busy with your AI agent",
+                          "It runs out of sight while the agent works. Ask the agent to show it, or wait until it is done.")
+            self._notice = {"user_opened_vcds": True, "shown": False, "note": (
+                "The user just tried to open VCDS. It runs only once and is hidden for you, so nothing opened for "
+                "them. Tell them what you are doing, and offer to show it (vcds_session start visible=true) when "
+                "you reach a stopping point.")}
+        if self.session:
+            self.session.log("user_opened_vcds", shown=shown is True)
+        return shown is True
+
+    def _hand_vcds_to_user(self, s: Session) -> bool | str:
+        """True when VCDS is now on the user's screen; False if it was left hidden (not on the main screen);
+        'closed' if the hidden copy was closed but a shown one did not start."""
+        try:
+            self._require_main_screen(s, "show VCDS")
+        except BridgeError:
+            return False
+        s.stop()
+        self.session = None
+        self.lease = None
+        new = Session(self.cfg, helper=self.helper_factory() if self.helper_factory else None)
+        new.focus_back = False  # they asked for VCDS: let it come to the front
+        try:
+            new.start(visible=True)
+        except Exception:  # noqa: BLE001 - reported to the user and the agent instead
+            return "closed"
+        new.started_by_us = False  # theirs now: stop leaves it open
+        self.session = new
+        return True
 
     @staticmethod
     def _require_main_screen(s: Session, what: str) -> None:
@@ -299,6 +388,7 @@ class Bridge:
             except BridgeError:
                 pass
         info.setdefault("visible", s.visible)
+        self._watch_for_user_opens(s)
         if saved_to:
             info["vcds_exe_saved_to"] = saved_to
         out = {"started": not attach and not info.get("attached_existing"), "redact_vin": s.redact_vin, "vcds_version": s.vcds_version,

@@ -787,7 +787,8 @@ def test_round2_p1_live_part_no_mismatch_invalidates_plan(make_bridge, monkeypat
                                "params": {"new_coding": "0000173"}, "expected_effect": "test"})
     assert prep["ok"], prep
     orig_info = flows.controller_info
-    monkeypatch.setattr(flows, "controller_info", lambda s: {
+    from vcds_bridge import changes
+    monkeypatch.setattr(changes, "controller_info", lambda s: {
         **orig_info(s), "controller_fields": {"VAG Number": "5Q0 907 801 X"}})
     res = b.handle("change", {"action": "execute", "plan_id": prep["plan"]["plan_id"], "user_confirmed": True})
     assert not res["ok"] and res["error"] == "approval_invalidated", res

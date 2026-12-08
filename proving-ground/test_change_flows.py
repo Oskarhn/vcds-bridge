@@ -53,3 +53,46 @@ def test_string_user_confirmed_and_disallowed_buttons_are_refused(make_bridge):
     r2 = _prep_exec(b, "adaptation", "53", {"channel": "Service mode", "new_value": "on",
                                             "commit_button": "Clear Codes - 05"})
     assert not r2["ok"] and r2["error"] == "bad_request", r2
+
+
+def _adapt(b, value="on"):
+    prep = b.handle("change", {"action": "prepare", "kind": "adaptation", "module": "53",
+                               "params": {"channel": "1", "new_value": value}, "expected_effect": "test"})
+    return b.handle("change", {"action": "execute", "plan_id": prep["plan"]["plan_id"], "user_confirmed": True})
+
+
+def test_an_adaptation_read_back_equal_is_verified(make_bridge):
+    r = _adapt(make_bridge())
+    assert r["ok"] and r["outcome"] == "verified" and r["result"]["read_back_matches"] is True
+
+
+def test_an_adaptation_that_did_not_hold_is_an_error_not_ok(make_bridge):
+    # The module said "saved" and kept the old value: before, this came back ok with read_back_matches false.
+    b = make_bridge()
+    b.vcds.sc["adaptation_ignores_save"] = True
+    r = _adapt(b)
+    assert not r["ok"] and r["error"] == "incomplete_data" and r["verified"] is False and r["committed"] is True
+
+
+def test_a_change_with_nothing_read_back_says_unverified():
+    from vcds_bridge.flows import change_outcome
+    assert change_outcome({"read_back_error": "timeout: x"}) == "unverified"
+    assert change_outcome({}) == "unverified" and change_outcome({"verified": True}) == "verified"
+
+
+def _code(b, value="0000173"):
+    prep = b.handle("change", {"action": "prepare", "kind": "coding", "module": "53",
+                               "params": {"new_coding": value}, "expected_effect": "test"})
+    return b.handle("change", {"action": "execute", "plan_id": prep["plan"]["plan_id"], "user_confirmed": True})
+
+
+def test_coding_read_back_equal_is_verified(make_bridge):
+    r = _code(make_bridge())
+    assert r["ok"] and r["outcome"] == "verified"
+
+
+def test_coding_that_did_not_hold_is_an_error_not_ok(make_bridge):
+    b = make_bridge()
+    b.vcds.sc["coding_ignores_save"] = True
+    r = _code(b)
+    assert not r["ok"] and r["error"] == "incomplete_data" and r["verified"] is False and r["committed"] is True

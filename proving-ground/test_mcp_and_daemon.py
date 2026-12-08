@@ -430,20 +430,21 @@ def test_post_commit_failure_reports_unknown_outcome_with_committed_true(make_br
 
     def fail_reopen(sess, address):
         calls["n"] += 1
-        if calls["n"] >= 2:  # post-commit verify reopen fails with timeout
+        if calls["n"] >= 1:  # changes reopens only to verify after the commit: that reopen times out
             raise BridgeError("timeout", "reopen timed out")
         return orig_open(sess, address)
 
-    monkeypatch.setattr(flows, "open_module", fail_reopen)
+    from vcds_bridge import changes
+    monkeypatch.setattr(changes, "open_module", fail_reopen)
     r = b.handle("change", {"action": "execute", "plan_id": plan["plan"]["plan_id"], "user_confirmed": True})
     assert not r["ok"] and r["error"] == "unknown_outcome" and r.get("committed") is True, r
 
 
 def test_can_bus_cooldown_prevents_retry_storm_after_no_communication(make_bridge, monkeypatch):
-    from vcds_bridge import flows
     b = make_bridge()
     monkeypatch.setattr(config, "PACE", 0.2)
-    monkeypatch.setattr(flows, "MODULE_COOLDOWN_S", 5.0)
+    from vcds_bridge import nav
+    monkeypatch.setattr(nav, "MODULE_COOLDOWN_S", 5.0)
     # Module 99 does not respond in sim -> no_communication sets cooldown
     r1 = b.handle("module", {"action": "open", "address": "99"})
     assert not r1["ok"] and r1["error"] == "no_communication", r1

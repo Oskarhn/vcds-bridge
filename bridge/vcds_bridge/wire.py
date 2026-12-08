@@ -8,8 +8,8 @@ Python version made either end.
 from __future__ import annotations
 
 import hmac
+import json
 import os
-import pickle
 import struct
 import time
 
@@ -19,8 +19,30 @@ _NONCE = 32
 _ERROR_MORE_DATA = 234
 
 
+MAX_REQUEST = 1 << 20  # a request is a few hundred bytes; set_text with a long text stays far below this
+MAX_REPLY = 64 << 20  # a large inspect or Auto-Scan is well under 1 MiB
+
+
 class AuthError(Exception):
     pass
+
+
+def encode(obj) -> bytes:
+    """Messages are JSON, never pickle: a message that is only data cannot run code at the other end, whoever
+    sent it."""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+
+
+def decode_request(data: bytes | None) -> dict:
+    """A client's request, checked for shape. ValueError for anything that is not {op, args, client}."""
+    if data is None or len(data) > MAX_REQUEST:
+        raise ValueError("request too large")  # the daemon reads with MAX_REQUEST, so this is a second guard
+    req = json.loads(data.decode("utf-8"))
+    if not isinstance(req, dict) or not isinstance(req.get("op", ""), str):
+        raise ValueError("request must be an object with a string op")
+    if not isinstance(req.get("args") or {}, dict) or not isinstance(req.get("client", "anon"), str):
+        raise ValueError("args must be an object and client a string")
+    return req
 
 
 def _digest(key: bytes, nonce: bytes) -> bytes:
@@ -62,13 +84,16 @@ class _Conn:
     """send/recv/poll/close, the part of multiprocessing.Connection the bridge's clients use."""
 
     def send(self, obj) -> None:
-        self.send_bytes(pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL))
+        self.send_bytes(encode(obj))
 
     def recv(self):
-        data = self.recv_bytes()
+        data = self.recv_bytes(MAX_REPLY)
         if data is None:
             raise EOFError
-        return pickle.loads(data)
+        try:
+            return json.loads(data.decode("utf-8"))
+        except (ValueError, RecursionError) as e:  # not the daemon talking: treat like a hang-up
+            raise EOFError(f"unreadable reply: {type(e).__name__}") from None
 
 
 if IS_WINDOWS:
@@ -82,17 +107,20 @@ if IS_WINDOWS:
             _winapi.WriteFile(self._h, data)  # message mode: one write is one message
 
         def recv_bytes(self, maxlength: int | None = None) -> bytes | None:
-            parts = []
+            parts, size = [], 0
             while True:
                 try:
                     chunk, err = _winapi.ReadFile(self._h, 65536)
                 except OSError as e:  # broken pipe: the daemon hung up
                     raise EOFError from e
                 parts.append(chunk)
+                size += len(chunk)
+                if maxlength is not None and size > maxlength:
+                    self.close()  # stop reading: whoever sends this much is not the daemon
+                    return None
                 if err != _ERROR_MORE_DATA:
                     break
-            data = b"".join(parts)
-            return None if maxlength is not None and len(data) > maxlength else data
+            return b"".join(parts)
 
         def poll(self, timeout: float = 0.0) -> bool:
             deadline = time.monotonic() + timeout
@@ -150,8 +178,9 @@ else:
             size, = struct.unpack("!i", self._read(4))
             if size == -1:
                 size, = struct.unpack("!Q", self._read(8))
-            data = self._read(size)
-            return None if maxlength is not None and size > maxlength else data
+            if maxlength is not None and size > maxlength:
+                return None  # never read (or allocate) an oversized message; the caller drops the connection
+            return self._read(size)
 
         def poll(self, timeout: float = 0.0) -> bool:
             return bool(select.select([self._s], [], [], timeout)[0])

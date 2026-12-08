@@ -60,6 +60,26 @@ def _alternative_address() -> str:
     return base + tail if IS_WINDOWS else base[:-len(".sock")] + tail + ".sock"
 
 
+def _remove_stale_socket(addr: str) -> None:
+    """Remove a socket file left by a daemon that died. Anything else at that path (a live socket, a regular file,
+    a link) is not ours to delete: OSError, and the caller listens somewhere else."""
+    import socket
+    if not stat.S_ISSOCK(os.lstat(addr).st_mode):
+        raise OSError(f"{addr} exists and is not a socket")
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(1)
+    try:
+        probe.connect(addr)
+    except (ConnectionRefusedError, FileNotFoundError):
+        Path(addr).unlink(missing_ok=True)  # nobody listens: left by a daemon that died
+        return
+    except OSError:
+        pass  # timed out or similar: someone may be there
+    finally:
+        probe.close()
+    raise OSError(f"{addr} is in use by another program")
+
+
 def _listen():
     """Listen on the usual endpoint, or on a fresh one if another program holds it; write down which.
     No authkey here: Listener would run the key handshake inside accept(), so one program that connects and
@@ -68,8 +88,8 @@ def _listen():
     addr = address() if fixed else default_address()
     try:
         from multiprocessing.connection import Listener  # the server only; clients use the lighter wire module
-        if not IS_WINDOWS and Path(addr).exists():
-            Path(addr).unlink()
+        if not IS_WINDOWS and os.path.lexists(addr):
+            _remove_stale_socket(addr)
         listener = Listener(addr)
     except OSError as e:
         if fixed:
@@ -310,8 +330,26 @@ def serve() -> None:
         with conns_lock:
             live["conns"] += 1
         try:
+            from . import wire
+            def send(obj) -> None:  # JSON both ways, never pickle
+                try:
+                    data = wire.encode(obj)
+                except (TypeError, ValueError, RecursionError) as e:
+                    data = wire.encode({"ok": False, "error": "internal_error",
+                                        "message": f"reply could not be encoded: {type(e).__name__}"})
+                conn.send_bytes(data)
             while True:
-                req = conn.recv()
+                try:
+                    data = conn.recv_bytes(wire.MAX_REQUEST)
+                except (EOFError, ConnectionResetError, BrokenPipeError):
+                    raise
+                except OSError:  # longer than MAX_REQUEST: the stream cannot be trusted after it, so hang up
+                    return
+                try:
+                    req = wire.decode_request(data)
+                except (ValueError, UnicodeDecodeError, RecursionError) as e:
+                    send({"ok": False, "error": "bad_request", "message": f"not a bridge request: {str(e)[:200]}"})
+                    continue
                 client = req.get("client", "anon")
                 if client not in seen:
                     seen.add(client)
@@ -319,7 +357,7 @@ def serve() -> None:
                         open_conns[client] = open_conns.get(client, 0) + 1
                 if req.get("op") == "shutdown":
                     if req.get("force"):  # `daemon stop --force`: the user ends the session whoever holds it
-                        conn.send({"ok": True, "shutdown": True, "forced": True})
+                        send({"ok": True, "shutdown": True, "forced": True})
                         listener.close()
                         stop_session_and_exit()
                     res = bridge.handle("stop", {}, client)
@@ -327,15 +365,15 @@ def serve() -> None:
                         if res.get("error") == "session_busy":
                             res["next_step"] = ("Another client holds the VCDS session. Ask the user; "
                                                 "`vcds-bridge daemon stop --force` ends it anyway.")
-                        conn.send(res)
+                        send(res)
                         continue
                     try:
-                        conn.send({"ok": True, "shutdown": True})
+                        send({"ok": True, "shutdown": True})
                     finally:
                         listener.close()
                         _remove_pid_file()
                         os._exit(0)
-                conn.send(bridge.handle(req.get("op", ""), req.get("args") or {}, client))
+                send(bridge.handle(req.get("op", ""), req.get("args") or {}, client))
         except (EOFError, ConnectionResetError, BrokenPipeError):
             pass
         finally:

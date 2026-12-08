@@ -373,7 +373,8 @@ class FakeVcds:
 
         def doit():
             self.commits.append({"op": "coding", "address": a, "value": field.text})
-            self.coding[a] = field.text
+            if not self.sc.get("coding_ignores_save"):  # "accepted", yet the module keeps its old coding
+                self.coding[a] = field.text
             self.message("Coding accepted.", w.hwnd)
         w.controls = [W("Static", f"Original coding: {self.coding[a]}"), field, B("Do It!", doit),
                       B("Long Coding Helper"), B("Cancel", self.back(w, a))]
@@ -434,7 +435,8 @@ class FakeVcds:
         def saved():
             n = by_no[int(chan.text)]
             self.commits.append({"op": "adaptation", "address": a, "channel": n, "value": newv.text})
-            self.adapt[a][n] = newv.text
+            if not self.sc.get("adaptation_ignores_save"):  # a module that says "saved" and keeps the old value
+                self.adapt[a][n] = newv.text
             self.message("Adaptation saved.", w.hwnd)
         combo.on_select = chosen
         test.on_click, save.on_click = tested, saved

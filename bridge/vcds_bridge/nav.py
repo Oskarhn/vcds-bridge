@@ -1,0 +1,520 @@
+"""Shared steps for every flow: addresses, going back, waiting for screens, reading text, the port test and
+opening a controller. Built only from the session's guarded primitives.
+"""
+from __future__ import annotations
+
+import re
+import time
+from pathlib import Path
+
+from . import config
+from .config import pause
+from .errors import NEXT_STEPS, BridgeError
+from .parsers import (is_port_test_text, parse_faults, parse_port_test,
+                      redact_vins)
+from .screens import BUTTON_IDS, Screen, norm
+from .session import Session
+
+BACK_BUTTONS = [
+    "Done, Go Back", "Close Controller, Go Back - 06", "Close Controller, Go Back", "Go Back",
+    "Done, Close", "Close", "Cancel",
+    "Fertig, Zurück", "Zurück", "Schließen", "Abbrechen",
+    "Fermer", "Retour", "Annuler", "Volver", "Cerrar", "Cancelar", "Powrót", "Zamknij", "Sluiten",
+]
+FUNCTION_NA = re.compile(
+    r"function not available|funktion nicht verfügbar|fonction non disponible|función no disponible|funkcja niedostępna",
+    re.I,
+)
+NO_RESPONSE = re.compile(
+    r"no response|not respond|can'?t (find|connect)|cannot be reached|unable to (connect|open)|"
+    r"controller not found|no communication|too many communications? errors|session unreliable|"
+    r"keine antwort|nicht erreichbar|steuergerät antwortet nicht|"
+    r"aucune réponse|impossible à contacter|pas de réponse|"
+    r"sin respuesta|no se puede acceder|brak odpowiedzi|nie można osiągnąć|geen antwoord|niet bereikbaar",
+    re.I,
+)
+NO_ADAPTER = re.compile(
+    r"interface\s+not found|failure to communicate|no interface|port (status:)? *(error|not)|hex-?v2 not found|"
+    r"interface\s+nicht gefunden|kein interface|interface\s+introuvable|interface\s+no encontrado|nie znaleziono interfejsu",
+    re.I,
+)
+END_RE = re.compile(r"^(?:End|Ende|Fin|Koniec|Einde|Slut|Fine|Konec|Fim)-+", re.M)
+
+
+ADDRESS_HINT = "Use the hex address from vcds_autoscan's modules list, like '01' or '53'; never a name or a guess."
+
+
+def addr(a: str | int | None) -> str:
+    if a is None or isinstance(a, bool) or (isinstance(a, str) and not a.strip()):
+        raise BridgeError("bad_request", "module address is required (hex, e.g. '53')", next_step=ADDRESS_HINT)
+    s = str(a).strip()
+    raw = s[2:] if s.lower().startswith("0x") else s
+    if not raw or len(raw) not in (1, 2, 4):
+        raise BridgeError("bad_request", f"module address must be 2 or 4 hex digits: {a!r}", next_step=ADDRESS_HINT)
+    try:
+        n = int(raw, 16)
+    except ValueError:
+        raise BridgeError("bad_request", f"invalid hex module address: {a!r}", next_step=ADDRESS_HINT) from None
+    if not 0 <= n <= 0xFFFF:
+        raise BridgeError("bad_request", f"module address out of range: {a!r}")
+    return f"{n:04X}" if len(raw) == 4 else f"{n:02X}"
+
+
+# ----------------------------------------------------------------- helpers
+
+def _first_button(s: Screen, labels: list[str]):
+    for want in labels:
+        wl = want.lower()
+        for c in s.controls:
+            if c.visible and c.enabled and c.kind == "push" and c.label.lower() == wl:
+                return c
+        cid = BUTTON_IDS.get((s.screen_id, wl))
+        if cid:
+            for c in s.controls:
+                if c.visible and c.enabled and c.kind == "push" and c.id == cid:
+                    return c
+    return None
+
+
+def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False, abort: bool = False) -> dict:
+    """Back out of every VCDS screen to the main screen without committing anything."""
+    path = []
+    if not fresh or not sess.screens:
+        sess.snapshot()
+    for _ in range(max_steps):
+        act = sess.active()
+        if act is None:
+            raise BridgeError("no_session", "VCDS has no windows")
+        if act.screen_id == "main":
+            return {"ok": True, "path": path}
+        if act.screen_id == "busy":
+            # VCDS is talking to the car and its window does not answer yet: wait for it here, so the agent
+            # is not handed a vcds_busy it can only retry. wait_for stretches the time from the busy budget.
+            sess.wait_for(lambda s: (a := s.active()) and a.screen_id != "busy" and a, 30, what="VCDS to answer")
+            path.append("busy:waited")
+            continue
+        if act.screen_id == "basic_settings" and not abort and _first_button(act, ["Stop"]):
+            raise BridgeError("modal_blocked",
+                              "Basic Settings procedure is still running; press Stop first before navigating away",
+                              dialog=act.summary())
+        if act.screen_id in ("message", "session_log_close"):  # never confirm a choice when going back
+            btn = _first_button(act, ["Cancel", "No", "Close", "OK"])
+            if btn is None:
+                raise BridgeError("modal_blocked", "dialog without a safe button", dialog=act.summary())
+            sess.act("click", btn.ref, fresh=True)  # guard refuses OK/Yes on a confirmation that would commit
+            path.append(f"{act.screen_id}:{btn.label}")
+            continue
+        btn = _first_button(act, BACK_BUTTONS)
+        if btn:
+            sess.act("click", btn.ref, settle=0.8, fresh=True)
+            path.append(f"{act.screen_id}:{btn.label}")
+        else:
+            sess.act("close", f"c{act.hwnd}", fresh=True)
+            path.append(f"{act.screen_id}:WM_CLOSE")
+    raise BridgeError("timeout", "could not return to the main screen", path=path)
+
+
+def _wait_screen(sess: Session, ids: set[str], timeout: float, what: str, *, check_current: bool = True) -> Screen:
+    def pred(s: Session):
+        act = s.active()
+        return act if act and act.screen_id in ids else None
+    return sess.wait_for(pred, timeout, interval=0.25, what=what, check_current=check_current)
+
+
+def _message_text(s: Screen) -> str:
+    return s.message_text or "\n".join(c.text for c in s.controls if c.kind == "static")
+
+
+def _dismiss(sess: Session, s: Screen, *, fresh: bool = False) -> None:
+    btn = _first_button(s, ["Cancel", "No", "Close", "OK"])
+    if btn:
+        sess.act("click", btn.ref, fresh=fresh)
+
+
+def _big_text(s: Screen) -> str:
+    edits = [c for c in s.controls if c.kind == "edit" and c.visible]
+    if not edits:
+        return ""
+    biggest = max(edits, key=lambda c: (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]))
+    return biggest.text
+
+
+def _results_listbox(s: Screen):
+    """Largest visible ListBox on a screen (Auto-Scan and Fault Codes in real VCDS 26.9.0)."""
+    lbs = [c for c in s.controls if c.kind == "listbox" and c.visible]
+    if not lbs:
+        return None
+    return max(lbs, key=lambda c: (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]))
+
+
+def _read_all_listbox(sess: Session, ref: str) -> str:
+    rows, off = [], 0
+    while True:
+        page = sess.read_control(ref, off, 400)
+        rows.extend(r[0] if isinstance(r, list) and r else str(r) for r in page["rows"])
+        if page["next_offset"] is None:
+            break
+        off = page["next_offset"]
+    return "\n".join(rows)
+
+
+def _screen_text(sess: Session, s: Screen) -> str:
+    """Read the main output area of a screen: ListBox (real VCDS), biggest Edit, or status Statics."""
+    lb = _results_listbox(s)
+    if lb is not None and lb.extra.get("items", 0) > 0:
+        return _read_all_listbox(sess, lb.ref)
+    big = _big_text(s)
+    if big.strip():
+        return big
+    skip = {"vcds", "basic settings", "label file:", "sample rate:", "0.0"}
+    lines = [c.text.strip() for c in sorted(s.controls, key=lambda c: (c.rect[1], c.rect[0]))
+             if c.kind == "static" and c.visible and c.text.strip() and c.text.strip().lower() not in skip]
+    return "\n".join(lines)
+
+
+POLL = 0.2  # s between reads while VCDS fills a screen
+
+
+def _quiet_text(read, timeout: float, what: str, *, complete=None, quiet: float = 2.0, sure: float = 0.4,
+                partial_ok: bool = False) -> str:
+    """Read until the text has held still for `quiet` s, or for `sure` s once complete(text) says it is whole.
+
+    VCDS fills these screens while it talks to the car, so the car sets the pace; the bridge only adds
+    the short confirmation that nothing more is coming."""
+    last, since, deadline = None, time.time(), time.time() + timeout
+    while True:
+        txt, now = read(), time.time()
+        if txt != last or not txt:
+            last, since = txt, now
+        elif now - since >= (sure if complete and complete(txt) else quiet) * config.PACE:
+            return txt
+        if now >= deadline:
+            if partial_ok and last:
+                return last
+            raise BridgeError("incomplete_data", f"{what} did not settle in {timeout}s", partial=last)
+        pause(POLL)
+
+
+def _stable_text(sess: Session, screen_id: str, timeout: float, complete=None) -> str:
+    """Wait until the main results area on the screen stops changing."""
+    first = [bool(sess.screens)]
+
+    def read() -> str:
+        if not first[0]:
+            sess.snapshot()
+        first[0] = False
+        s = sess.find(screen_id)
+        if s is None:
+            if any(x.screen_id == "busy" for x in sess.screens):
+                return ""  # VCDS UI thread is busy talking to the car; keep polling until it responds
+            raise BridgeError("stale_view", f"{screen_id} screen closed while reading")
+        return _screen_text(sess, s)
+    return _quiet_text(read, timeout, f"{screen_id} text", complete=complete)
+
+
+def _faults_whole(text: str) -> bool:
+    """VCDS's "N Faults Found" matches the faults listed, each with its status line, or no faults at all."""
+    p = parse_faults(text)
+    return p["no_faults_reported"] or (p["declared_count"] is not None and p["complete"]
+                                       and all(f["status"] for f in p["faults"]))
+
+
+def _advanced_id_whole(text: str) -> bool:
+    """Live 26.9.0: VCDS ends the read with its own "VCDS Info:" block, whose last line names the labels."""
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    return "VCDS Info:" in lines and lines[-1].startswith("Labels:")
+
+
+def _port_test_whole(text: str) -> bool:
+    r = parse_port_test(text)
+    return r["vbat_v"] is not None and bool(r["can"]) and "testing" not in r["can"].lower()
+
+
+# ---------------------------------------------------------------- port test
+
+def _no_adapter_hint() -> dict:
+    from .usbprobe import adapter_on_usb
+    seen = adapter_on_usb()
+    if seen is False:
+        cause = "Windows sees no Ross-Tech interface on any USB port: cable, port or the adapter itself."
+    elif seen:
+        cause = ("Windows sees the HEX-V2 but VCDS does not: close other programs that use it (VCIConfig, "
+                 "another VCDS), then run Options > Test > Save in VCDS once; reinstall VCDS if that fails.")
+    else:
+        cause = None
+    return {"usb_seen_by_windows": seen, "next_step": NEXT_STEPS["no_adapter"],
+            **({"likely_cause": cause} if cause else {})}
+
+
+def port_test(sess: Session) -> dict:
+    go_main(sess)
+    sess.press("Options", screen="main", fresh=True)
+    opts = _wait_screen(sess, {"options"}, 15, "Options screen")
+    usb = next((c for c in opts.controls if c.kind == "radio" and c.label.upper() == "USB"), None)
+    selected_port = next((c.label for c in opts.controls if c.kind == "radio" and c.checked == 1), None)
+    sess.press("Test", screen="options", fresh=True)
+    # No interface: a message box. Interface found: a "Port Test" window whose
+    # text fills in while VCDS probes CAN/K, so read it until it stops changing.
+    # Live 26.9.0 on Windows also shows a short-lived untitled box while it probes the HEX-V2.
+    # Clicking its OK upset the test (a second Port Test window appeared behind our back), so
+    # other boxes are only noted, never clicked: they close by themselves.
+    other_messages: list[str] = []
+
+    def result(s: Session):
+        boxes = [x for x in s.screens if x.screen_id in ("message", "port_test_result")]
+        for x in boxes:
+            if x.screen_id == "port_test_result" or is_port_test_text(_message_text(x)):
+                return x
+        for x in boxes:
+            t = redact_vins(_message_text(x)).strip()
+            if t and t not in other_messages:
+                other_messages.append(t)
+        return None
+    msg = sess.wait_for(result, 45, what="port test result", check_current=True)
+    text = _message_text(msg)
+    if msg.screen_id == "port_test_result":
+        def read() -> str:
+            nonlocal msg
+            sess.snapshot()
+            msg = sess.find("port_test_result") or msg
+            return _message_text(msg)
+        # Without a car, CAN stays "Testing": then the text holding still is the end.
+        text = _quiet_text(read, 20, "port test", complete=_port_test_whole, quiet=1.5, partial_ok=True)
+    shot = sess.capture(msg.hwnd, name="port-test")
+    result = parse_port_test(text)
+    _dismiss(sess, msg, fresh=True)
+    # Live 26.9.0: the first test after VCDS starts opens two Port Test windows; close every one.
+    for _ in range(3):
+        sess.snapshot()
+        extra = sess.find("port_test_result")
+        if not extra:
+            break
+        _dismiss(sess, extra, fresh=True)
+    opts = sess.find("options")
+    if opts:
+        btn = _first_button(opts, ["Cancel"])
+        if btn:
+            sess.act("click", btn.ref, fresh=True)
+    go_main(sess, fresh=True)
+    sess.adapter = {**result, "checked_at": time.time()}
+    if result["obd_power"] is False:
+        sess.vehicle = {"state": "no_vehicle", "reason": "adapter reports no OBD power (VBat)"}
+    return {"ok": True, "raw_text": text, **result, "selected_port": selected_port,
+            "usb_option_present": usb is not None, "usb_checked": bool(usb and usb.checked == 1),
+            "screenshot": shot["path"],
+            **({"other_messages": other_messages} if other_messages else {}),
+            **({} if result["interface_found"] else _no_adapter_hint()),
+            "interpretation": ("adapter found, car not powered/connected" if result["interface_found"] and
+                               not result["obd_power"] else "adapter found and OBD power present"
+                               if result["interface_found"] else "adapter not found")}
+
+
+# ----------------------------------------------------------------- modules
+
+INIT_STATUS = re.compile(r"\binit\.\.\.\s*$", re.I)  # controller comm status while connecting
+MODULE_COOLDOWN_S = 5.0  # pause per module address after no_communication/timeout to avoid CAN gateway congestion
+
+
+def open_module(sess: Session, address: str) -> dict:
+    a = addr(address)
+    now = time.monotonic()
+    until = sess._module_cooldowns.get(a, 0.0)
+    if now < until:
+        raise BridgeError("cooldown",
+                          f"module {a} recently failed to respond; wait before retrying",
+                          address=a, retry_after=round(until - now, 2))
+    go_main(sess)
+    sess.press("Select", screen="main", fresh=True)
+    sm = _wait_screen(sess, {"select_module"}, 35, "Select Control Module")
+    edits = [c for c in sm.controls if c.kind == "edit" and c.visible and c.enabled]
+    if len(edits) != 1:
+        raise BridgeError("ambiguous_control", f"expected one Direct Entry field, found {len(edits)}",
+                          candidates=[{"ref": c.ref, "context": c.context, "text": c.text} for c in edits])
+    sess.act("set_text", edits[0].ref, text=a, fresh=True)
+    sess.press("Go!", screen="select_module", settle=0, fresh=True)  # the wait below is the real condition
+
+    def opened(s: Session):
+        act = s.active()
+        if act and act.screen_id == "message":
+            return act
+        # VCDS shows the controller screen first ("CAN init..."), populates Controller Info and enables
+        # functions once the ECU has answered, and may still give up with "No Response" while initialising.
+        if act and act.screen_id == "controller" and not any(
+                c.kind == "static" and INIT_STATUS.search(c.text) for c in act.controls) and any(
+                c.kind == "push" and c.enabled and not c.label.lower().startswith("close") for c in act.controls) and (
+                controller_info(act)["controller_fields"]):
+            return act
+        return None
+    try:
+        res = sess.wait_for(opened, 60, what=f"controller {a}", check_current=True)
+        if res.screen_id == "message":
+            _raise_for_message(sess, res, a)
+    except BridgeError as e:
+        if e.code in ("no_communication", "timeout", "vcds_unresponsive") and config.PACE > 0:
+            sess._module_cooldowns[a] = time.monotonic() + MODULE_COOLDOWN_S * config.PACE
+        raise
+    sess._module_cooldowns.pop(a, None)
+    info = controller_info(res)
+    sess.vehicle = {**sess.vehicle, "state": "connected", "last_module": a}
+    sess.current_module = {"address": a, **info}
+    return {"ok": True, "address": a, "screen": res.summary(), **info}
+
+
+def _raise_for_message(sess: Session, msg: Screen, a: str) -> None:
+    """VCDS answered opening a module with a message: dismiss it and say what it means."""
+    text = _message_text(msg)
+    shot = sess.capture(msg.hwnd, name=f"open-{a}-message")
+    _dismiss(sess, msg, fresh=True)
+    if NO_ADAPTER.search(text):
+        raise BridgeError("no_adapter", text, screenshot=shot["path"])
+    if NO_RESPONSE.search(text):
+        sess.vehicle = {**sess.vehicle, "last_no_response": a}
+        raise BridgeError("no_communication", text, address=a, screenshot=shot["path"])
+    if FUNCTION_NA.search(text):
+        raise BridgeError("unsupported", text, address=a, screenshot=shot["path"])
+    raise BridgeError("modal_blocked", text, address=a, screenshot=shot["path"])
+
+
+def _press_function(sess: Session, label: str, a: str, settle: float = 0.4) -> None:
+    """Press a controller function once VCDS has enabled it; fail fast if ECU init is done and it stays disabled."""
+    def ready(s: Session):
+        act = s.active()
+        if act and act.screen_id == "message":
+            return act
+        ctl = s.find("controller")
+        if not (ctl and ctl.enabled):
+            return None
+        want_id = BUTTON_IDS.get(("controller", label.lower()))
+        # The label wins: on a UDS controller the KWP button id can belong to another, enabled button
+        # (live 26.9.0, engine 01), which made a greyed-out Meas. Blocks look ready.
+        pushes = [c for c in ctl.controls if c.kind == "push"]
+        btn = (next((c for c in pushes if c.label == label), None)
+               or next((c for c in pushes if want_id and c.id == want_id), None))
+        if btn and btn.enabled:
+            return ctl
+        # If Fault Codes - 02 is enabled and Controller Info is populated, VCDS finished init and this button is greyed out.
+        fc_ready = any(c.kind == "push" and c.enabled and (c.label.lower().startswith("fault codes") or c.id == 1095)
+                       for c in ctl.controls)
+        if btn and not btn.enabled and fc_ready and controller_info(ctl)["controller_fields"]:
+            return "disabled"
+        return None
+    res = sess.wait_for(ready, 30, what=f"'{label}' on controller {a}", check_current=True)
+    if res == "disabled":
+        hint = " (on UDS controllers, use Adv. Meas. Values instead)" if "meas. blocks" in label.lower() else ""
+        raise BridgeError("unsupported", f"'{label}' is disabled on controller {a}{hint}")
+    if res.screen_id == "message":
+        _raise_for_message(sess, res, a)
+    sess.press(label, screen="controller", settle=settle, fresh=True)
+
+
+def controller_info(s: Screen) -> dict:
+    vis = [c for c in s.controls if c.kind in ("static", "edit") and c.visible and c.text.strip()]
+    texts = [norm(c.text) for c in vis]
+    joined = "\n".join(texts)
+    fields = {}
+    keys = ("VAG Number", "Part No", "Component", "Soft. Coding", "Coding", "Shop #", "Extra", "VCID",
+            "Protocol", "Comm Status", "ASAM Dataset", "ROD", "Serial")
+    # Real VCDS puts each label Static to the left of its value Static/Edit on the same row.
+    for key in keys:
+        kl = key.lower()
+        for lab in vis:
+            if lab.kind != "static" or lab.rect[2] <= lab.rect[0]:
+                continue
+            if norm(lab.text).rstrip(":").strip().lower() != kl:
+                continue
+            lcy = (lab.rect[1] + lab.rect[3]) / 2
+            right = [c for c in vis if c is not lab and c.rect[2] > c.rect[0]
+                     and abs((c.rect[1] + c.rect[3]) / 2 - lcy) <= 10 and c.rect[0] >= lab.rect[2] - 4]
+            if right:
+                val = norm(min(right, key=lambda c: c.rect[0]).text)
+                if val and not val.endswith(":"):
+                    fields[key] = val
+                    break
+        if key not in fields:
+            m = re.search(re.escape(key) + r"[ \t]*:?[ \t]*([^:\s][^\n]*)", joined, re.I)  # value on the same line only
+            if m:
+                fields[key] = m.group(1).strip()
+    buttons = [c.label for c in s.controls if c.kind == "push" and c.visible]
+    return {"controller_fields": fields, "controller_texts": texts[:80], "functions": buttons}
+
+
+def close_module(sess: Session) -> dict:
+    return go_main(sess)
+
+
+def _read_faults_on_controller(sess: Session, address: str, freeze_frame: bool = True) -> tuple[str, Path, dict]:
+    """From an already-open controller screen, open Fault Codes - 02 and read them."""
+    _press_function(sess, "Fault Codes - 02", address)
+    fc = _wait_screen(sess, {"fault_codes"}, 30, "Fault Codes screen")
+    if freeze_frame:
+        ff = next((c for c in fc.controls if c.kind == "checkbox" and "freeze frame" in c.label.lower()), None)
+        if ff and ff.checked == 0 and ff.enabled:
+            sess.act("click", ff.ref, settle=0, fresh=True)
+    text = _stable_text(sess, "fault_codes", 60, complete=_faults_whole)
+    raw = sess.run_dir / f"faults-{addr(address)}-{int(time.time())}.txt"
+    raw.write_text(text, encoding="utf-8")
+    return text, raw, parse_faults(text)
+
+
+def read_faults(sess: Session, address: str, freeze_frame: bool = True) -> dict:
+    a = addr(address)
+    _to_controller(sess, a)  # the module stays open: the next read on it needs no reconnect
+    _, raw, parsed = _read_faults_on_controller(sess, a, freeze_frame=freeze_frame)
+    return {"ok": True, "address": a, "module": sess.current_module.get("controller_fields"),
+            "source": "control_text", "raw_file": str(raw), **parsed}
+
+
+
+
+def _to_controller(sess: Session, a: str) -> None:
+    """Back out to module a's controller screen if it is the one open; else open it (saves a reconnect)."""
+    sess.snapshot()
+    if sess.current_module.get("address") == a and sess.find("controller"):
+        for _ in range(4):
+            act = sess.active()
+            if act and act.screen_id == "controller":
+                return
+            btn = act and act.screen_id != "message" and _first_button(act, ["Done, Go Back", "Go Back"])
+            if not btn:
+                break
+            sess.act("click", btn.ref, settle=0.8, fresh=True)
+    open_module(sess, a)
+
+
+def _field_hint_text(scr: Screen, edit) -> str:
+    """Groupbox/label text plus any Static sitting directly left of or above an Edit."""
+    parts = [edit.context, edit.label]
+    if edit.rect[2] > edit.rect[0]:
+        ecy = (edit.rect[1] + edit.rect[3]) / 2
+        for s in scr.controls:
+            if s.kind != "static" or not s.visible or not s.text.strip() or s.rect[2] <= s.rect[0]:
+                continue
+            scy = (s.rect[1] + s.rect[3]) / 2
+            left = abs(scy - ecy) <= 12 and s.rect[2] <= edit.rect[0] + 6 and edit.rect[0] - s.rect[2] <= 120
+            above = 0 <= edit.rect[1] - s.rect[3] <= 28 and s.rect[0] <= edit.rect[2] and s.rect[2] >= edit.rect[0]
+            if left or above:
+                parts.append(s.text)
+    return " ".join(parts).lower()
+
+
+def _set_field(sess: Session, screen_id: str, value: str, context_hint: str | None = None,
+               *, fresh: bool = True, settle: float = 0.4) -> None:
+    if not fresh or not sess.screens:
+        sess.snapshot()
+    scr = sess.find(screen_id)
+    edits = [c for c in scr.controls if c.kind == "edit" and c.visible and c.enabled]
+    if context_hint:
+        hint = context_hint.lower()
+        matched = [c for c in edits if hint in _field_hint_text(scr, c)]
+        if not matched:
+            raise BridgeError("not_found", f"no editable field matching {context_hint!r} on {screen_id}",
+                              candidates=[{"ref": c.ref, "context": c.context, "text": c.text} for c in edits])
+        edits = matched
+    if len(edits) != 1:
+        raise BridgeError("ambiguous_control", f"{len(edits)} editable fields on {screen_id}",
+                          candidates=[{"ref": c.ref, "context": c.context, "text": c.text} for c in edits])
+    r = sess.act("set_text", edits[0].ref, text=value, settle=settle, fresh=True)
+    if "readback" in r and r["readback"] != value:
+        raise BridgeError("incomplete_data",
+                          f"field readback {r['readback']!r} did not match requested value {value!r} (possible truncation)",
+                          readback=r["readback"])

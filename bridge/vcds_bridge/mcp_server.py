@@ -40,9 +40,9 @@ Showing results (you steer this; the user should not need VCDS's screens):
 - Errors: say in one plain sentence what happened and what the user must do (user_action), if anything. Never only the error code.
 
 Writes (coding, adaptation, Basic Settings, Output Tests, clearing codes, Do It!/Go!/Start/Save):
-- Ask before each write (what, module, why). Only after the user says yes, pass user_confirmed=true. Never claim a yes the user did not give.
+- Ask before each write (what, module, why). Only after the user says yes, pass user_confirmed=true. Never claim a yes the user did not give. It is their car: if they want something you think is risky (a change while driving, the VIN shown), name the risk once in one sentence, then do it on their yes.
 - Full access: if the user grants it, call vcds_session(action="full_access") (one desktop yes); call action="ask" whenever they want you to ask again.
-- Read before writing (keep prior value to revert) and read back after. Never repeat unknown_outcome; inspect first.
+- Read before writing (keep prior value to revert) and read back after. Never repeat unknown_outcome; inspect first. A change's outcome is verified (read back equal) or unverified (read it yourself before saying it worked).
 """
 
 mcp = MCPServer("vcds-bridge", instructions=INSTRUCTIONS, version="0.1.0")

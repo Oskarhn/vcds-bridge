@@ -249,3 +249,62 @@ def test_cli_takes_ref_and_address_the_way_the_mcp_tools_name_them():
 def test_minimised_check_is_safe_on_any_handle():
     from vcds_bridge import winproc
     assert winproc.is_minimized(0) is False
+
+
+def test_the_daemon_takes_json_only_and_never_unpickles(sim_env, tmp_path):
+    # A pickle that would create a file if it were ever loaded. The daemon answers bad_request instead.
+    import pickle
+
+    from vcds_bridge import daemon
+    flag = tmp_path / "pwned"
+
+    class Boom:
+        def __reduce__(self):
+            return (open, (str(flag), "w"))
+    c = DaemonClient("json-only")
+    try:
+        c.conn.send_bytes(pickle.dumps(Boom()))
+        assert c.conn.recv()["error"] == "bad_request" and not flag.exists()
+        c.conn.send_bytes(b'["op", "status"]')
+        assert c.conn.recv()["error"] == "bad_request"
+        assert c.call("status")["ok"]  # the same connection still works
+        assert daemon.address()
+    finally:
+        c.close()
+
+
+@pytest.mark.skipif(not hasattr(__import__("socket"), "AF_UNIX") or os.name == "nt", reason="Unix sockets")
+def test_a_socket_file_in_use_or_a_plain_file_is_never_deleted(tmp_path):
+    import socket
+
+    from vcds_bridge import daemon
+    live = str(tmp_path / "live.sock")
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(live)
+    srv.listen()
+    with pytest.raises(OSError):
+        daemon._remove_stale_socket(live)
+    assert os.path.exists(live)
+    srv.close()  # the owner died; the file stays behind
+    daemon._remove_stale_socket(live)
+    assert not os.path.exists(live)
+    plain = tmp_path / "notes.sock"
+    plain.write_text("mine")
+    with pytest.raises(OSError):
+        daemon._remove_stale_socket(str(plain))
+    assert plain.read_text() == "mine"
+
+
+def test_an_oversized_request_costs_that_connection_only(sim_env):
+    big = DaemonClient("too-big")
+    try:
+        with pytest.raises((EOFError, OSError)):  # the daemon hangs up; Windows may say so already on the write
+            big.conn.send_bytes(b"[" * (wire.MAX_REQUEST + 10))
+            big.conn.recv()
+    finally:
+        big.close()
+    other = DaemonClient("after")
+    try:
+        assert other.call("status")["ok"]
+    finally:
+        other.close()

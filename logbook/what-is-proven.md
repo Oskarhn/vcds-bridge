@@ -103,6 +103,10 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | Random user and agent (monkey): no `internal_error`, no write without a yes, back to main at the end | simulated, 400 seeds × 80 steps (40 in the suite) | `test_monkey.py` | simulator only |
 | VCDS suspended: `vcds_busy` for clicks, `vcds_unresponsive` after the busy budget, `stop` still works | live (NtSuspendProcess) + virtual clock | `test_a_selector_on_a_frozen_vcds_says_busy_not_missing`, `test_a_vcds_that_never_answers_is_named_and_stop_still_works` | not under Wine |
 | A second bridge install does not attach to a VCDS another drives out of sight | live (two LOCALAPPDATA folders) | `windows-live.md` | Windows only; two bridges on one visible VCDS still both drive it |
+| Change outcome: `verified` / `unverified`; an adaptation read back different is an error, as coding was | simulated | `test_change_flows.py` | not run in the car |
+| Daemon pipe carries JSON only; a pickle from a client with the key is refused, never loaded | simulated (real processes) + live CLI | `test_the_daemon_takes_json_only_and_never_unpickles` | – |
+| A Unix socket file in use, a plain file or a link at the socket path is never deleted | WSL Ubuntu | `test_a_socket_file_in_use_or_a_plain_file_is_never_deleted` (skipped on Windows) | not on Fedora |
+| Shipped `vcdshelper.exe` matches its checksum and its source's version; CI rebuilds the source | unit tested + CI | `test_helper_binary.py`, `.github/workflows/ci.yml` | not a byte-for-byte reproducible build |
 | Runs folder that cannot be written: files go to the temp folder | unit tested | `test_a_runs_folder_that_cannot_be_written_moves_the_files_not_the_session` | – |
 
 ## Cross-cutting behaviour

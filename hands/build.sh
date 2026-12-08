@@ -25,4 +25,6 @@ trap 'rm -f "$tmp"' EXIT
     -mconsole -o "$tmp" "$here/vcdshelper.c" \
     -static -lcomctl32 -loleacc -lole32 -loleaut32 -luuid -luser32 -lgdi32
 mv -f "$tmp" "$out"
+# The checksum ships next to the exe; proving-ground checks the two belong together.
+(cd "$(dirname "$out")" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
 echo "built $out"

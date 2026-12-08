@@ -48,17 +48,20 @@ NO_ADAPTER = re.compile(
 END_RE = re.compile(r"^(?:End|Ende|Fin|Koniec|Einde|Slut|Fine|Konec|Fim)-+", re.M)
 
 
+ADDRESS_HINT = "Use the hex address from vcds_autoscan's modules list, like '01' or '53'; never a name or a guess."
+
+
 def addr(a: str | int | None) -> str:
     if a is None or isinstance(a, bool) or (isinstance(a, str) and not a.strip()):
-        raise BridgeError("bad_request", "module address is required (hex, e.g. '53')")
+        raise BridgeError("bad_request", "module address is required (hex, e.g. '53')", next_step=ADDRESS_HINT)
     s = str(a).strip()
     raw = s[2:] if s.lower().startswith("0x") else s
     if not raw or len(raw) not in (1, 2, 4):
-        raise BridgeError("bad_request", f"module address must be 2 or 4 hex digits: {a!r}")
+        raise BridgeError("bad_request", f"module address must be 2 or 4 hex digits: {a!r}", next_step=ADDRESS_HINT)
     try:
         n = int(raw, 16)
     except ValueError:
-        raise BridgeError("bad_request", f"invalid hex module address: {a!r}") from None
+        raise BridgeError("bad_request", f"invalid hex module address: {a!r}", next_step=ADDRESS_HINT) from None
     if not 0 <= n <= 0xFFFF:
         raise BridgeError("bad_request", f"module address out of range: {a!r}")
     return f"{n:04X}" if len(raw) == 4 else f"{n:02X}"

@@ -155,6 +155,24 @@ Each CLI call also got faster. Importing Python's `multiprocessing.connection` t
 
 One `module open` timed out once right after a minimise and restore; it did not happen again in three tries.
 
+## Small local models, and files that vanish
+
+A sixth pass, the same day, called the MCP server the way a small, slow local model does, and took away files the bridge needs. Real VCDS 26.9.0 out of sight, HEX-V2 plugged in, no car.
+
+| What was done | Before | Now |
+| --- | --- | --- |
+| `action: "Start"`, `"Faults"`, `"BACK"`, `"Advanced ID"` | refused: a pydantic error ending in a web link | taken as `start`, `faults`, `back`, `advanced_id` |
+| `address: 17` (a number) | refused | taken as `"17"` |
+| `channels: "rpm"`, `selector: "Options"`, `snapshot_id: "latest"` | refused | taken as `["rpm"]`, `{"text": "Options"}` and no snapshot |
+| `address: "Engine"`, `ref: "w1.c999"` | `bad_request`, "Check the arguments." | the same error, now saying where a real address or ref comes from |
+| `user_confirmed: "maybe"` | refused | still refused; nothing reaches VCDS. `"false"` stays false |
+| Any answer | indented JSON: `inspect` 2983 characters, Auto-Scan 3284 | one compact line: 1623 and 2289 (14–46 % less), Norwegian letters kept as they are |
+| The runs folder deleted mid-session | port test and screenshot: `io could not write bitmap` | the folder is made again; both worked |
+| `vcdshelper.exe` moved away, as antivirus quarantine does | `internal_error FileNotFoundError` | `helper_missing`, with what to tell the user; VCDS is not opened |
+| Started with almost no environment, from `C:\Windows\System32`, or from a user folder named `Øyvind Ærø Ås` | – | all worked |
+
+The tool list the model reads is unchanged, byte for byte, so the leniency costs no tokens. The lease now runs on the monotonic clock: if Windows set the clock an hour back, another agent was locked out for that hour.
+
 ## Versions
 
 `start` reports `vcds_version` and the version the bridge was tested on. `check-update` now also reads Ross-Tech's download page and reports the newest VCDS release (`vcds_latest_release`, `vcds_update_available`) next to the newest bridge release. It only reports: installing VCDS needs Administrator rights and the user's acceptance of Ross-Tech's license, so the user does that step. On 7 December 2026 the newest release was 26.9.0 (installer 87,639,664 bytes, signed by Ross-Tech, LLC); a 26.11.0.1 beta existed and was not used.

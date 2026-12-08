@@ -1,19 +1,24 @@
 """MCP server (stdio). Protocol on stdout, logs on stderr. Same daemon as the CLI."""
 from __future__ import annotations
 
+import functools
+import json
 import logging
 import os
 import sys
 import threading
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
+from mcp.types import CallToolResult, TextContent
+from pydantic import BeforeValidator
 
 from .daemon import DaemonClient
 from .errors import BridgeError
 from .parsers import redact_license, redact_vins
 
 logging.basicConfig(stream=sys.stderr, level=logging.INFO)
+os.environ.setdefault("PYDANTIC_ERRORS_INCLUDE_URL", "0")  # an argument error is read by the model: no web link
 
 INSTRUCTIONS = """\
 Bridge to Ross-Tech VCDS on this PC. Drive VCDS yourself; never ask the user to click, copy codes or take screenshots.
@@ -40,6 +45,58 @@ _client: DaemonClient | None = None
 _lock = threading.Lock()
 _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"
 _last_session: str | None = None
+
+
+# Small local models get the shape slightly wrong ("Start", address 17, channels "rpm"). Take what is meant
+# when it can only mean one thing; the schema the model sees stays the same. Consent is never loosened here.
+def _word(v: Any) -> Any:
+    return "_".join(v.strip().lower().replace("-", " ").split()) if isinstance(v, str) else v
+
+
+def _text(v: Any) -> Any:
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) else v  # not floats: 1.50 would become 1.5
+
+
+def _listed(v: Any) -> Any:
+    return [str(x) for x in v] if isinstance(v, list) else [_text(v)] if isinstance(v, (str, int)) else v
+
+
+def _snapshot(v: Any) -> Any:
+    return None if isinstance(v, str) and v.strip().lower() in ("", "latest", "current", "none", "null") else v
+
+
+def _selector(v: Any) -> Any:
+    return {"text": v} if isinstance(v, str) else v
+
+
+Text = Annotated[str, BeforeValidator(_text)]
+Texts = Annotated[list[str], BeforeValidator(_listed)]
+Snapshot = Annotated[int | None, BeforeValidator(_snapshot)]
+Selector = Annotated[dict[str, str], BeforeValidator(_selector)]
+SessionAction = Annotated[Literal["start", "attach", "stop", "back", "full_access", "ask", "show_vin", "hide_vin",
+                                  "check_update"], BeforeValidator(_word)]
+ActAction = Annotated[Literal["click", "set_text", "select", "check", "key", "mouse", "close", "command"],
+                      BeforeValidator(_word)]
+ModuleAction = Annotated[Literal["open", "close", "faults", "read"], BeforeValidator(_word)]
+ModuleFunction = Annotated[Literal["advanced_id", "readiness", "supported_codes", "adaptation"],
+                           BeforeValidator(_word)]
+MeasureAction = Annotated[Literal["channels", "select", "snapshot", "log", "blocks"], BeforeValidator(_word)]
+ChangeAction = Annotated[Literal["prepare", "execute"], BeforeValidator(_word)]
+ChangeKind = Annotated[Literal["basic_settings", "coding", "adaptation", "output_test", "security_access"],
+                       BeforeValidator(_word)]
+
+
+def tool(fn):
+    """Register fn as a tool whose text copy is compact JSON. The SDK's default indents it, which costs a third more
+    tokens on every answer; clients that show the model only the text (common with small local models) pay that.
+    fn itself stays a plain function that returns the dict."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        res = fn(*args, **kwargs)
+        text = json.dumps(res, ensure_ascii=False, separators=(",", ":"), default=str)
+        return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=res)
+    mcp.tool()(run)
+    return fn
 
 
 def _client_id() -> str:
@@ -102,16 +159,15 @@ def call(op: str, **args) -> dict[str, Any]:
         return _call_locked(op, clean)
 
 
-@mcp.tool()
+@tool
 def vcds_status() -> dict[str, Any]:
     """Session, adapter, vehicle, VIN mode, VCDS version and lease."""
     return call("status")
 
 
-@mcp.tool()
+@tool
 def vcds_session(
-    action: Literal["start", "attach", "stop", "back", "full_access", "ask", "show_vin", "hide_vin",
-                    "check_update"] = "start",
+    action: SessionAction = "start",
     visible: bool | None = None,
     pid: int | None = None,
     vcds_exe: str | None = None,
@@ -133,25 +189,24 @@ def vcds_session(
     return call("start", visible=visible, attach=action == "attach", pid=pid, vcds_exe=vcds_exe)
 
 
-@mcp.tool()
-def vcds_inspect(screen: str | None = None, include_static: bool = True) -> dict[str, Any]:
+@tool
+def vcds_inspect(screen: Text | None = None, include_static: bool = True) -> dict[str, Any]:
     """Current VCDS windows and controls (ref, kind, text, enabled, risk) plus snapshot_id for vcds_act."""
     return call("inspect", screen=screen, include_static=include_static)
 
 
-@mcp.tool()
-def vcds_act(action: Literal["click", "set_text", "select", "check", "key", "mouse", "close", "command"],
-             ref: str | None = None, snapshot_id: int | None = None, text: str | None = None,
+@tool
+def vcds_act(action: ActAction, ref: Text | None = None, snapshot_id: Snapshot = None, text: Text | None = None,
              index: int | None = None, vk: int | None = None, x: int | None = None, y: int | None = None,
              double: bool = False, id: int | None = None, checked: bool | None = None,
-             selector: dict[str, str] | None = None, user_confirmed: bool = False) -> dict[str, Any]:
+             selector: Selector | None = None, user_confirmed: bool = False) -> dict[str, Any]:
     """Act on any VCDS control by ref+snapshot_id or selector {text,kind,screen,context}. Write controls need user_confirmed=true or full access."""
     return call("act", action=action, ref=ref, snapshot_id=snapshot_id, text=text, index=index, vk=vk, x=x, y=y,
                 double=double or None, id=id, checked=checked, selector=selector, user_confirmed=user_confirmed)
 
 
-@mcp.tool()
-def vcds_read(ref: str | None = None, path: str | None = None, offset: int = 0, limit: int = 200) -> dict[str, Any]:
+@tool
+def vcds_read(ref: Text | None = None, path: str | None = None, offset: int = 0, limit: int = 200) -> dict[str, Any]:
     """Page through a list/table/text control (ref) or saved file (path)."""
     if path:
         return call("artifact", path=path, offset=offset, limit=limit)
@@ -160,8 +215,8 @@ def vcds_read(ref: str | None = None, path: str | None = None, offset: int = 0, 
     return call("read", ref=ref, offset=offset, limit=limit)
 
 
-@mcp.tool()
-def vcds_screenshot(ref: str | None = None) -> dict[str, Any]:
+@tool
+def vcds_screenshot(ref: Text | None = None) -> dict[str, Any]:
     """Save a local PNG of a VCDS window for the user; returns path only (use vcds_inspect for text)."""
     r = call("screenshot", ref=ref)
     if r.get("ok"):
@@ -169,47 +224,44 @@ def vcds_screenshot(ref: str | None = None) -> dict[str, Any]:
     return r
 
 
-@mcp.tool()
+@tool
 def vcds_port_test() -> dict[str, Any]:
     """Options > Test: adapter found vs. car power (VBat/Vign, K-line, CAN)."""
     return call("port_test")
 
 
-@mcp.tool()
-def vcds_autoscan(chassis: str | None = None, timeout: float = 900, gateway_only: bool = False) -> dict[str, Any]:
+@tool
+def vcds_autoscan(chassis: Text | None = None, timeout: float = 900, gateway_only: bool = False) -> dict[str, Any]:
     """Run, save and parse a full Auto-Scan (or set gateway_only=true for a 2-second CAN Gateway module/status check)."""
     return call("autoscan", chassis=chassis, timeout=timeout, gateway_only=gateway_only)
 
 
-@mcp.tool()
-def vcds_module(action: Literal["open", "close", "faults", "read"], address: str | None = None,
+@tool
+def vcds_module(action: ModuleAction, address: Text | None = None,
                 freeze_frame: bool = True,
-                function: Literal["advanced_id", "readiness", "supported_codes", "adaptation"] | None = None,
-                channel: str | None = None) -> dict[str, Any]:
+                function: ModuleFunction | None = None, channel: Text | None = None) -> dict[str, Any]:
     """Open/close module (hex address), read faults+freeze frames, or read advanced_id/readiness/supported_codes/adaptation (read-only)."""
     return call("module", action=action, address=address, freeze_frame=freeze_frame, function=function,
                 channel=channel)
 
 
-@mcp.tool()
-def vcds_measure(action: Literal["channels", "select", "snapshot", "log", "blocks"], address: str | None = None,
-                 search: str | None = None, channels: list[str] | None = None, groups: list[str] | None = None,
+@tool
+def vcds_measure(action: MeasureAction, address: Text | None = None,
+                 search: Text | None = None, channels: Texts | None = None, groups: Texts | None = None,
                  seconds: float = 10) -> dict[str, Any]:
     """Live values. AMV: channels (pass search= on large UDS lists), select (1-12), snapshot (live), log (CSV). blocks: 1-3 classic groups."""
     return call("measure", action=action, address=address, search=search, channels=channels, groups=groups,
                 seconds=seconds)
 
 
-@mcp.tool()
-def vcds_clear_codes(address: str, user_confirmed: bool = False) -> dict[str, Any]:
+@tool
+def vcds_clear_codes(address: Text, user_confirmed: bool = False) -> dict[str, Any]:
     """Clear fault codes in one module (reads before/after; needs user_confirmed=true or full access)."""
     return call("clear_codes", address=address, user_confirmed=user_confirmed)
 
 
-@mcp.tool()
-def vcds_change(action: Literal["prepare", "execute"],
-                kind: Literal["basic_settings", "coding", "adaptation", "output_test", "security_access"] | None = None,
-                module: str | None = None, params: dict[str, Any] | None = None, expected_effect: str = "",
+@tool
+def vcds_change(action: ChangeAction, kind: ChangeKind | None = None, module: Text | None = None, params: dict[str, Any] | None = None, expected_effect: str = "",
                 preconditions: list[str] | None = None, plan_id: str | None = None,
                 user_confirmed: bool = False) -> dict[str, Any]:
     """Guided writes with before/after read-back: prepare then execute (user_confirmed=true or full access). params: coding {new_coding}, adaptation {channel,new_value}, basic_settings {procedure}, output_test {test,run_seconds}, security_access {code}."""

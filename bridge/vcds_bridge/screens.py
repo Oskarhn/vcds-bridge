@@ -167,15 +167,13 @@ def norm(text: str) -> str:
 
 def parse_ref(ref: str) -> int:
     """Parse a control or window ref ('c12345') into its integer hwnd."""
-    if not isinstance(ref, str) or not ref:
-        raise BridgeError("bad_request", f"bad ref {ref!r}")
-    s = ref[1:] if ref.startswith("c") else ref
-    try:
-        hwnd = int(s)
-    except ValueError:
-        raise BridgeError("bad_request", f"bad ref {ref!r}") from None
+    s = "".join(str(ref).split()).lower() if isinstance(ref, (str, int)) and not isinstance(ref, bool) else ""
+    s = s[1:] if s.startswith("c") else s
+    hwnd = int(s) if s.isascii() and s.isdigit() else 0
     if hwnd <= 0:
-        raise BridgeError("bad_request", f"bad ref {ref!r}")
+        raise BridgeError("bad_request", f"bad ref {ref!r}",
+                          next_step="Use a ref exactly as vcds_inspect gives it, like 'c12345'; "
+                                    "or pass selector {text} with the control's label.")
     return hwnd
 
 

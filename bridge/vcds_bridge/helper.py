@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -11,6 +12,12 @@ from .errors import BridgeError
 
 # Operations whose effect is a posted message or a write: never auto-retried.
 NON_IDEMPOTENT = {"click", "command", "set_text", "select", "check", "key", "mouse", "close"}
+
+
+def missing_helper(path: str) -> BridgeError:
+    return BridgeError("helper_missing", f"helper not found: {path}", user_action=(
+        "Antivirus may have moved vcdshelper.exe to quarantine. Restore it there (it is part of vcds-bridge), "
+        "or reinstall the bridge: open PowerShell in the vcds-bridge folder and run: uv tool install --editable ."))
 
 
 class HelperProcess:
@@ -24,9 +31,14 @@ class HelperProcess:
     def _start(self) -> None:
         self._lines = queue.Queue()
         kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if hasattr(subprocess, "CREATE_NO_WINDOW") else {}
-        self._proc = subprocess.Popen(
-            self.argv, env=self.env, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1, **kwargs)
+        try:
+            self._proc = subprocess.Popen(
+                self.argv, env=self.env, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1, **kwargs)
+        except FileNotFoundError as e:
+            if not os.path.exists(self.argv[-1]):  # not Wine itself missing
+                raise missing_helper(self.argv[-1]) from e
+            raise
         threading.Thread(target=self._pump, args=(self._proc, self._lines), daemon=True).start()
         threading.Thread(target=self._drain_stderr, args=(self._proc,), daemon=True).start()
 

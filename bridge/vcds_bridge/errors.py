@@ -28,7 +28,8 @@ NEXT_STEPS = {
     "internal_error":"Unexpected error inside vcds-bridge. Inspect the current screen before retrying.",
     "bad_request": "Check the arguments.",
     "window_minimized": "The user minimised VCDS. Everything except the picture still works (vcds_inspect gives the screen's text). If they want a screenshot, ask them to restore the VCDS window; do not do it for them.",
-    "daemon_failed": "The bridge's background process stopped while starting. log_tail says why; fix that (often a VCDS_BRIDGE_* variable or config.json) and try again. If it is not clear, show the user log_tail.",
+    "helper_missing": "vcdshelper.exe, the bridge's own small program, is gone; antivirus often moves it to quarantine. Show the user user_action. Nothing was started.",
+    "daemon_failed":"The bridge's background process stopped while starting. log_tail says why; fix that (often a VCDS_BRIDGE_* variable or config.json) and try again. If it is not clear, show the user log_tail.",
 }
 
 

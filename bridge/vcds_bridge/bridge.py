@@ -118,7 +118,7 @@ class Bridge:
                 if op == "stop":
                     # Emergency stop: only the lease owner (or anyone if no active lease/mutating op) may force-stop.
                     with self._lease_lock:
-                        now = time.time()
+                        now = time.monotonic()
                         owner_ok = (
                             (self._in_flight_client is not None and self._in_flight_client == client)
                             or (self._in_flight_client is None
@@ -140,7 +140,7 @@ class Bridge:
                                     pass
                         self.book.plans.clear()
                         return {"ok": True, "stopped": True, "forced": True}
-                raise BridgeError("session_busy", "another operation is running", lease=self.lease)
+                raise BridgeError("session_busy", "another operation is running", lease=self._lease_view())
             mutating = op not in READ_ONLY_OPS
             with self._lease_lock:
                 epoch0 = self._stop_epoch
@@ -175,7 +175,7 @@ class Bridge:
                     if mutating and self._in_flight_client == client:
                         self._in_flight_client = None
                     if mutating and self.lease and self.lease["client"] == client:
-                        self.lease["expires"] = time.time() + LEASE_TTL
+                        self.lease["expires"] = time.monotonic() + LEASE_TTL
                 self.lock.release()
             if isinstance(res, dict) and "ok" not in res:
                 res = {"ok": True, **res}
@@ -224,7 +224,7 @@ class Bridge:
         if time.monotonic() - self._last_act < RECENT_S:
             return False
         with self._lease_lock:
-            return self._in_flight_client is None and (not self.lease or self.lease["expires"] <= time.time())
+            return self._in_flight_client is None and (not self.lease or self.lease["expires"] <= time.monotonic())
 
     def user_opened_vcds(self, s: Session) -> bool:
         """The user started VCDS while the bridge runs it out of sight. VCDS allows one copy, so theirs closed
@@ -287,12 +287,18 @@ class Bridge:
             raise BridgeError("not_actionable", f"cannot {what} while VCDS shows '{act.title if act else '?'}'",
                               next_step="Finish or close what is open (vcds_session back), then try again.")
 
+    def _lease_view(self) -> dict | None:
+        """The lease as clients see it. Kept on the monotonic clock inside, so a clock change cannot lock anyone out."""
+        lease = self.lease  # read once: status calls this without the lease lock
+        left = lease["expires"] - time.monotonic() if lease else 0
+        return {"client": lease["client"], "seconds_left": round(left)} if lease and left > 0 else None
+
     def _take_lease(self, client: str) -> None:
         with self._lease_lock:
-            now = time.time()
+            now = time.monotonic()
             if self.lease and self.lease["client"] != client and self.lease["expires"] > now:
                 raise BridgeError("session_busy", f"session is controlled by {self.lease['client']}",
-                                  lease={**self.lease, "seconds_left": round(self.lease["expires"] - now)})
+                                  lease=self._lease_view())
             self.lease = {"client": client, "expires": now + LEASE_TTL}
 
     def _sess(self) -> Session:
@@ -304,7 +310,7 @@ class Bridge:
     def op_status(self) -> dict:
         s = self.session
         if not s:
-            return {"session": None, "backend": self.cfg.backend, "lease": self.lease,
+            return {"session": None, "backend": self.cfg.backend, "lease": self._lease_view(),
                     "vehicle": {"state": "unknown"}, "adapter": None}
         alive = bool(s.helper and s.helper.alive)
         running = alive and s.vcds_running()
@@ -322,7 +328,7 @@ class Bridge:
                "active_screen": active,
                "adapter": s.adapter, "vehicle": veh, "access": s.access, "redact_vin": s.redact_vin,
                "vcds_version": s.vcds_version, "tested_vcds_version": TESTED_VCDS_VERSION,
-               "lease": self.lease, "run_dir": str(s.run_dir)}
+               "lease": self._lease_view(), "run_dir": str(s.run_dir)}
         if s.vcds_version and s.vcds_version != TESTED_VCDS_VERSION:
             out["version_notice"] = (
                 f"VCDS {s.vcds_version} differs from tested {TESTED_VCDS_VERSION}. Call check_update to see if a "
@@ -477,7 +483,7 @@ class Bridge:
         if action == "release":
             self.release_lease(client)
         with self._lease_lock:
-            return {"lease": self.lease}
+            return {"lease": self._lease_view()}
 
     def release_lease(self, client: str) -> None:
         with self._lease_lock:

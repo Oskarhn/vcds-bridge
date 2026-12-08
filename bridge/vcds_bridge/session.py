@@ -16,7 +16,7 @@ from pathlib import Path
 from . import config
 from .config import Config, pause, state_dir
 from .errors import BridgeError
-from .helper import HelperProcess
+from .helper import HelperProcess, missing_helper
 from .imaging import bmp_to_png
 from .screens import (
     Control,
@@ -217,14 +217,9 @@ class Session:
         self.stopped = False
         self.generation = 0
         self.screens: list[Screen] = []
-        self.run_dir = Path(cfg.runs_dir) / time.strftime("%Y%m%d-%H%M%S") / self.id
-        self.run_dir.mkdir(parents=True, exist_ok=True)
-        if os.name != "nt":
-            try:
-                os.chmod(self.run_dir.parent, 0o700)
-                os.chmod(self.run_dir, 0o700)
-            except OSError:
-                pass
+        self._run_dir = Path(cfg.runs_dir) / time.strftime("%Y%m%d-%H%M%S") / self.id
+        self._run_dir.mkdir(parents=True, exist_ok=True)
+        self._private_run_dir()
         self.started_by_us = False
         self.events: deque[dict] = deque(maxlen=500)
         self.adapter: dict | None = None
@@ -281,6 +276,8 @@ class Session:
                 "Look for VCDS.EXE on this PC (or ask the user where VCDS is installed), then call start with "
                 "vcds_exe=<full path>; the bridge remembers it."), user_action=(
                 "If VCDS is not installed: install it from ross-tech.com (the user runs the installer)."))
+        if not Path(self.cfg.helper_exe).is_file():
+            raise missing_helper(self.cfg.helper_exe)  # before VCDS opens: nothing to clean up
         # Check for an already-open VCDS before starting Xvfb; a second one would fight over HEX-V2.
         if self.cfg.native_windows:
             return self._start_windows(exe, visible, timeout)
@@ -493,6 +490,25 @@ class Session:
         except BridgeError:
             return False
         return any(p["pid"] == self.pid for p in procs)
+
+    def _private_run_dir(self) -> None:
+        if os.name != "nt":
+            try:
+                os.chmod(self._run_dir.parent, 0o700)
+                os.chmod(self._run_dir, 0o700)
+            except OSError:
+                pass
+
+    @property
+    def run_dir(self) -> Path:
+        """This session's folder, made again if the user (or a cleaner) deleted it mid-session."""
+        if not self._run_dir.is_dir():
+            try:
+                self._run_dir.mkdir(parents=True, exist_ok=True)
+                self._private_run_dir()
+            except OSError:
+                pass  # the write that follows reports the real error
+        return self._run_dir
 
     def log(self, event: str, **data) -> None:
         entry = {"t": round(time.time(), 3), "event": event, **data}

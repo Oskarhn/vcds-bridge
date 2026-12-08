@@ -91,6 +91,10 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | A silent program on the pipe does not hold up other clients | live + simulated (real processes) | `test_a_silent_program_on_the_pipe_does_not_hold_up_other_clients` | Unix socket path not run |
 | Light CLI client (`wire.py`) | live (Windows pipe) + WSL Ubuntu (Unix socket against a real `multiprocessing` Listener: key check both ways, 70 kB message, hang-up) | full test suite | the whole daemon not yet run on Linux with it |
 | Wine audio drivers off, so the PC's sound is not touched | not verified | `Config.wine_env` | needs a Fedora run with music playing |
+| MCP takes small-model mistakes (case, a number for an address, one string for a list) without loosening consent | live (MCP stdio, Windows) + unit tested | `test_small_models.py` | not tried with a real local model |
+| Compact JSON answers (14–46 % shorter) | live + unit tested | `test_answers_are_compact_json_and_keep_the_letters` | – |
+| Runs folder made again if deleted; quarantined helper named as `helper_missing` | live (Windows) + unit tested | `test_runs_folder_deleted_mid_session_is_made_again`, `test_quarantined_helper_is_named_and_nothing_is_started` | not run under Wine |
+| Lease survives a clock change | unit tested | `test_a_clock_change_cannot_lock_other_clients_out` | – |
 
 ## Cross-cutting behaviour
 

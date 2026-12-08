@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
 
@@ -132,6 +133,9 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
                           plan_id=plan.plan_id, summary=plan.describe())
     plan.state = "approved"
     before, result, err_info = {}, None, None
+    # Write-ahead: the intent is on disk (flushed) before anything reaches the car, so a crash, a lost power or a
+    # full disk later still leaves a record that this change may have happened.
+    journal_error = _journal(sess, {"stage": "intent", "plan": plan.public()})
     try:
         result = _run_change(sess, plan, before)
         plan.state = "executed"
@@ -149,14 +153,38 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
         rec = {"plan": plan.public(), "before": before, "result": result}
         if err_info:
             rec["error"] = err_info
-        (sess.run_dir / f"change-{plan.plan_id}.json").write_text(
-            json.dumps(rec, indent=2, default=str), encoding="utf-8")
+        _journal(sess, {"stage": plan.state, "plan_id": plan.plan_id, "outcome": change_outcome(result),
+                        "error": err_info, "before": before, "result": result})
+        try:  # a record that cannot be written must not hide what happened to the car
+            (sess.run_dir / f"change-{plan.plan_id}.json").write_text(
+                json.dumps(rec, indent=2, default=str), encoding="utf-8")
+        except OSError as e:
+            sess.log("change_record_failed", plan_id=plan.plan_id, error=str(e))
     out = {"ok": True, "plan_id": plan.plan_id, "state": plan.state, "outcome": change_outcome(result),
            "before": before, "result": result}
+    if (sess.run_dir / f"change-{plan.plan_id}.json").is_file():
+        out["record_file"] = str(sess.run_dir / f"change-{plan.plan_id}.json")
+    if journal_error:
+        out["journal_error"] = journal_error
     if out["outcome"] == "unverified":
         out["note"] = ("VCDS took the change, but the bridge could not read it back. Read the value yourself "
                        "before telling the user it worked.")
     return out
+
+
+def _journal(sess: Session, entry: dict) -> str | None:
+    """Append one line to changes.jsonl and force it to disk. Returns the error instead of raising: the user
+    decides about their car, so a disk that cannot take the record is reported, not a reason to refuse."""
+    line = json.dumps({"t": round(time.time(), 3), "session": sess.id, **entry}, default=str, ensure_ascii=False)
+    try:
+        with open(sess.run_dir / "changes.jsonl", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        sess.log("journal_failed", error=str(e))
+        return f"the change journal could not be written: {e.strerror or e}"
+    return None
 
 
 def change_outcome(result: dict | None) -> str:
@@ -216,16 +244,26 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
     try:
         return _run_change_inner(sess, plan, before, committed)
     except BridgeError as e:
+        if committed[0] == "tested" and e.code not in ("unknown_outcome",):
+            raise BridgeError("unknown_outcome",
+                              f"the new value was tried with Test, then a step failed ({e.code}: {e.message}); it "
+                              "was not saved, but the module may use it until it is closed",
+                              committed=False, state_change="temporary", original_error=e.code) from None
         if committed[0] and e.code not in ("rejected", "unknown_outcome", "incomplete_data"):
             raise BridgeError("unknown_outcome",
                               f"commit was already sent, but a post-commit step failed ({e.code}: {e.message})",
-                              committed=True, original_error=e.code) from None
+                              committed=True, state_change="permanent", original_error=e.code) from None
         raise
     except Exception as e:
+        if committed[0] == "tested":
+            raise BridgeError("unknown_outcome",
+                              f"the new value was tried with Test, then a step crashed ({type(e).__name__}: {e}); "
+                              "it was not saved, but the module may use it until it is closed",
+                              committed=False, state_change="temporary") from None
         if committed[0]:
             raise BridgeError("unknown_outcome",
                               f"commit was already sent, but a post-commit step crashed ({type(e).__name__}: {e})",
-                              committed=True) from None
+                              committed=True, state_change="permanent") from None
         raise
 
 
@@ -312,6 +350,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
                 sess.press(commit_btn, screen="adaptation", approved=True, settle=2.0, fresh=True)
             else:
                 # Classic 26.9.0 Adaptation uses Test then Save (Ross-Tech manual).
+                committed[0] = "tested"  # Test makes the module use the new value now, until it is saved or closed
                 sess.press("Test", screen="adaptation", approved=True, settle=1.5, fresh=True)
                 committed[0] = True
                 sess.press(commit_btn, screen="adaptation", approved=True, settle=2.0, fresh=True)
@@ -398,11 +437,27 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
         sess.snapshot()
         ot = sess.find("output_tests")
         stop = _first_button(ot, ["Stop"]) if ot else None
-        if stop:
+        if stop and stop.enabled:
             sess.act("click", stop.ref, approved=True, fresh=True)
+        # Ross-Tech: leaving the Output Tests screen does not end a running test. Only a screen that shows it
+        # stopped counts; otherwise stay here, so the user (or the agent) can still press Stop.
+        try:
+            ot = sess.wait_for(lambda s: (x := s.find("output_tests")) and _output_test_state(x) == "stopped" and x,
+                               5, interval=0.3, what="the Output Test to stop", check_current=True)
+        except BridgeError:
             ot = sess.find("output_tests")
-        result = {"screen_text": [c.text for c in ot.controls if c.text][:60] if ot else None}
-        go_main(sess, fresh=True)
+        state = _output_test_state(ot)
+        result = {"test_state": state, "screen_text": [c.text for c in ot.controls if c.text][:60] if ot else None}
+        if state == "stopped":
+            go_main(sess, fresh=True)
+        elif state == "screen_gone":
+            go_main(sess, fresh=True)
+            result["note"] = ("The Output Tests window closed before VCDS showed the test as stopped, so the bridge "
+                              "cannot tell whether it is still running. If the part is still active, turn the "
+                              "ignition off.")
+        else:
+            result["note"] = ("VCDS does not show the test as stopped, and leaving the screen would not stop it. "
+                              "Press Stop on the Output Tests screen, or turn the ignition off.")
         return result
     if plan.kind == "security_access":
         _press_function(sess, "Security Access - 16", plan.module, settle=1.5)
@@ -414,6 +469,23 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
         # Keep the controller open: closing the controller drops the ECU security access session.
         return result
     raise BridgeError("unsupported", f"no flow for {plan.kind}")
+
+
+TEST_STOPPED_RE = re.compile(r"\b(stopped|ended|finished|beendet|gestoppt|arrêté|terminé|detenido|zatrzymany)\b", re.I)
+
+
+def _output_test_state(ot: Screen | None) -> str:
+    """stopped: Start can be pressed again and no Stop is active. running: Stop is active.
+    screen_gone: the Output Tests window closed, so VCDS no longer shows the test's state."""
+    if ot is None:
+        return "screen_gone"
+    stop, start = _first_button(ot, ["Stop"]), _first_button(ot, sorted(START_ALLOWED))
+    stop_on, start_on = bool(stop and stop.enabled and stop.visible), bool(start and start.enabled)
+    if start_on and not stop_on:
+        return "stopped"
+    if start_on and TEST_STOPPED_RE.search(" ".join(c.text for c in ot.controls if c.kind == "static")):
+        return "stopped"  # both buttons always on: only VCDS's own words say it stopped
+    return "running"
 
 
 def _is_commit_dialog(s: Screen) -> bool:

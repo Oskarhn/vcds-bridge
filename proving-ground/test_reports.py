@@ -122,3 +122,40 @@ def test_the_report_page_masks_the_vin_like_the_agent_sees_it(make_bridge):
 
 def test_hide_takes_no_address(make_bridge):
     assert make_bridge().handle("show", {"visible": False, "address": "53"})["error"] == "bad_request"
+
+
+def _scan_result(**over):
+    """An autoscan result shaped exactly as scan.autoscan returns it."""
+    r = _mqb()
+    reach = [m for m in r["status_list"] if "cannot be reached" in (m["status"] or "").lower()]
+    out = {"ok": True, "complete": r["complete"], "unreachable": reach, "status_list": r["status_list"],
+           "export_matches_screen": True, "mileage": r.get("mileage"), "end": r.get("end"),
+           "modules": {a: {"name": m["name"], "fault_count": m["faults"]["parsed_count"],
+                           "faults": m["faults"]["faults"], "reachable": m["reachable"],
+                           "identification": m["identification"]} for a, m in r["modules"].items()}}
+    return {**out, **over}
+
+
+def test_an_unreachable_module_from_a_real_scan_result_does_not_break_the_overview():
+    # The bridge hands unreachable modules over as status-list entries (dicts); the overview took them for addresses.
+    text = report.autoscan_overview(_scan_result())
+    assert "Not reachable: 5F Information Electr." in text
+    assert "<html" not in report.html_report("autoscan", {}, _scan_result(), {})[:5]
+
+
+def test_a_module_is_ok_only_when_vcds_said_so():
+    r = _scan_result()
+    r["status_list"] = [*r["status_list"], {"address": "52", "name": "Door Elect, Pass.", "status": "Malfunction"},
+                        {"address": "42", "name": "Door Elect, Driver", "status": ""}]
+    text = report.autoscan_overview(r)
+    assert "not confirmed OK" in text.splitlines()[0] and "no faults" not in text.splitlines()[0].replace("2 faults", "")
+    assert "VCDS says malfunction, fault list not read: 52 Door Elect, Pass." in text
+    assert "No status in the scan: 42 Door Elect, Driver." in text
+    assert "52" not in text.split("OK: ")[1]
+
+
+def test_a_fault_list_that_could_not_be_read_is_never_called_empty():
+    cut = {"address": "53", "faults": [], "complete": False, "declared_count": 2, "no_faults_reported": False}
+    assert "could not be read" in report.faults_overview(cut) and "no fault codes" not in report.faults_overview(cut)
+    empty = {"address": "53", "faults": [], "complete": True, "declared_count": None, "no_faults_reported": True}
+    assert report.faults_overview(empty).endswith("no fault codes stored.")

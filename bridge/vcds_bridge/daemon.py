@@ -53,6 +53,10 @@ def address() -> str:
     return default_address()
 
 
+MAX_CONNECTIONS = 32  # agents, CLIs and scripts at once; far above real use, low enough that a loop cannot exhaust it
+AUTH_TIMEOUT_S = 5.0
+
+
 def _alternative_address() -> str:
     import secrets
     base = default_address()
@@ -134,9 +138,16 @@ def _connect(addr: str, key: bytes, timeout: float = CONNECT_TIMEOUT_S):
 
 
 def _private_runtime_dir() -> Path:
-    """XDG_RUNTIME_DIR, else a 0700 per-user folder in /tmp that we verify we own."""
-    if os.environ.get("XDG_RUNTIME_DIR"):
-        return Path(os.environ["XDG_RUNTIME_DIR"])
+    """/run/user/<uid> when it is ours and private, else a 0700 per-user folder in /tmp that we verify we own.
+    Never XDG_RUNTIME_DIR itself: MCP clients start the server with a stripped environment, and both ends must
+    reach the same socket (Linux: the CLI found /run/user/1000, the MCP server /tmp/vcds-bridge-1000)."""
+    run = Path(f"/run/user/{os.getuid()}")
+    try:
+        st = os.lstat(run)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077:
+            return run
+    except OSError:
+        pass
     d = Path(f"/tmp/vcds-bridge-{os.getuid()}")
     d.mkdir(mode=0o700, exist_ok=True)
     st = os.lstat(d)  # lstat: a planted symlink must not pass
@@ -146,10 +157,11 @@ def _private_runtime_dir() -> Path:
 
 
 def _authenticate(conn, key: bytes) -> bool:
-    """A two-way key check, run in the client's own thread (see wire.py)."""
+    """A two-way key check, run in the client's own thread (see wire.py). A program that connects and then says
+    nothing is dropped after AUTH_TIMEOUT_S, so it does not hold a connection slot for ever."""
     from . import wire
     try:
-        wire.server_handshake(conn, key)
+        wire.server_handshake(conn, key, timeout=AUTH_TIMEOUT_S)
     except (wire.AuthError, EOFError, OSError):
         return False
     return True
@@ -412,13 +424,24 @@ def serve() -> None:
     if limit > 0:
         threading.Thread(target=idle_watchdog, args=(limit,), daemon=True).start()
     signal.signal(signal.SIGTERM, stop_session_and_exit)
+    slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
     while True:
         try:
             conn = listener.accept()
         except Exception as e:  # authentication failure etc.: keep serving
             print(f"accept failed: {e}", file=sys.stderr, flush=True)
             continue
-        threading.Thread(target=client_loop, args=(conn,), daemon=True).start()
+        if not slots.acquire(blocking=False):  # every slot taken: a runaway local program cannot starve the rest
+            print("too many connections; refusing one", file=sys.stderr, flush=True)
+            conn.close()
+            continue
+
+        def run(c=conn):
+            try:
+                client_loop(c)
+            finally:
+                slots.release()
+        threading.Thread(target=run, daemon=True).start()
 
 
 class DaemonClient:
@@ -441,6 +464,8 @@ class DaemonClient:
         with open(logfile, "ab") as log:
             proc = subprocess.Popen([sys.executable, "-m", "vcds_bridge.daemon"], stdout=log, stderr=log,
                                     stdin=subprocess.DEVNULL, **kw)
+        if not IS_WINDOWS:  # collect its exit status when it ends, so a long-lived MCP server keeps no zombie
+            threading.Thread(target=proc.wait, name="reap-daemon", daemon=True).start()
         deadline = time.time() + 20
         step = 0.05
         while time.time() < deadline:

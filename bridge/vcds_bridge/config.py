@@ -68,6 +68,7 @@ class Config:
     xvfb: str | None = None
     runs_dir: str = field(default_factory=lambda: str(state_dir() / "runs"))
     backend: str = "wine"  # wine | native | sim
+    library_dir: str | None = None  # the car book; None means <Documents>/VCDS Bridge
     visible: bool = False  # show VCDS on the user's screen; hidden runs it where it cannot get in the way
     wine_audio: bool = False  # VCDS needs no sound; Wine's audio drivers can grab or reconfigure the PC's sound
     warnings: list[str] = field(default_factory=list)  # settings that were wrong and what the bridge did instead
@@ -279,7 +280,8 @@ def _config_file() -> Path:
 _TRUE = ("1", "true", "yes", "on")
 _FALSE = ("0", "false", "no", "off", "")
 _BOOL_KEYS = ("visible", "wine_audio")
-_STR_KEYS = ("wine", "wineprefix", "wineserver", "winearch", "vcds_exe", "helper_exe", "xvfb", "runs_dir", "backend")
+_STR_KEYS = ("wine", "wineprefix", "wineserver", "winearch", "vcds_exe", "helper_exe", "xvfb", "runs_dir", "backend",
+             "library_dir")
 
 
 def _read_config_file(cfg: Config, path: Path) -> None:
@@ -333,7 +335,7 @@ def load_config() -> Config:
         "VCDS_BRIDGE_WINESERVER": "wineserver", "VCDS_BRIDGE_VCDS_EXE": "vcds_exe",
         "VCDS_BRIDGE_XVFB": "xvfb",
         "VCDS_BRIDGE_RUNS_DIR": "runs_dir", "VCDS_BRIDGE_BACKEND": "backend",
-        "VCDS_BRIDGE_HELPER": "helper_exe",
+        "VCDS_BRIDGE_HELPER": "helper_exe", "VCDS_BRIDGE_LIBRARY": "library_dir",
     }
     for env, attr in env_map.items():
         if os.environ.get(env):

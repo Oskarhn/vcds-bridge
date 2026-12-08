@@ -308,3 +308,27 @@ def test_an_oversized_request_costs_that_connection_only(sim_env):
         assert other.call("status")["ok"]
     finally:
         other.close()
+
+
+def test_a_flood_of_silent_connections_is_dropped_and_clients_get_back_in(sim_env):
+    from vcds_bridge import daemon
+    first = DaemonClient("first")
+    assert first.call("status")["ok"]
+    silent = []
+    try:
+        for _ in range(daemon.MAX_CONNECTIONS + 8):  # more than the daemon serves at once, all saying nothing
+            try:
+                silent.append(wire.connect(daemon.address()))
+            except OSError:
+                break
+        assert first.call("status")["ok"]  # an existing client keeps its connection
+        time.sleep(daemon.AUTH_TIMEOUT_S + 1.5)  # the silent ones are dropped after the key-check timeout
+        late = DaemonClient("late")
+        try:
+            assert late.call("status")["ok"]
+        finally:
+            late.close()
+    finally:
+        for c in silent:
+            c.close()
+        first.close()

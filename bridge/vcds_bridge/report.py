@@ -83,8 +83,10 @@ def _all_modules(res: dict) -> dict[str, dict]:
             for e in res.get("status_list") or [] if e.get("address")}
     for a, m in (res.get("modules") or {}).items():
         mods[a] = {**mods.get(a, {}), **m}
-    for a in res.get("unreachable") or []:
-        mods.setdefault(a, {})["reachable"] = False
+    for u in res.get("unreachable") or []:  # status-list entries ({address, name, status}) or bare addresses
+        a = u.get("address") if isinstance(u, dict) else u
+        if isinstance(a, str) and a:
+            mods.setdefault(a, {"name": u.get("name", "") if isinstance(u, dict) else ""})["reachable"] = False
     return mods
 
 
@@ -92,30 +94,64 @@ def _reachable(m: dict) -> bool:
     return m.get("reachable") is not False and "cannot be reached" not in str(m.get("status", "")).lower()
 
 
+# A module is OK only when VCDS said so; every other case is named for what is actually known.
+STATE_TEXT = {
+    "faults": "faults",
+    "partial": "fault list cut short",
+    "faults_not_read": "VCDS says malfunction, fault list not read",
+    "not_reachable": "not reachable",
+    "no_status": "no status in the scan",
+    "ok": "OK",
+}
+
+
+def module_state(m: dict) -> str:
+    """faults / partial (VCDS listed more than could be read) / faults_not_read (status Malfunction, no list) /
+    not_reachable / no_status (the scan gave this module no status, e.g. it ended early) / ok (VCDS said OK)."""
+    if not _reachable(m):
+        return "not_reachable"
+    detail = m.get("faults") if isinstance(m.get("faults"), dict) else {}
+    declared = detail.get("declared_count") or m.get("fault_count_declared")
+    found = _faults_of(m)
+    if found:
+        return "partial" if (detail.get("complete") is False or (declared and declared > len(found))) else "faults"
+    status = str(m.get("status", "")).strip().lower()
+    if status.startswith("malfunction") or (declared or 0) > 0:
+        return "faults_not_read"
+    return "ok" if status.startswith("ok") else "no_status"
+
+
 def autoscan_overview(res: dict) -> str:
     mods = _all_modules(res)
-    faulty = {a: m for a, m in mods.items() if _faults_of(m)}
-    unreachable = [a for a, m in mods.items() if not _reachable(m)]
-    ok = [a for a in mods if a not in faulty and a not in unreachable]
+    state = {a: module_state(m) for a, m in mods.items()}
+    faulty = {a: m for a, m in mods.items() if state[a] in ("faults", "partial")}
+    unknown = [a for a in mods if state[a] in ("faults_not_read", "no_status")]
     n_faults = sum(len(_faults_of(m)) for m in faulty.values())
     head = [_plural(len(mods), "module"),
-            f"{_plural(n_faults, 'fault')} in {_plural(len(faulty), 'module')}" if n_faults else "no faults"]
-    if unreachable:
-        head.append(f"{len(unreachable)} not reachable")
+            f"{_plural(n_faults, 'fault')} in {_plural(len(faulty), 'module')}" if n_faults
+            else ("no faults found" if unknown else "no faults")]
+    if unknown:
+        head.append(f"{len(unknown)} not confirmed OK")
+    if n_unr := sum(s == "not_reachable" for s in state.values()):
+        head.append(f"{n_unr} not reachable")
     head += [x for x in (_mileage(res), _battery(res.get("end"))) if x]
     lines = [f"**Auto-Scan:** {', '.join(head)}."]
     if not res.get("complete", True):
         lines.append("⚠ The scan did not finish; modules after the last one listed are missing.")
+    if res.get("export_matches_screen") is False:
+        lines.append("⚠ VCDS's saved file differed from its screen; this overview is built from the screen.")
 
     def name(a: str) -> str:
         return f"{a} {_short(mods[a].get('name', ''))}" if a in mods else a
     if faulty:
         lines += ["", "| Module | Faults |", "| --- | --- |",
-                  *(f"| {name(a)} | {len(_faults_of(m))} |" for a, m in faulty.items()), ""]
-    if unreachable:
-        lines.append(f"Not reachable: {', '.join(name(a) for a in unreachable).rstrip('.')}.")
-    if ok:
-        lines.append(f"OK: {', '.join(name(a) for a in ok).rstrip('.')}.")
+                  *(f"| {name(a)} | {len(_faults_of(m))}{' (list cut short)' * (state[a] == 'partial')} |"
+                    for a, m in faulty.items()), ""]
+    for st in ("faults_not_read", "no_status", "not_reachable", "ok"):
+        group = [a for a in mods if state[a] == st]
+        if group:
+            lines.append(f"{STATE_TEXT[st][0].upper()}{STATE_TEXT[st][1:]}: "
+                         f"{', '.join(name(a) for a in group).rstrip('.')}.")
     for a, m in faulty.items():
         lines += ["", f"**{name(a)}**", *(f"- {fault_line(f)}" for f in _faults_of(m))]
     return "\n".join(lines)
@@ -125,7 +161,10 @@ def faults_overview(res: dict) -> str:
     title = f"{res.get('address', '?')} {(res.get('module') or {}).get('Component', '')}".strip()
     faults = _faults_of(res)
     if not faults:
-        return f"**{title}:** no fault codes stored."
+        if res.get("no_faults_reported") or (res.get("complete", True) and not res.get("declared_count")):
+            return f"**{title}:** no fault codes stored."
+        listed = f"VCDS listed {res['declared_count']}, " if res.get("declared_count") else ""
+        return f"**{title}:** the fault list could not be read ({listed}none came through). Read it again."
     lines = [f"**{title}:** {_plural(len(faults), 'fault')}."]
     if not res.get("complete", True):
         lines.append(f"⚠ VCDS listed {res.get('declared_count')} but only {len(faults)} could be read.")
@@ -200,9 +239,10 @@ def _fault_html(f: dict) -> str:
 def _module_rows(mods: dict) -> str:
     out = []
     for a, m in mods.items():
-        n = len(_faults_of(m))
-        state = ("<span class=warn>not reachable</span>" if not _reachable(m)
-                 else f"<b>{_plural(n, 'fault')}</b>" if n else "<span class=ok>OK</span>")
+        n, st = len(_faults_of(m)), module_state(m)
+        state = (f"<b>{_plural(n, 'fault')}</b>" + (" <span class=warn>(list cut short)</span>" if st == "partial" else "")
+                 if st in ("faults", "partial") else
+                 f"<span class={'ok' if st == 'ok' else 'warn'}>{_e(STATE_TEXT[st])}</span>")
         ident = m.get("identification") or {}
         part = ident.get("Part No SW") or ident.get("Part No") or ""
         out.append(f"<tr><td><code>{_e(a)}</code></td><td>{_e(m.get('name', ''))}</td><td>{state}</td>"

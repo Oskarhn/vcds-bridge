@@ -35,7 +35,7 @@ Reading never changes the car, so read freely:
    Write replies and reports the Humanizer way (github.com/oskarhn/humanizer): keep every code, number, unit and doubt exact; lead with what matters; plain words, no filler or hype; never invent causes or certainty.
 
 Showing results (you steer this; the user should not need VCDS's screens):
-- Default: answer in chat, in the user's language, built on the result's `overview`: the verdict first, then each fault with its exact code, what the part does, what VCDS's status words mean, and what to do. Mention `report_file` once: the full report, tidy, to open in a browser or print.
+- Default: answer in chat, in the user's language, built on the result's `overview`: the verdict first, then each fault with its exact code, what the part does, what VCDS's status words mean, and what to do. Mention `report_file` once: the full report, tidy, to open in a browser or print. It is filed in `car_folder` (one folder per car, named by model; index.html lists everything done to it): tell the user once where it is; vcds_session(action="cars", address=<folder name>) opens it for them.
 - Then ask once: would they like to see it in VCDS themselves? On yes: vcds_session(action="show", address=<module>) opens VCDS on their screen at that module's fault codes. If they prefer VCDS, keep showing it; "hide" puts it away.
 - Errors: say in one plain sentence what happened and what the user must do (user_action), if anything. Never only the error code.
 
@@ -79,7 +79,7 @@ Texts = Annotated[list[str], BeforeValidator(_listed)]
 Snapshot = Annotated[int | None, BeforeValidator(_snapshot)]
 Selector = Annotated[dict[str, str], BeforeValidator(_selector)]
 SessionAction = Annotated[Literal["start", "attach", "stop", "back", "show", "hide", "full_access", "ask", "show_vin",
-                                  "hide_vin", "check_update"], BeforeValidator(_word)]
+                                  "hide_vin", "check_update", "cars"], BeforeValidator(_word)]
 ActAction = Annotated[Literal["click", "set_text", "select", "check", "key", "mouse", "close", "command"],
                       BeforeValidator(_word)]
 ModuleAction = Annotated[Literal["open", "close", "faults", "read"], BeforeValidator(_word)]
@@ -179,7 +179,8 @@ def vcds_session(
     address: Text | None = None,
 ) -> dict[str, Any]:
     """Session control: start/attach/stop, back (to the main screen, commits nothing), show/hide (VCDS on the user's
-    screen; show with address opens that module's fault codes), full_access/ask, show_vin/hide_vin, or check_update.
+    screen; show with address opens that module's fault codes), full_access/ask, show_vin/hide_vin, check_update,
+    or cars (the car book; address = a car folder's name opens it, "all" opens the book).
     visible: true shows VCDS so the user can watch, false keeps it out of sight; omit for the user's setting.
     vcds_exe: full path of VCDS.EXE when start says it was not found; it is remembered."""
     if action == "stop":
@@ -194,6 +195,8 @@ def vcds_session(
         return call("vin", mode="show" if action == "show_vin" else "hide")
     if action == "check_update":
         return call("check_update")
+    if action == "cars":
+        return call("cars", open_folder=bool(address), name=None if address in (None, "all") else address)
     return call("start", visible=visible, attach=action == "attach", pid=pid, vcds_exe=vcds_exe)
 
 

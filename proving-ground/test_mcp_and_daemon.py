@@ -158,13 +158,15 @@ def test_real_unix_socket_daemon_multi_client_and_permissions():
             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
-            # Wait for socket to appear
+            # The socket lives in the bridge's private runtime dir (never XDG_RUNTIME_DIR), named after the state dir.
+            where = subprocess.run([sys.executable, "-c", "from vcds_bridge.daemon import default_address as a; "
+                                    "print(a())"], env=env, capture_output=True, text=True, timeout=15)
+            expected = Path(where.stdout.strip())
             sock = None
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
-                cands = list(Path(td).glob("vcds-bridge-*.sock"))
-                if cands:
-                    sock = cands[0]
+                if expected.exists():
+                    sock = expected
                     break
                 time.sleep(0.05)
             assert sock is not None, "daemon socket did not appear"

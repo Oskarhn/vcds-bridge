@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import flows, notify, report
+from . import cars, flows, notify, report
 from .approval import ApprovalBook, GuiApprover, ScriptedApprover
 from .config import Config, load_config
 from .errors import BridgeError
@@ -57,7 +57,7 @@ def _latest_vcds(detected: str | None, version: str) -> dict:
 
 
 READ_ONLY_OPS = {"status", "inspect", "read", "screenshot", "events", "artifact", "lease",
-                 "accessibility", "check_update"}
+                 "accessibility", "check_update", "cars"}
 LEASE_TTL = 120.0
 FULL_ACCESS_TEXT = (
     "Give the AI agent full access to VCDS for this session?\n\n"
@@ -159,6 +159,10 @@ class Bridge:
                             "vcds_version": sess.vcds_version, "redact_vin": sess.redact_vin}))
                     except Exception as e:  # noqa: BLE001 - the overview is a courtesy; it must never cost the read
                         sess.log("report_failed", op=op, error=f"{type(e).__name__}: {e}")
+                    try:
+                        res.update(cars.file_result(self.cfg, op, args, res, sess.vehicle, sess.redact_vin))
+                    except Exception as e:  # noqa: BLE001 - the car book is a courtesy; it must never cost the read
+                        sess.log("car_book_failed", op=op, error=f"{type(e).__name__}: {e}")
                 if mutating and sess and isinstance(res, dict):
                     if seen := sess.user_activity():
                         res["user_activity"] = seen
@@ -437,6 +441,23 @@ class Bridge:
         s.log("vin", mode=mode)
         return {"redact_vin": s.redact_vin}
 
+    def op_cars(self, open_folder: bool = False, name: str | None = None) -> dict:
+        """The car book: one folder per car with its reports. open_folder shows it (or one car) in the file manager."""
+        root = cars.library_root(self.cfg)
+        listed = cars.list_cars(self.cfg)
+        out = {"library": str(root), "cars": listed}
+        if open_folder:
+            target = root
+            if name:
+                hit = next((c for c in listed if c["name"].lower() == name.strip().lower()), None)
+                if hit is None:
+                    raise BridgeError("not_found", f"no car folder named {name!r}",
+                                      cars=[c["name"] for c in listed])
+                target = Path(hit["folder"])
+            target.mkdir(parents=True, exist_ok=True)
+            out["opened"] = _open_in_file_manager(target)
+        return out
+
     def op_check_update(self) -> dict:
         """Check GitHub Releases for a newer bridge release; degrades cleanly when offline."""
         import urllib.error  # ~120 ms of http/email modules, needed only here
@@ -712,3 +733,17 @@ class Bridge:
 
 def dumps(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, default=str)
+
+
+def _open_in_file_manager(path: Path) -> bool:
+    """Show a folder to the user: Explorer on Windows, the desktop's file manager on Linux."""
+    import subprocess
+    try:
+        if os.name == "nt":
+            os.startfile(str(path))  # noqa: S606 - a folder the bridge made, opened for the user who asked
+        else:
+            subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        return True
+    except OSError:
+        return False

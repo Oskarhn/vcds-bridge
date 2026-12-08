@@ -175,9 +175,6 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
     if export is None:
         source = "control_text"
         text = control_text
-    run_copy = sess.run_dir / f"autoscan-{int(started)}.txt"
-    run_copy.write_text(text or "", encoding="utf-8")
-    (sess.run_dir / f"autoscan-{int(started)}-screen.txt").write_text(control_text, encoding="utf-8")
     shown = [ln.strip() for ln in control_text.splitlines() if ln.strip()]
     saved = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     # The export starts with a file header (date, version, VIN) that the result list does not show.
@@ -186,11 +183,20 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
     diff_at = next((i for i, (a, b) in enumerate(zip(shown, body, strict=False)) if a != b), None)
     if diff_at is None and len(shown) != len(body):
         diff_at = min(len(shown), len(body))
+    if export is not None and diff_at is not None:
+        # The file is not what this scan showed (an older scan, another car, cut short): the screen is the
+        # authority, so nothing from the file reaches the result or the car's identity.
+        source, text, body = "control_text", control_text, shown
+    run_copy = sess.run_dir / f"autoscan-{int(started)}.txt"
+    run_copy.write_text(text or "", encoding="utf-8")
+    (sess.run_dir / f"autoscan-{int(started)}-screen.txt").write_text(control_text, encoding="utf-8")
     parsed = parse_autoscan(text or "")
     shot = sess.capture(done.hwnd, name="autoscan")
     go_main(sess, fresh=True)
-    if parsed["vin"]:
-        sess.vehicle = {**sess.vehicle, "state": "connected", "vin": parsed["vin"], "chassis": parsed["chassis"]}
+    # A finished scan says which car this is. One that shows no VIN must not keep the last car's: its results
+    # would be filed (and changes checked) under another car.
+    sess.vehicle = {**sess.vehicle, "state": "connected", "vin": parsed["vin"] or None,
+                    "chassis": parsed["chassis"] if parsed["vin"] else None}
     if not parsed["module_count"]:
         # The scan ran but no module answered: say what VCDS said instead of reporting an empty car.
         said = [ln for ln in body if not ln.startswith(("VIN:", "Scan:", "-"))]

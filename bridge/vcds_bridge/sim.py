@@ -544,11 +544,18 @@ class FakeVcds:
         combo = W("ComboBox", "", items=self.sc["modules"][a].get("output_tests", ["(none)"]))
         status = W("Static", "Idle")
 
+        start_b, stop_b = B("Start"), B("Stop", enabled=False)
+
         def start():
             self.commits.append({"op": "output_test", "address": a, "test": combo.items[combo.selected]})
-            status.text = "Running"
-        w.controls = [combo, B("Start", start), B("Stop", lambda: setattr(status, "text", "Stopped")), status,
-                      B("Done, Go Back", self.back(w, a))]
+            status.text, start_b.enabled, stop_b.enabled = "Running", False, True
+
+        def stop():
+            if self.sc.get("output_test_sticks"):  # Stop pressed, the module keeps the test going
+                return
+            status.text, start_b.enabled, stop_b.enabled = "Stopped", True, False
+        start_b.on_click, stop_b.on_click = start, stop
+        w.controls = [combo, start_b, stop_b, status, B("Done, Go Back", self.back(w, a))]
         return w
 
     def autoscan_screen(self):
@@ -569,7 +576,10 @@ class FakeVcds:
         def save():
             name = f"Log-{self.sc['vin']}-{self.sc['mileage']}.txt"  # real VCDS appends to VIN+km file
             with (self.dir / "Logs" / name).open("a", encoding="cp1252", errors="replace") as f:  # ANSI: "?" for the rest
-                f.write("\n".join(self.autoscan_text().splitlines()[:6] + [out.text]) + "\n")
+                body = out.text
+                if self.sc.get("export_differs"):  # the file says something else than the screen (a bad save)
+                    body = body.replace("Malfunction", "OK")
+                f.write("\n".join(self.autoscan_text().splitlines()[:6] + [body]) + "\n")
             self.session_log(name)
         w.controls = [brand, combo, start_btn, B("Stop"), B("Gateway Installation List"), B("Clear all DTCs"), out,
                       B("Copy"), B("Save", save), B("Close", lambda: self.replace(w, self.main()))]

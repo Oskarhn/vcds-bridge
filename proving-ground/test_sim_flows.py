@@ -823,3 +823,13 @@ def test_round4_addr_int_and_cli_parity_and_artifact_scope(make_bridge, tmp_path
     secret.write_text("binary")
     r = b.handle("artifact", {"path": str(secret)})
     assert not r["ok"] and r["error"] == "bad_request", r
+
+
+def test_a_saved_scan_that_differs_from_the_screen_is_not_used(make_bridge):
+    # Before, the file was parsed anyway: ok true and export_matches_screen false, built on the wrong text.
+    b = make_bridge()
+    b.vcds.sc["export_differs"] = True
+    r = b.handle("autoscan", {})
+    assert r["ok"] and r["export_matches_screen"] is False and r["source"] == "control_text"
+    assert "Malfunction" in Path(r["raw_file"]).read_text(encoding="utf-8")
+    assert "differed from its screen" in r["overview"]

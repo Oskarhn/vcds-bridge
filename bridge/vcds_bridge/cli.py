@@ -113,6 +113,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("vin", help="show | hide VIN in MCP replies for this session")
     s.add_argument("mode", choices=["show", "hide"])
     sub.add_parser("check-update", help="check GitHub Releases for a newer vcds-bridge release")
+    s = sub.add_parser("cars", help="list the car book (one folder per car with its reports)")
+    s.add_argument("--open", action="store_true", help="open the folder in the file manager")
+    s.add_argument("--name", help="with --open: the car folder to open")
     s = sub.add_parser("lease", help="status | release the session lease")
     s.add_argument("action", choices=["status", "release"], default="status", nargs="?")
     s = sub.add_parser("daemon", help="run | stop the shared daemon")
@@ -185,6 +188,8 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
         return "vin", {"mode": a.mode}
     if c == "check-update":
         return "check_update", {}
+    if c == "cars":
+        return "cars", {"open_folder": a.open, "name": a.name}
     if c == "lease":
         return "lease", {"action": a.action}
     if c == "artifact":

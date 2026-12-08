@@ -108,6 +108,13 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | A Unix socket file in use, a plain file or a link at the socket path is never deleted | WSL Ubuntu | `test_a_socket_file_in_use_or_a_plain_file_is_never_deleted` (skipped on Windows) | not on Fedora |
 | Shipped `vcdshelper.exe` matches its checksum and its source's version; CI rebuilds the source | unit tested + CI | `test_helper_binary.py`, `.github/workflows/ci.yml` | not a byte-for-byte reproducible build |
 | Runs folder that cannot be written: files go to the temp folder | unit tested | `test_a_runs_folder_that_cannot_be_written_moves_the_files_not_the_session` | – |
+| Car book: one folder per car named by model and year, found again after a rename, VIN hidden in `index.html` by default | simulated | `test_car_book.py` | not yet with a real car's VIN and chassis |
+| A scan or fault list that was not read in full is never called fault-free | unit tested | `test_reports.py` | – |
+| A saved Auto-Scan that differs from the screen is not used | simulated | `test_a_saved_scan_that_differs_from_the_screen_is_not_used` | – |
+| Change plan journalled to disk before the commit | simulated | `test_change_flows.py` | – |
+| Output test stop is checked; a test that will not stop is left on screen with what to do | simulated | `test_change_flows.py` | not in a car |
+| Lost answer after adaptation Test only is `temporary` | simulated | `test_change_flows.py` | – |
+| Daemon: at most 32 connections, a silent client dropped after 5 s | unit tested | `test_a_flood_of_silent_connections_is_dropped_and_clients_get_back_in` | – |
 
 ## Cross-cutting behaviour
 

@@ -184,6 +184,23 @@ vcds-bridge stop                   # closes VCDS and the session
 
 An agent should not have to make you read VCDS's screens. A scan or fault read comes back with an `overview`: one line that says how it went, a small table of the modules with faults, and each fault in VCDS's own words, with its code, how often it was seen and at what mileage. The agent answers you with that, in plain words. Next to it, `report_file` is a tidy HTML page with everything: every module, every fault, freeze frames and the identification of each module. Open it in a browser, save it or print it.
 
+### The car book
+
+Everything worth keeping lands in one folder per car, in your Documents folder, named by model and year, not by VIN:
+
+```
+Documents/VCDS Bridge/
+    Audi A3 2016/
+        index.html                          everything done to this car, newest first
+        2026-12-08 14.03 Auto-Scan.html     reports to open, print or give to a customer
+        2026-12-08 14.10 Fault codes 53.html
+        Technical details/                  VCDS's own text, live data logs (CSV), screenshots, change records
+```
+
+Auto-Scans, fault code reads, readiness, live data logs, cleared codes, changes and screenshots are filed there by themselves. Rename or move a folder as you like: the bridge finds the car again by a fingerprint of its VIN, kept in a hidden `.vcds-car.json`. Before an Auto-Scan has read the VIN, files go to *Car not identified yet*. `index.html` hides the VIN unless you chose `show_vin`. `vcds-bridge cars` lists the cars, `vcds-bridge cars --open` opens the folder, and the agent can do the same (`vcds_session(action="cars")`). Put the book somewhere else with `VCDS_BRIDGE_LIBRARY` or `library_dir` in the config.
+
+A scan or fault list that could not be read in full never says "no faults": each module is *faults*, *partial* (some read), *faults not read*, *not reachable*, *no status* or *OK*, and the Auto-Scan headline says how many could not be confirmed OK. If VCDS's saved file differs from what it showed on screen, the screen is used and the overview says so.
+
 If you would rather see it in VCDS itself, say so. The agent puts VCDS on your screen at that module's fault list (`vcds-bridge show 53`, or `vcds_session` with `action: "show"`), and puts it away again when you are done (`vcds-bridge hide`). A VCDS you opened yourself stays yours; the bridge does not close it to show it.
 
 An error is one plain sentence about what happened and what to do next, never a stack trace.
@@ -220,7 +237,7 @@ The car is the one thing here that cannot be rolled back with git, so the bridge
 - Every control on every screen is classed as `read`, `navigate`, `staging`, `clear_codes` or `write`. A button the bridge does not recognise counts as `write`. So does a key press on a screen with a commit button, since Enter presses the default button.
 - In the default mode, a write goes through only when the agent passes `user_confirmed=true`, which it is told to do only after you said yes in the chat. With full access, it goes through without asking.
 - Full access takes a click in a dialog on your own desktop. The agent cannot give it to itself, so a web page or file that tries to talk the agent into it gets no further than the chat. It lasts until the session stops, and saying "ask me again" takes it back.
-- Before changing coding or an adaptation value, the bridge records what was on screen first. After coding, it reopens the module and checks the read-back against `new_coding`; after adaptation, it reads the channel again. Every change says how it ended: `outcome: verified` when the value read back is the one asked for, `outcome: unverified` when VCDS took it but nothing could be read back (the agent then reads it itself before saying it worked). A refusal is `rejected`, a read-back that differs is `incomplete_data`, and a lost answer is `unknown_outcome`; none of these is `ok`. Each plan runs once and is refused if the session, VIN, module, or plan parameters changed since `prepare`.
+- Before changing coding or an adaptation value, the bridge records what was on screen first. After coding, it reopens the module and checks the read-back against `new_coding`; after adaptation, it reads the channel again. Every change says how it ended: `outcome: verified` when the value read back is the one asked for, `outcome: unverified` when VCDS took it but nothing could be read back (the agent then reads it itself before saying it worked). A refusal is `rejected`, a read-back that differs is `incomplete_data`, and a lost answer is `unknown_outcome`; none of these is `ok`. Each plan runs once and is refused if the session, VIN, module, or plan parameters changed since `prepare`. Before VCDS is asked to commit anything, the plan is written to `changes.jsonl` in the run folder and forced to disk, and its end is written after, so a crash or power cut still leaves a record of what may have changed. A lost answer says `state_change: temporary` when only an adaptation *Test* ran (it ends when the module resets or the ignition goes off) and `permanent` when Save or Do It may have been pressed. An output test is stopped after it runs, and the bridge checks that it did stop; if VCDS still shows it running, the screen is left open and the result says how to stop it (press Stop, or turn the ignition off).
 - Every action is logged to `events.jsonl` in `~/.local/state/vcds-bridge/runs/...`. Scans, measurements and logs stay locally on your PC with the real VIN intact. In MCP replies to the AI agent, the VIN is masked by default so it does not leave your PC unless you say so; tell the agent to show the VIN for the session (`vcds_session(action="show_vin")`) whenever you want it visible in chat.
 - On startup, the bridge reads the Ross-Tech VCDS release number off the main screen and reports it next to the version it was tested on (`26.9.0`). The agent runs `check-update` once per session: it reports the newest bridge release on GitHub and the newest VCDS release on Ross-Tech's download page, and the agent offers an update when one exists. Installing VCDS stays your step, because it needs Administrator rights and your acceptance of Ross-Tech's license. If VCDS is newer than any bridge release, the agent falls back to dynamic screen inspection.
 - It is your car, and you decide. The bridge does not block a scan, a change while driving or a visible VIN because it thinks it risky; the agent names the risk once, and does it on your yes.

@@ -104,9 +104,10 @@ def _alive(pid: int) -> bool:
         return str(pid) in out
     try:
         os.kill(pid, 0)
+        with open(f"/proc/{pid}/stat") as f:  # an exited child not yet reaped (zombie) is dead too
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
     except OSError:
         return False
-    return True
 
 
 def _wait_dead(pid: int, seconds: float = 10) -> bool:

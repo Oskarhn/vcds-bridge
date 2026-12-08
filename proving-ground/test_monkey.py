@@ -199,7 +199,7 @@ def test_a_runs_folder_that_cannot_be_written_moves_the_files_not_the_session(tm
     r = b.handle("start", {})
     assert r["ok"] and "cannot be written" in r["runs_notice"]
     scan = b.handle("autoscan", {})
-    assert scan["ok"] and "vcds-bridge-runs" in scan["report_file"]
+    assert scan["ok"] and "vcds-bridge-runs" in scan["raw_file"]
     b.handle("stop", {})
 
 

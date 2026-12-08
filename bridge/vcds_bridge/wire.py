@@ -49,10 +49,16 @@ def _digest(key: bytes, nonce: bytes) -> bytes:
     return hmac.new(key, nonce, "sha256").digest()
 
 
-def deliver_challenge(conn, key: bytes) -> None:
+def _await(conn, timeout: float | None) -> None:
+    if timeout is not None and not conn.poll(timeout):
+        raise AuthError("no answer to the key check")
+
+
+def deliver_challenge(conn, key: bytes, timeout: float | None = None) -> None:
     """Ask the other end to prove it holds the key."""
     nonce = os.urandom(_NONCE)
     conn.send_bytes(CHALLENGE + nonce)
+    _await(conn, timeout)
     reply = conn.recv_bytes(256)
     if not hmac.compare_digest(reply or b"", _digest(key, nonce)):
         conn.send_bytes(FAILURE)
@@ -60,19 +66,21 @@ def deliver_challenge(conn, key: bytes) -> None:
     conn.send_bytes(WELCOME)
 
 
-def answer_challenge(conn, key: bytes) -> None:
+def answer_challenge(conn, key: bytes, timeout: float | None = None) -> None:
     """Prove that this end holds the key."""
+    _await(conn, timeout)
     msg = conn.recv_bytes(256) or b""
     if not msg.startswith(CHALLENGE) or len(msg) != len(CHALLENGE) + _NONCE:
         raise AuthError("not a vcds-bridge daemon")
     conn.send_bytes(_digest(key, msg[len(CHALLENGE):]))
+    _await(conn, timeout)
     if conn.recv_bytes(256) != WELCOME:
         raise AuthError("wrong key")
 
 
-def server_handshake(conn, key: bytes) -> None:
-    deliver_challenge(conn, key)
-    answer_challenge(conn, key)
+def server_handshake(conn, key: bytes, timeout: float | None = None) -> None:
+    deliver_challenge(conn, key, timeout)
+    answer_challenge(conn, key, timeout)
 
 
 def client_handshake(conn, key: bytes) -> None:

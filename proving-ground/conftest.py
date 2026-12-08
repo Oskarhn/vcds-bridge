@@ -35,3 +35,4 @@ def _isolated_state(tmp_path, monkeypatch):
     # Windows keeps state in %LOCALAPPDATA%: without this, tests would share the user's real daemon pipe and key.
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("VCDS_BRIDGE_LIBRARY", str(tmp_path / "car-book"))  # never the real Documents folder

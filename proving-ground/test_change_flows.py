@@ -96,3 +96,57 @@ def test_coding_that_did_not_hold_is_an_error_not_ok(make_bridge):
     b.vcds.sc["coding_ignores_save"] = True
     r = _code(b)
     assert not r["ok"] and r["error"] == "incomplete_data" and r["verified"] is False and r["committed"] is True
+
+
+def test_the_change_is_journaled_before_it_reaches_the_car(make_bridge):
+    import json
+    b = make_bridge()
+    seen = []
+
+    class Watch(list):
+        def append(self, x):  # the moment VCDS commits: what is on disk already?
+            seen.append((b.session.run_dir / "changes.jsonl").read_text(encoding="utf-8"))
+            super().append(x)
+    b.vcds.commits = Watch()
+    r = _code(b)
+    assert r["ok"] and '"stage": "intent"' in seen[0]
+    lines = [json.loads(x) for x in (b.session.run_dir / "changes.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [x["stage"] for x in lines] == ["intent", "executed"] and lines[1]["outcome"] == "verified"
+
+
+def _output_test(b):
+    prep = b.handle("change", {"action": "prepare", "kind": "output_test", "module": "53",
+                               "params": {"test": "Parking brake motor left", "run_seconds": 0}, "expected_effect": "t"})
+    return b.handle("change", {"action": "execute", "plan_id": prep["plan"]["plan_id"], "user_confirmed": True})
+
+
+def test_an_output_test_is_stopped_only_when_vcds_shows_it(make_bridge):
+    b = make_bridge()
+    r = _output_test(b)
+    assert r["ok"] and r["result"]["test_state"] == "stopped" and b.session.active().screen_id == "main"
+
+
+def test_an_output_test_that_keeps_running_is_left_on_screen_with_a_warning(make_bridge):
+    # Ross-Tech: going back does not end a running Output Test. The bridge stays so Stop can still be pressed.
+    b = make_bridge()
+    b.vcds.sc["output_test_sticks"] = True
+    r = _output_test(b)
+    assert r["ok"] and r["result"]["test_state"] == "running" and "ignition off" in r["result"]["note"]
+    assert b.session.active().screen_id == "output_tests"
+
+
+def test_a_failure_after_adaptation_test_says_the_change_is_temporary(make_bridge, monkeypatch):
+    # Classic Adaptation: Test makes the module use the new value at once, before Save makes it stay.
+    from vcds_bridge.errors import BridgeError
+    b = make_bridge()
+    orig_press = b.session.press
+
+    def press(text, *a, **k):
+        r = orig_press(text, *a, **k)
+        if text == "Test":
+            raise BridgeError("timeout", "VCDS stopped answering after Test")
+        return r
+    monkeypatch.setattr(b.session, "press", press)
+    r = _adapt(b)
+    assert r["error"] == "unknown_outcome" and r["state_change"] == "temporary" and r["committed"] is False
+    assert b.vcds.commits == []  # nothing was saved

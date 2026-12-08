@@ -22,3 +22,14 @@ jobs:
           ./hands/build.sh "$RUNNER_TEMP/vcdshelper.exe"
           ver=$(grep -oP '#define HELPER_VERSION "\K[^"]+' hands/vcdshelper.c)
           grep -a -q "$ver" "$RUNNER_TEMP/vcdshelper.exe"
+
+  test-windows:
+    # Windows is the main target: the named pipe daemon, Explorer paths and the car book run their own tests here.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - run: uv sync --dev
+      - run: uv run pytest -q

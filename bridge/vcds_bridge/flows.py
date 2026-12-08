@@ -828,6 +828,8 @@ def adaptation_read(sess: Session, address: str, channel: str | None = None) -> 
     """List the documented adaptation channels, or read one (by name or number) without writing."""
     a = addr(address)
     number = None
+    if channel is not None and len(channel) > 200:
+        raise BridgeError("bad_request", "channel is too long; pass its number or a few words of its name")
     if channel is not None and channel.strip().isdigit():
         if not 0 <= int(channel) <= 255:
             raise BridgeError("bad_request", "adaptation channel numbers are 0..255")

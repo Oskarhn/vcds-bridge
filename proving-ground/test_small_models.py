@@ -162,3 +162,26 @@ def test_a_clock_change_cannot_lock_other_clients_out(make_bridge, monkeypatch):
     assert b.handle("lease", {}, owner)["lease"] is None
     b._take_lease("another-agent")  # on time.time() this raised session_busy for another hour
     assert b.handle("lease", {}, "another-agent")["lease"]["client"] == "another-agent"
+
+
+# ------------------------------------------------------ refs from elsewhere
+def test_a_ref_that_is_not_vcds_is_neither_captured_nor_read(make_bridge):
+    # The real helper refuses any handle outside the bound VCDS (owned()); the simulator now does too, so a
+    # made-up ref can never photograph or read the user's other windows.
+    b = make_bridge()
+    shot = b.handle("screenshot", {"ref": "c987654"})
+    assert shot["error"] == "stale_view" and not shot.get("path")
+    assert b.handle("read", {"ref": "c987654"})["error"] == "stale_view"
+
+
+@pytest.mark.parametrize("ref", ["c" + "9" * 400, "c18446744073709551616"])
+def test_a_ref_too_big_for_a_window_handle_is_refused(ref):
+    from vcds_bridge.screens import parse_ref
+    with pytest.raises(BridgeError):
+        parse_ref(ref)
+
+
+def test_an_absurdly_long_channel_gets_a_plain_answer(make_bridge):
+    b = make_bridge()
+    r = b.handle("module", {"action": "read", "address": "53", "function": "adaptation", "channel": "9" * 5000})
+    assert r["error"] == "bad_request" and "too long" in r["message"]

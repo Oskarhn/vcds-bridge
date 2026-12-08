@@ -653,6 +653,9 @@ class FakeVcds:
             return {"ok": True, "window": {"hwnd": w.hwnd}, "controls": [c.raw(w.hwnd) for c in w.controls],
                     "count": len(w.controls)}
         w, c = self.ctl(a.get("hwnd"))
+        if op in ("describe", "capture", "close") and not (c or self.win(a.get("hwnd"))):
+            # as the real helper: every op on a handle checks that it belongs to the bound VCDS (owned())
+            return {"ok": False, "error": "stale_view", "message": "window no longer exists or is not owned by bound VCDS"}
         if op == "describe":
             return {"ok": True, "control": c.raw(w.hwnd)} if c else {"ok": False, "error": "stale_view"}
         if op == "capture":

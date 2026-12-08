@@ -169,8 +169,8 @@ def parse_ref(ref: str) -> int:
     """Parse a control or window ref ('c12345') into its integer hwnd."""
     s = "".join(str(ref).split()).lower() if isinstance(ref, (str, int)) and not isinstance(ref, bool) else ""
     s = s[1:] if s.startswith("c") else s
-    hwnd = int(s) if s.isascii() and s.isdigit() else 0
-    if hwnd <= 0:
+    hwnd = int(s) if s.isascii() and s.isdigit() and len(s) <= 20 else 0
+    if not 0 < hwnd < 2 ** 64:
         raise BridgeError("bad_request", f"bad ref {ref!r}",
                           next_step="Use a ref exactly as vcds_inspect gives it, like 'c12345'; "
                                     "or pass selector {text} with the control's label.")

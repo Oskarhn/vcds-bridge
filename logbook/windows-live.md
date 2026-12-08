@@ -173,6 +173,29 @@ A sixth pass, the same day, called the MCP server the way a small, slow local mo
 
 The tool list the model reads is unchanged, byte for byte, so the leniency costs no tokens. The lease now runs on the monotonic clock: if Windows set the clock an hour back, another agent was locked out for that hour.
 
+## Clicks: fast, and right about where they land
+
+A seventh pass timed clicks on real VCDS 26.9.0 out of sight (HEX-V2 plugged in, no car), through the background process as an agent sees them.
+
+Clicking **Select** was reported as landing on the main screen, twice out of two. A trace every 10 ms showed why: VCDS greys out the main window 254 ms after the click and shows the module list 122 ms later. The bridge stopped waiting at the first change that held still for one check, which was the grey moment in between. It now waits until the windows changed, held still, and one of them can be used again. While every VCDS window is greyed out, it waits for the next one for up to 2 s.
+
+| Step | Before | Now |
+| --- | --- | --- |
+| Click Options | 128 ms, right | 136–178 ms, right |
+| Click Select | 387–416 ms, **wrong screen** | 470–496 ms (VCDS itself takes ~420 ms), right |
+| Options, then back, 25 times in a row | – | 187 ms per round (median), right every time, no window left behind |
+| A screen that opens while the bridge waits for it | seen at the next full look, up to 0.5 s later | seen within 40 ms |
+| VCDS closes during a click | – | the wait ends at once; `vcds_exited` |
+
+Between full looks at the screen, the bridge checks only the list of VCDS's top-level windows (2.3 ms; it sends VCDS no messages). A full look at the module list costs VCDS 32 ms, so those still back off to 0.5 s. A click that opens nothing still waits 0.4 s, because VCDS can take 250 ms before it reacts at all.
+
+Other things tried the same day:
+- A second agent clicking: `session_busy` in 1 ms.
+- VCDS killed 0.8 s into a port test: `vcds_exited` after 1.1 s, and `start` brought it back in 0.6 s.
+- The agent pressing Exit: `vcds_exited`, then `start` brought it back.
+- A made-up ref for a screenshot or read: the helper refuses any window that is not the bound VCDS. The simulator did not, so it now does the same, and the tests can see it.
+- A ref too large for a window handle, or a 5000-digit channel number: a plain `bad_request` instead of a Python error.
+
 ## Versions
 
 `start` reports `vcds_version` and the version the bridge was tested on. `check-update` now also reads Ross-Tech's download page and reports the newest VCDS release (`vcds_latest_release`, `vcds_update_available`) next to the newest bridge release. It only reports: installing VCDS needs Administrator rights and the user's acceptance of Ross-Tech's license, so the user does that step. On 7 December 2026 the newest release was 26.9.0 (installer 87,639,664 bytes, signed by Ross-Tech, LLC); a 26.11.0.1 beta existed and was not used.

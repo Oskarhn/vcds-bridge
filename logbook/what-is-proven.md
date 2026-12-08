@@ -95,6 +95,9 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | Compact JSON answers (14–46 % shorter) | live + unit tested | `test_answers_are_compact_json_and_keep_the_letters` | – |
 | Runs folder made again if deleted; quarantined helper named as `helper_missing` | live (Windows) + unit tested | `test_runs_folder_deleted_mid_session_is_made_again`, `test_quarantined_helper_is_named_and_nothing_is_started` | not run under Wine |
 | Lease survives a clock change | unit tested | `test_a_clock_change_cannot_lock_other_clients_out` | – |
+| A click's result names the screen it opened, not the grey moment before it | live (Select: wrong → right) + virtual clock | `test_a_click_is_settled_on_the_next_screen_not_on_the_grey_moment_before_it` | not timed under Wine |
+| A window that opens during a wait is seen within 40 ms | live + virtual clock | `test_a_new_window_is_seen_within_a_poll_not_after_the_backoff` | not timed in the car |
+| Screenshots and reads only of the bound VCDS | helper (`owned()`) + simulator | `test_a_ref_that_is_not_vcds_is_neither_captured_nor_read` | – |
 
 ## Cross-cutting behaviour
 

@@ -40,6 +40,11 @@ IGNORED_CLASSES = {
 RISK_ORDER = ["read", "navigate", "staging", "clear_codes", "write"]
 BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
 PRESS_ENABLE_WAIT_S = 8.0  # how long a flow waits for a greyed-out VCDS button to come back
+SETTLE_POLL_S = 0.03  # top-level window checks after a click; they send VCDS no messages, so they cost it nothing
+QUICK_POLL_S = 0.04  # the same check between full snapshots in wait_for
+# Live 26.9.0, Select: the main window greys out at 254 ms and the next window shows at 376 ms. While no VCDS window
+# can be used, VCDS is between two screens: wait for the next one, up to this much past the settle limit.
+TRANSITION_S = 2.0
 MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 TESTED_VCDS_VERSION = "26.9.0"
@@ -723,6 +728,8 @@ class Session:
             raise BridgeError("unsupported", f"set_text is for text fields; {c.ref} is {c.kind}")  # fool the classifier
         cmd_id = int(args["id"]) if action == "command" and args.get("id") is not None else None
         risk = self.guard(s, c, action, approved, command_id=cmd_id, allow_clear_codes=allow_clear_codes)
+        settle = float(args.get("settle", 0.4))
+        start = self._quick_window_signature() if settle > 0 else ()  # what changes is judged against before
         try:
             r = self._send(action, s, c, cmd_id, args)
         except BridgeError as e:  # failed acts belong in the trail too
@@ -731,7 +738,7 @@ class Session:
             raise
         self.log("act", action=action, ref=ref, text=c.label, screen=s.screen_id, risk=risk)
         before = s.screen_id
-        self._settle(float(args.get("settle", 0.4)))
+        self._settle(settle, start)
         act = self.active()
         return {"ok": True, "action": action, "target": {"ref": c.ref, "text": c.label, "screen": before},
                 "risk": risk, "delivery": r.get("delivery", "sent"), **({"readback": r["readback"]} if "readback" in r else {}),
@@ -765,29 +772,37 @@ class Session:
             return self.call("command", hwnd=s.hwnd, id=cmd_id)
         raise BridgeError("bad_request", f"unknown action {action}")
 
-    def _window_signature(self) -> tuple:
-        return tuple((x.hwnd, x.title, x.enabled) for x in self.screens)
-
     def _quick_window_signature(self) -> tuple:
         """Cheap top-level window signature via helper 'windows' op (no child control enumeration)."""
         wins = self.call("windows")["windows"]
         return tuple((w["hwnd"], w["title"], w["enabled"]) for w in wins
                      if w.get("visible", True) and w["class"].lower() not in IGNORED_CLASSES)
 
-    def _settle(self, limit: float) -> None:
-        """Wait up to `limit` s using cheap top-level window polls; take one full snapshot once settled."""
+    def _settle(self, limit: float, start: tuple | None = None) -> None:
+        """Wait for VCDS to finish reacting to an action, then take one full snapshot.
+
+        Done once the top-level windows changed from `start` (taken before the action), held still for one poll
+        and at least one of them can be used. With no change, done after `limit` s. While every VCDS window is
+        greyed out, the next screen is on its way: wait for it up to TRANSITION_S past the limit."""
         if limit <= 0:
             self.snapshot()
             return
-        start, prev = self._window_signature(), None
+        if start is None:
+            start = self._quick_window_signature()
+        prev = None
         deadline = time.monotonic() + limit * config.PACE
+        hard = deadline + TRANSITION_S * config.PACE
         while True:
-            pause(0.03)
+            pause(SETTLE_POLL_S)
             sig = self._quick_window_signature()
-            if (sig != start and sig == prev) or time.monotonic() >= deadline:
-                self.snapshot()
-                return
+            now = time.monotonic()
+            usable = any(enabled for _, _, enabled in sig)
+            if sig != start and sig == prev and usable:
+                break
+            if not sig or now >= hard or (now >= deadline and (usable or sig == start)):
+                break  # no windows at all: VCDS closed, which the snapshot reports
             prev = sig
+        self.snapshot()
 
     def press(self, text: str, screen: str | None = None, kind: str = "push", approved: bool = False,
               context: str | None = None, settle: float = 0.4, fresh: bool = False) -> dict:
@@ -825,21 +840,29 @@ class Session:
             if hit := pred(self):
                 return hit
         # Time VCDS spends blocked on the car (screen "busy") shares one BUSY_GRACE budget per top-level op.
+        # Full snapshots back off from 50 ms to `interval`; in between, the top-level windows are checked every
+        # QUICK_POLL_S (no messages to VCDS), and a new or closed window gets a full snapshot at once.
         start = last = time.monotonic()
         deadline = start + timeout
-        step = min(0.05, interval)  # quick first looks, then back off to `interval`
+        step = min(0.05, interval)
+        due, windows = start, None
         while (now := time.monotonic()) < deadline:
-            self.snapshot()
-            if hit := pred(self):
-                return hit
-            act = self.active()
-            if act and act.screen_id == "busy" and self._busy_budget > 0:
-                used = min(max(0.0, now - last), self._busy_budget)
-                self._busy_budget -= used
-                deadline += used
-            last = now
-            pause(step)
-            step = min(step * 1.5, interval)
+            if now >= due:
+                self.snapshot()
+                if hit := pred(self):
+                    return hit
+                act = self.active()
+                if act and act.screen_id == "busy" and self._busy_budget > 0:
+                    used = min(max(0.0, now - last), self._busy_budget)
+                    self._busy_budget -= used
+                    deadline += used
+                last, due = now, now + step * config.PACE
+                step = min(step * 1.5, interval)
+            pause(min(QUICK_POLL_S, max(0.0, due - time.monotonic()) / max(config.PACE, 1e-9)))
+            seen = self._quick_window_signature()
+            if windows is not None and seen != windows:
+                due = time.monotonic()
+            windows = seen
         act = self.active()
         raise BridgeError("timeout", f"waited {round(time.monotonic() - start)}s for {what}",
                           active=act.summary() if act else None)

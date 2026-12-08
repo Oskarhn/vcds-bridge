@@ -120,6 +120,7 @@ class FakeVcds:
         self.hung = False
         self.busy = False  # UI thread not answering window messages (helper reports windows as busy)
         self.after_push = None  # a second window that opens together with the next screen
+        self.tickers: list = []  # pending after_busy countdowns, one step per helper call
         self.push(self.main())
 
     # ------------------------------------------------------------ screens
@@ -138,14 +139,15 @@ class FakeVcds:
             return then()
         left = [calls]
         self.busy = busy
-        top = self.windows[0]
 
         def tick():
             left[0] -= 1
             if left[0] <= 0:
-                self.busy, top.on_tick = False, None
+                self.tickers.remove(tick)
+                self.busy = any(getattr(t, "busy", False) for t in self.tickers)
                 then()
-        top.on_tick = tick
+        tick.busy = busy
+        self.tickers.append(tick)  # on VCDS, not a window: the user may close or replace that window meanwhile
 
     def pop(self, w: Win):
         self.windows.remove(w)
@@ -564,7 +566,7 @@ class FakeVcds:
 
         def save():
             name = f"Log-{self.sc['vin']}-{self.sc['mileage']}.txt"  # real VCDS appends to VIN+km file
-            with (self.dir / "Logs" / name).open("a", encoding="cp1252") as f:  # VCDS writes ANSI
+            with (self.dir / "Logs" / name).open("a", encoding="cp1252", errors="replace") as f:  # ANSI: "?" for the rest
                 f.write("\n".join(self.autoscan_text().splitlines()[:6] + [out.text]) + "\n")
             self.session_log(name)
         w.controls = [brand, combo, start_btn, B("Stop"), B("Gateway Installation List"), B("Clear all DTCs"), out,
@@ -629,6 +631,8 @@ class FakeVcds:
         for w in list(self.windows):
             if w.on_tick:
                 w.on_tick()
+        for t in list(self.tickers):
+            t()
         if op == "ping":
             return {"ok": True, "version": "sim"}
         if op == "processes":

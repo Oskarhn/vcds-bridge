@@ -180,6 +180,14 @@ vcds-bridge access full            # full access for this session (one yes in a 
 vcds-bridge stop                   # closes VCDS and the session
 ```
 
+### How results come back
+
+An agent should not have to make you read VCDS's screens. A scan or fault read comes back with an `overview`: one line that says how it went, a small table of the modules with faults, and each fault in VCDS's own words, with its code, how often it was seen and at what mileage. The agent answers you with that, in plain words. Next to it, `report_file` is a tidy HTML page with everything: every module, every fault, freeze frames and the identification of each module. Open it in a browser, save it or print it.
+
+If you would rather see it in VCDS itself, say so. The agent puts VCDS on your screen at that module's fault list (`vcds-bridge show 53`, or `vcds_session` with `action: "show"`), and puts it away again when you are done (`vcds-bridge hide`). A VCDS you opened yourself stays yours; the bridge does not close it to show it.
+
+An error is one plain sentence about what happened and what to do next, never a stack trace.
+
 [`garage/`](garage/) has complete scripts, including a car check that runs a whole read-only session in one go.
 
 ## What the agent can use
@@ -187,7 +195,7 @@ vcds-bridge stop                   # closes VCDS and the session
 | MCP tool           | CLI                                                       | What it does                                                                                                 |
 | ------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `vcds_status`      | `status`                                                  | session, interface, vehicle, access mode                                                                     |
-| `vcds_session`     | `start [--visible/--hidden]`, `stop`, `back`, `access full/ask`, `vin show/hide`, `check-update` | start/attach/stop VCDS (shown or out of sight), back to the main screen, full access or ask mode, VIN masking, updates |
+| `vcds_session`     | `start [--visible/--hidden]`, `stop`, `back`, `show [ADDR]`, `hide`, `access full/ask`, `vin show/hide`, `check-update` | start/attach/stop VCDS (shown or out of sight), back to the main screen, put VCDS on your screen or away again, full access or ask mode, VIN masking, updates |
 | `vcds_inspect`     | `inspect`                                                 | every window and control on screen, with a `ref` and what pressing it would do                               |
 | `vcds_act`         | `act click/set_text/select/check/key/mouse/close/command` | any button, field, tab, list or menu command, including _Do It!_, _Go!_ and _Start_                          |
 | `vcds_read`        | `read REF`, `artifact PATH`                               | page through lists, tables, text and saved exports                                                           |
@@ -199,9 +207,9 @@ vcds-bridge stop                   # closes VCDS and the session
 | `vcds_clear_codes` | `clear-codes ADDR`                                        | clear one module's codes, reading them before and after                                                      |
 | `vcds_change`      | `change prepare/execute`                                  | coding, adaptation, Basic Settings and Output Tests as a plan: the value before, the change, and a read-back |
 
-Errors carry a code and a next step the agent can act on: `no_vehicle`, `no_adapter`, `no_communication`, `vcds_busy`, `stale_view`, `modal_blocked`, `incomplete_data`, `unknown_outcome`, `approval_required`, `approval_denied`, `session_busy` and more. A command that timed out without knowing whether it took effect is never repeated automatically.
+Errors carry a code and a next step the agent can act on: `no_vehicle`, `no_adapter`, `no_communication`, `vcds_busy`, `vcds_unresponsive`, `stale_view`, `modal_blocked`, `incomplete_data`, `unknown_outcome`, `approval_required`, `approval_denied`, `session_busy` and more. A command that timed out without knowing whether it took effect is never repeated automatically.
 
-The bridge mends what it can by itself and says what it did. A `config.json` with a typo is moved to `config.broken.json` and the bridge starts with defaults. A setting of the wrong kind is skipped. A VCDS path that is gone, or points at another program, is replaced by the installed VCDS. A runs folder that cannot be made falls back to the default. `start` lists all of these under `config_warnings`. If someone deletes or edits the bridge's key or pid file while it runs, it writes them back. A program that connects to its pipe and says nothing no longer holds up other clients. A CLI argument mistake comes back as JSON with the usage, and `--ref`/`--address` work as well as the bare value. A runs folder deleted mid-session is made again, and a `vcdshelper.exe` that antivirus moved away is reported as `helper_missing` before VCDS opens.
+The bridge mends what it can by itself and says what it did. A `config.json` with a typo is moved to `config.broken.json` and the bridge starts with defaults. A setting of the wrong kind is skipped. A VCDS path that is gone, or points at another program, is replaced by the installed VCDS. A runs folder that cannot be made falls back to the default. `start` lists all of these under `config_warnings`. If someone deletes or edits the bridge's key or pid file while it runs, it writes them back. A program that connects to its pipe and says nothing no longer holds up other clients. A CLI argument mistake comes back as JSON with the usage, and `--ref`/`--address` work as well as the bare value. A runs folder deleted mid-session is made again, and a `vcdshelper.exe` that antivirus moved away is reported as `helper_missing` before VCDS opens. A runs folder that cannot be written at all sends that session's files to the temp folder, and `start` says so under `runs_notice`. A VCDS that stops answering for minutes is called `vcds_unresponsive`, and `stop` still closes it at once. A second copy of the bridge (another install, or another user account) will not attach to a VCDS the first one drives out of sight; it gets `session_busy`.
 
 Small local models are welcome too. The MCP tools take `"Start"` for `start`, `17` for `"17"`, and one string where a list or a selector belongs, but never read consent into a vague answer such as `"maybe"`. Answers come back as compact JSON, 14–46 % shorter than the indented default, which leaves more room in a small context window.
 

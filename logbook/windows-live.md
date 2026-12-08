@@ -196,6 +196,29 @@ Other things tried the same day:
 - A made-up ref for a screenshot or read: the helper refuses any window that is not the bound VCDS. The simulator did not, so it now does the same, and the tests can see it.
 - A ref too large for a window handle, or a 5000-digit channel number: a plain `bad_request` instead of a Python error.
 
+## Results a person can read, and a monkey
+
+An eighth pass changed how results come back, and then tried a new way to break the bridge.
+
+**Results.** Before, a scan came back as JSON with every module, and the agent had to make sense of it. Now a scan, a fault read, a port test and a readiness read also carry an `overview`, written for a person: the verdict first ("9 modules, 2 faults in 1 module, 1 not reachable, 98765 km"), a table of the faulty modules, and each fault as VCDS wrote it, with how often and when it was seen. Status bits such as `[00101111]` stay out of it. The HTML page in `report_file` holds the rest: every module, freeze frames and identification. Everything VCDS wrote is escaped, so a module description cannot put script on the page. If the disk is full, the page is skipped and the read still comes back.
+
+The agent is told to answer from the overview, mention the page once, and then ask once whether the user wants to see it in VCDS. `show 53` reopens VCDS on the user's screen at module 53's faults (0.9 s on real VCDS, no car); `hide` puts it back out of sight (1.0 s). A VCDS the user opened is never closed to do this.
+
+**A monkey.** Earlier passes tried one odd thing at a time. This one is a seeded random run on the simulator: a user who has never used a PC clicks any button, closes windows, types nonsense, closes VCDS and freezes it, while an agent sends random and often absurd calls, sometimes with a careless `user_confirmed`. After each step, every answer must be valid JSON with a known error code (never `internal_error`), nothing may be written unless that call said yes, and at the end the agent must get back to the main screen. Waits run on a virtual clock, so 400 runs of 80 steps take minutes. The first runs found two faults, both in the simulator, not the bridge: an emoji typed into a field could not be saved to a cp1252 log file, and a busy countdown hung on a window the user then closed. After those, 400 runs passed with 11 892 calls that worked and no broken promise. 40 of them run in the test suite.
+
+**Frozen, and doubled, on real VCDS** (26.9.0 out of sight, HEX-V2 plugged in, no car):
+
+| What was done | Before | Now |
+| --- | --- | --- |
+| VCDS suspended, then `status` and `inspect` | 1.5 s each, screen `busy` | the same |
+| VCDS suspended, click Options by its text | `not_found`, "no control matches Options" | `vcds_busy`: the button is there, VCDS does not answer |
+| VCDS suspended for good, then `back` | 151 s, then a bare `timeout` | 151 s (VCDS may be talking to the car), then `vcds_unresponsive`, which says that `stop` closes it |
+| VCDS suspended, then killed | – | `start` brought it back in 1.2 s |
+| A second bridge install starts while the first drives VCDS out of sight | attached to a VCDS it could not see, and said the user had opened it | `session_busy` in 4.9 s; the first bridge carried on |
+| The runs folder is a file, or cannot be written | `internal_error` on every `start` | files go to the temp folder; `start` says so in `runs_notice` |
+
+Two bridges on one VCDS the user can see is still possible: both see the same windows. It is rare, and the second one's clicks show up to the first as user activity.
+
 ## Versions
 
 `start` reports `vcds_version` and the version the bridge was tested on. `check-update` now also reads Ross-Tech's download page and reports the newest VCDS release (`vcds_latest_release`, `vcds_update_available`) next to the newest bridge release. It only reports: installing VCDS needs Administrator rights and the user's acceptance of Ross-Tech's license, so the user does that step. On 7 December 2026 the newest release was 26.9.0 (installer 87,639,664 bytes, signed by Ross-Tech, LLC); a 26.11.0.1 beta existed and was not used.

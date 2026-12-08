@@ -21,6 +21,7 @@ NEXT_STEPS = {
     "unsupported": "This operation is not supported for this control or screen.",
     "helper_failed": "The Win32 helper stopped. The session will restart it on the next call; inspect before acting.",
     "vcds_busy": "VCDS is busy talking to the car and its window does not answer. Wait a few seconds, then inspect again.",
+    "vcds_unresponsive": "VCDS has not answered for minutes. If a scan or read is still running in it, wait. Otherwise it is hung: vcds_session(action='stop') closes it (nothing is committed), then start.",
     "timeout": "VCDS did not reach the expected screen in time. Inspect the screen to see where it stopped.",
     "rejected": "VCDS or the control module rejected the change. Read the dialog text before trying anything else.",
     "access_denied": "VCDS runs as Administrator and the bridge cannot touch it. Ask the user to close the VCDS window (see user_action), then call vcds_session(action='start') again. Do not run the agent as Administrator to get around it.",

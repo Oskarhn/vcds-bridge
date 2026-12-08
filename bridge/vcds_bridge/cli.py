@@ -65,6 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("ref", nargs="?")
     _flag_alias(s, "ref")
     sub.add_parser("back", help="return to the main screen without committing anything")
+    s = sub.add_parser("show", help="put VCDS on the user's screen (on a module's fault codes with an address)")
+    s.add_argument("address", nargs="?")
+    _flag_alias(s, "address")
+    sub.add_parser("hide", help="run VCDS out of sight again")
     sub.add_parser("port-test", help="Options > Test: adapter vs. car power")
     s = sub.add_parser("autoscan", help="run, save and parse a full Auto-Scan")
     s.add_argument("--chassis")
@@ -133,6 +137,8 @@ def to_request(a: argparse.Namespace) -> tuple[str, dict]:
                          **({"vcds_exe": a.vcds_exe} if a.vcds_exe else {})}
     if c == "access":
         return "access", {"mode": a.mode}
+    if c in ("show", "hide"):
+        return "show", {"visible": c == "show", **({"address": a.address} if getattr(a, "address", None) else {})}
     if c == "inspect":
         return "inspect", {"screen": a.screen, "include_static": not a.no_static}
     if c == "act":

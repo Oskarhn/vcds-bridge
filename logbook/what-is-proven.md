@@ -98,6 +98,12 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | A click's result names the screen it opened, not the grey moment before it | live (Select: wrong → right) + virtual clock | `test_a_click_is_settled_on_the_next_screen_not_on_the_grey_moment_before_it` | not timed under Wine |
 | A window that opens during a wait is seen within 40 ms | live + virtual clock | `test_a_new_window_is_seen_within_a_poll_not_after_the_backoff` | not timed in the car |
 | Screenshots and reads only of the bound VCDS | helper (`owned()`) + simulator | `test_a_ref_that_is_not_vcds_is_neither_captured_nor_read` | – |
+| Scans and fault reads come with a plain overview and an HTML report; VCDS's text is escaped | unit tested + simulated | `test_reports.py` | not yet read back from a real car scan |
+| `show ADDR` / `hide` put VCDS on the user's screen at a module's faults and away again | live (no car) + simulated | `test_show_puts_vcds_on_screen_at_the_faults_and_hide_puts_it_away` | the fault list itself not shown live without a car |
+| Random user and agent (monkey): no `internal_error`, no write without a yes, back to main at the end | simulated, 400 seeds × 80 steps (40 in the suite) | `test_monkey.py` | simulator only |
+| VCDS suspended: `vcds_busy` for clicks, `vcds_unresponsive` after the busy budget, `stop` still works | live (NtSuspendProcess) + virtual clock | `test_a_selector_on_a_frozen_vcds_says_busy_not_missing`, `test_a_vcds_that_never_answers_is_named_and_stop_still_works` | not under Wine |
+| A second bridge install does not attach to a VCDS another drives out of sight | live (two LOCALAPPDATA folders) | `windows-live.md` | Windows only; two bridges on one visible VCDS still both drive it |
+| Runs folder that cannot be written: files go to the temp folder | unit tested | `test_a_runs_folder_that_cannot_be_written_moves_the_files_not_the_session` | – |
 
 ## Cross-cutting behaviour
 

@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import flows, notify
+from . import flows, notify, report
 from .approval import ApprovalBook, GuiApprover, ScriptedApprover
 from .config import Config, load_config
 from .errors import BridgeError
@@ -152,8 +152,15 @@ class Bridge:
                 if self.session:
                     self.session.reset_busy_budget()
                 res = fn(**args)
-                if mutating and self.session and isinstance(res, dict):
-                    if seen := self.session.user_activity():
+                sess = self.session  # read once: an emergency stop may clear it from another thread
+                if sess and isinstance(res, dict):
+                    try:
+                        res.update(report.attach(op, args, res, sess.run_dir, {
+                            "vcds_version": sess.vcds_version, "redact_vin": sess.redact_vin}))
+                    except Exception as e:  # noqa: BLE001 - the overview is a courtesy; it must never cost the read
+                        sess.log("report_failed", op=op, error=f"{type(e).__name__}: {e}")
+                if mutating and sess and isinstance(res, dict):
+                    if seen := sess.user_activity():
                         res["user_activity"] = seen
                 with self._lease_lock:
                     stopped_mid = (self._stop_epoch != epoch0)
@@ -279,6 +286,34 @@ class Bridge:
         self.session = new
         return True
 
+    def _open_session(self, begin, *, focus_back: bool = True) -> tuple[Session, dict]:
+        """Make a new session and run `begin(session)`. Registered while it starts, so an emergency stop in that
+        time stops it too; it becomes self.session only if no stop came in between."""
+        s = Session(self.cfg, helper=self.helper_factory() if self.helper_factory else None)
+        s.focus_back = focus_back
+        with self._lease_lock:
+            epoch0 = self._stop_epoch
+            self._starting_session = s
+        try:
+            info = begin(s)
+        except BridgeError:
+            with self._lease_lock:
+                if self._stop_epoch != epoch0:
+                    raise BridgeError("no_session", "session was stopped during start") from None
+            raise
+        finally:
+            with self._lease_lock:
+                if self._starting_session is s:
+                    self._starting_session = None
+        with self._lease_lock:
+            aborted = (self._stop_epoch != epoch0) or s.stopped
+            if not aborted:
+                self.session = s
+        if aborted:
+            s.stop(force=True)
+            raise BridgeError("no_session", "session was stopped during start")
+        return s, info
+
     @staticmethod
     def _require_main_screen(s: Session, what: str) -> None:
         s.snapshot(bump=False)
@@ -367,29 +402,7 @@ class Bridge:
             else:
                 s.stop()  # VCDS or the helper died: replace the dead session
             self.session = None
-        helper = self.helper_factory() if self.helper_factory else None
-        s = Session(self.cfg, helper=helper)
-        with self._lease_lock:
-            epoch0 = self._stop_epoch
-            self._starting_session = s
-        try:
-            info = s.attach(pid) if attach else s.start(visible=visible)
-        except BridgeError:
-            with self._lease_lock:
-                if self._stop_epoch != epoch0:
-                    raise BridgeError("no_session", "session was stopped during start") from None
-            raise
-        finally:
-            with self._lease_lock:
-                if self._starting_session is s:
-                    self._starting_session = None
-        with self._lease_lock:
-            aborted = (self._stop_epoch != epoch0) or s.stopped
-            if not aborted:
-                self.session = s
-        if aborted:
-            s.stop(force=True)
-            raise BridgeError("no_session", "session was stopped during start")
+        s, info = self._open_session(lambda s: s.attach(pid) if attach else s.start(visible=visible))
         if s.vcds_version is None:  # attaching skips the first snapshot that normally reads the version
             try:
                 s.snapshot(bump=False)
@@ -401,6 +414,8 @@ class Bridge:
         self._watch_for_user_opens(s)
         if saved_to:
             info["vcds_exe_saved_to"] = saved_to
+        if s.runs_fallback:
+            info["runs_notice"] = s.runs_fallback
         out = {"started": not attach and not info.get("attached_existing"), "redact_vin": s.redact_vin, "vcds_version": s.vcds_version,
                "tested_vcds_version": TESTED_VCDS_VERSION, **info}
         if s.vcds_version and s.vcds_version != TESTED_VCDS_VERSION:
@@ -512,7 +527,13 @@ class Bridge:
             if "include_hidden" in selector and not isinstance(selector["include_hidden"], bool):
                 raise BridgeError("bad_request", "selector.include_hidden must be a boolean")
             s.snapshot()
-            ref = resolve(s.screens, **selector).ref
+            try:
+                ref = resolve(s.screens, **selector).ref
+            except BridgeError as e:
+                busy = next((w for w in s.screens if w.screen_id == "busy"), None)
+                if e.code == "not_found" and busy:  # a hung window lists no controls: say so, not "not found"
+                    raise BridgeError("vcds_busy", f"'{busy.title}' does not answer window messages") from e
+                raise
             snapshot_id = s.generation
             fresh = True
         extra = {k: v for k, v in dict(text=text, index=index, vk=vk, x=x, y=y, double=double, id=id,
@@ -573,6 +594,39 @@ class Bridge:
 
     def op_back(self) -> dict:
         return flows.go_main(self._sess())
+
+    def op_show(self, address: str | None = None, visible: bool = True) -> dict:
+        """Put VCDS on the user's screen, on one module's fault codes if an address is given; or hide it again.
+        Windows cannot move a window to another desktop, so VCDS is reopened (from the main screen; nothing is
+        committed on the way back)."""
+        if not isinstance(visible, bool):
+            raise BridgeError("bad_request", "visible must be true or false")
+        if address is not None and not visible:
+            raise BridgeError("bad_request", "address goes with show, not hide")
+        s = self._sess()
+        if s.visible != visible:
+            if not s.started_by_us:
+                raise BridgeError("not_actionable", "this VCDS was opened by the user and is theirs to show or hide",
+                                  next_step="Tell the user where VCDS is; it is already a normal window.")
+            s.snapshot(bump=False)
+            if (act := s.active()) and act.screen_id in ("message", "session_log_close"):
+                # Never answer a dialog the user may be reading; plain screens are left with their own back buttons.
+                raise BridgeError("not_actionable", f"VCDS shows a dialog: '{act.title}'", dialog=act.summary(),
+                                  next_step="Tell the user what the dialog says and let them answer it, then try again.")
+            flows.go_main(s, fresh=True)
+            s.stop()
+            self.session = None
+            # They asked to see it: let it come to the front.
+            s, _ = self._open_session(lambda n: n.start(visible=visible), focus_back=not visible)
+            self._watch_for_user_opens(s)
+        if address is not None and visible:
+            flows.read_faults(s, address, freeze_frame=True)  # leaves the fault list open on screen
+        act = s.active()
+        out = {"visible": s.visible, "screen": act.summary() if act else None}
+        if visible:
+            out["note"] = ("VCDS is on the user's screen now. Tell them what it shows. Before you click anything "
+                           "else in it, say so: they are watching.")
+        return out
 
     # ------------------------------------------------------ diagnostics ops
     def op_port_test(self) -> dict:

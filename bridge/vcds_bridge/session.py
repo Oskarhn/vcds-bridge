@@ -39,6 +39,7 @@ IGNORED_CLASSES = {
 }
 RISK_ORDER = ["read", "navigate", "staging", "clear_codes", "write"]
 BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
+UNRESPONSIVE_S = 60.0  # busy at least this long within one wait, and still busy at its end: vcds_unresponsive
 PRESS_ENABLE_WAIT_S = 8.0  # how long a flow waits for a greyed-out VCDS button to come back
 SETTLE_POLL_S = 0.03  # top-level window checks after a click; they send VCDS no messages, so they cost it nothing
 QUICK_POLL_S = 0.04  # the same check between full snapshots in wait_for
@@ -222,9 +223,8 @@ class Session:
         self.stopped = False
         self.generation = 0
         self.screens: list[Screen] = []
-        self._run_dir = Path(cfg.runs_dir) / time.strftime("%Y%m%d-%H%M%S") / self.id
-        self._run_dir.mkdir(parents=True, exist_ok=True)
-        self._private_run_dir()
+        self.runs_fallback: str | None = None  # set when cfg.runs_dir could not be written
+        self._run_dir = self._make_run_dir(Path(cfg.runs_dir))
         self.started_by_us = False
         self.events: deque[dict] = deque(maxlen=500)
         self.adapter: dict | None = None
@@ -319,6 +319,7 @@ class Session:
                 return taken
             pid = running[-1]["pid"]
             info = self._bind(pid)
+            self._require_windows_here(pid)
             self.visible = True
             return {**info, "attached_existing": True, "visible": True,
                     "note": "VCDS was already open; attached to it instead"
@@ -337,6 +338,19 @@ class Session:
         if visible and self.focus_back:
             out["focus_returned"] = winproc.give_focus_back(before, self.pid or 0)
         return out
+
+    def _require_windows_here(self, pid: int, wait: float = 5.0) -> None:
+        """A VCDS whose windows are on no desktop we can see is driven out of sight by another vcds-bridge (another
+        install or a second copy). Attaching would leave this one blind, so refuse. A VCDS still opening gets a
+        moment to show its first window."""
+        deadline = time.monotonic() + wait
+        while not self.helper.call("windows", timeout=3).get("windows"):
+            if time.monotonic() >= deadline:
+                raise BridgeError("session_busy", f"VCDS (pid {pid}) is open, but out of sight: another vcds-bridge "
+                                  "is driving it", next_step=(
+                                      "Only one bridge can drive VCDS. Ask the user which agent should have it; the "
+                                      "other one calls vcds_session(action='stop') or its daemon is stopped."))
+            pause(0.2)
 
     def _take_over_hidden(self, pids: list[int]) -> dict | None:
         """A VCDS left on this bridge's hidden desktop by a daemon that died: follow it there and own it again.
@@ -495,6 +509,26 @@ class Session:
         except BridgeError:
             return False
         return any(p["pid"] == self.pid for p in procs)
+
+    def _make_run_dir(self, root: Path) -> Path:
+        """This session's folder under `root`. A runs folder that cannot be written (read-only, a synced or
+        protected folder, a full disk) costs the saved files their usual place, not the session: they go to the
+        temp folder instead, and start says where."""
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        try:
+            d = root / stamp / self.id
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / ".write-test"
+            probe.write_bytes(b"")
+            probe.unlink()
+        except OSError as e:
+            import tempfile
+            # mkdtemp: a fresh folder only this user can open (a shared /tmp cannot be pre-seeded with a link)
+            d = Path(tempfile.mkdtemp(prefix=f"vcds-bridge-runs-{stamp}-"))
+            self.runs_fallback = f"{root} cannot be written ({e.strerror or e}); this session saves to {d}"
+        self._run_dir = d
+        self._private_run_dir()
+        return d
 
     def _private_run_dir(self) -> None:
         if os.name != "nt":
@@ -843,6 +877,7 @@ class Session:
         # Full snapshots back off from 50 ms to `interval`; in between, the top-level windows are checked every
         # QUICK_POLL_S (no messages to VCDS), and a new or closed window gets a full snapshot at once.
         start = last = time.monotonic()
+        busy_for = 0.0
         deadline = start + timeout
         step = min(0.05, interval)
         due, windows = start, None
@@ -855,6 +890,7 @@ class Session:
                 if act and act.screen_id == "busy" and self._busy_budget > 0:
                     used = min(max(0.0, now - last), self._busy_budget)
                     self._busy_budget -= used
+                    busy_for += used
                     deadline += used
                 last, due = now, now + step * config.PACE
                 step = min(step * 1.5, interval)
@@ -864,8 +900,10 @@ class Session:
                 due = time.monotonic()
             windows = seen
         act = self.active()
-        raise BridgeError("timeout", f"waited {round(time.monotonic() - start)}s for {what}",
-                          active=act.summary() if act else None)
+        waited = round(time.monotonic() - start)
+        if act and act.screen_id == "busy" and busy_for >= UNRESPONSIVE_S:  # it never answered: say so plainly
+            raise BridgeError("vcds_unresponsive", f"VCDS has not answered for {waited}s (waiting for {what})")
+        raise BridgeError("timeout", f"waited {waited}s for {what}", active=act.summary() if act else None)
 
     # -------------------------------------------------------------- capture
     def capture(self, hwnd: int | None = None, name: str | None = None) -> dict:

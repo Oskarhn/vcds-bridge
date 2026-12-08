@@ -357,7 +357,7 @@ def open_module(sess: Session, address: str) -> dict:
         if res.screen_id == "message":
             _raise_for_message(sess, res, a)
     except BridgeError as e:
-        if e.code in ("no_communication", "timeout") and config.PACE > 0:
+        if e.code in ("no_communication", "timeout", "vcds_unresponsive") and config.PACE > 0:
             sess._module_cooldowns[a] = time.monotonic() + MODULE_COOLDOWN_S * config.PACE
         raise
     sess._module_cooldowns.pop(a, None)

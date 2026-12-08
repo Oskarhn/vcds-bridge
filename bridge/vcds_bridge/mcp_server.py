@@ -25,7 +25,7 @@ Bridge to Ross-Tech VCDS on this PC. Drive VCDS yourself; never ask the user to 
 
 Reading never changes the car, so read freely:
 1. Call vcds_session(action="start") directly (idempotent; returns full status).
-   - Screen: VCDS runs out of sight by default, so the user can use the PC as normal; nothing takes focus or sound. If they want to watch, start with visible=true (and false to hide again). They may click in VCDS too: on user_activity, inspect before acting, and pause and ask them if it keeps happening.
+   - Screen: VCDS runs out of sight by default, so the user can use the PC as normal; nothing takes focus or sound. If they want to watch, call vcds_session(action="show") (and "hide" to put it away). They may click in VCDS too: on user_activity, inspect before acting, and pause and ask them if it keeps happening.
    - VIN: saved locally on PC, masked in MCP by default. Ask once at session start if they want VIN hidden (default) or visible for this session (show_vin / hide_vin). Never post/commit a VIN online unless asked.
    - Version: start reports vcds_version and tested_vcds_version. Call check_update once per session; tell the user if a newer bridge or VCDS exists and offer to update (only on their yes). On 'version_notice' with no matching release, adapt via vcds_inspect + vcds_act.
 2. vcds_port_test: distinguishes USB adapter (interface_found) from car power (VBat/Vign). Pass on any battery_note before long reads or writes. On vcds_exited, start again.
@@ -33,6 +33,11 @@ Reading never changes the car, so read freely:
 4. Dig into relevant modules: vcds_module (faults/freeze frames/read), vcds_measure (use search= on large UDS channel lists; for live driving, poll snapshot and swap channels via select without reconnecting). Any other screen (Security Access, SRI, OBD-II, Applications, Long Coding): vcds_inspect + vcds_act + vcds_read.
 5. Explain findings so someone who is not a mechanic understands: what the part does, likely causes in order, what data rules out, and what needs physical inspection.
    Write replies and reports the Humanizer way (github.com/oskarhn/humanizer): keep every code, number, unit and doubt exact; lead with what matters; plain words, no filler or hype; never invent causes or certainty.
+
+Showing results (you steer this; the user should not need VCDS's screens):
+- Default: answer in chat, in the user's language, built on the result's `overview`: the verdict first, then each fault with its exact code, what the part does, what VCDS's status words mean, and what to do. Mention `report_file` once: the full report, tidy, to open in a browser or print.
+- Then ask once: would they like to see it in VCDS themselves? On yes: vcds_session(action="show", address=<module>) opens VCDS on their screen at that module's fault codes. If they prefer VCDS, keep showing it; "hide" puts it away.
+- Errors: say in one plain sentence what happened and what the user must do (user_action), if anything. Never only the error code.
 
 Writes (coding, adaptation, Basic Settings, Output Tests, clearing codes, Do It!/Go!/Start/Save):
 - Ask before each write (what, module, why). Only after the user says yes, pass user_confirmed=true. Never claim a yes the user did not give.
@@ -73,8 +78,8 @@ Text = Annotated[str, BeforeValidator(_text)]
 Texts = Annotated[list[str], BeforeValidator(_listed)]
 Snapshot = Annotated[int | None, BeforeValidator(_snapshot)]
 Selector = Annotated[dict[str, str], BeforeValidator(_selector)]
-SessionAction = Annotated[Literal["start", "attach", "stop", "back", "full_access", "ask", "show_vin", "hide_vin",
-                                  "check_update"], BeforeValidator(_word)]
+SessionAction = Annotated[Literal["start", "attach", "stop", "back", "show", "hide", "full_access", "ask", "show_vin",
+                                  "hide_vin", "check_update"], BeforeValidator(_word)]
 ActAction = Annotated[Literal["click", "set_text", "select", "check", "key", "mouse", "close", "command"],
                       BeforeValidator(_word)]
 ModuleAction = Annotated[Literal["open", "close", "faults", "read"], BeforeValidator(_word)]
@@ -171,15 +176,18 @@ def vcds_session(
     visible: bool | None = None,
     pid: int | None = None,
     vcds_exe: str | None = None,
+    address: Text | None = None,
 ) -> dict[str, Any]:
-    """Session control: start/attach/stop, back (to the main screen, commits nothing), full_access/ask, show_vin/hide_vin,
-    or check_update.
+    """Session control: start/attach/stop, back (to the main screen, commits nothing), show/hide (VCDS on the user's
+    screen; show with address opens that module's fault codes), full_access/ask, show_vin/hide_vin, or check_update.
     visible: true shows VCDS so the user can watch, false keeps it out of sight; omit for the user's setting.
     vcds_exe: full path of VCDS.EXE when start says it was not found; it is remembered."""
     if action == "stop":
         return call("stop")
     if action == "back":
         return call("back")
+    if action in ("show", "hide"):
+        return call("show", visible=action == "show", address=address)
     if action in ("full_access", "ask"):
         return call("access", mode="full" if action == "full_access" else "ask")
     if action in ("show_vin", "hide_vin"):

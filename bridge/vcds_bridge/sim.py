@@ -771,6 +771,7 @@ class FakeVcds:
                 L += ["Cannot be reached", ""]
                 continue
             L += [f"   Part No: 8K0 907 801 {a}", f"   Component: {m['name']}", f"   Coding: {self.coding[a]}",
+                  "   Shop #: WSC 00000        VCID: 0000000000000000000-0000", "   Serial number: 00000000000000",
                   "   Temperature: 9.0\u00b0C", ""]
             L += self.faults[a].splitlines() + [""]
         ad = sc["adapter"]

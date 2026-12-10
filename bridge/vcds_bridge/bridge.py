@@ -177,6 +177,7 @@ class Bridge:
                                                     {"vcds_version": sess.vcds_version, "session": sess.id}))
                     except Exception as e:  # noqa: BLE001 - the car book is a courtesy; it must never cost the read
                         sess.log("car_book_failed", op=op, error=f"{type(e).__name__}: {e}")
+                    res = report.for_agent(op, res)
                 if mutating and sess and isinstance(res, dict):
                     if seen := sess.user_activity():
                         res["user_activity"] = seen

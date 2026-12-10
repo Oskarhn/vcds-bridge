@@ -91,8 +91,19 @@ def test_schema_the_model_sees_is_unchanged_by_the_leniency():
     tools = {t.name: t for t in anyio.run(mcp_server.mcp.list_tools)}
     props = tools["vcds_module"].input_schema["properties"]
     assert props["action"]["enum"] == ["open", "close", "faults", "read"]
-    assert {"type": "string"} in props["address"]["anyOf"]
-    assert {"type": "integer"} in tools["vcds_act"].input_schema["properties"]["snapshot_id"]["anyOf"]
+    assert props["address"]["type"] == "string"
+    assert tools["vcds_act"].input_schema["properties"]["snapshot_id"]["type"] == "integer"
+
+
+def test_tool_schemas_carry_no_pydantic_noise_but_keep_every_argument():
+    import json
+    tools = anyio.run(mcp_server.mcp.list_tools)
+    text = json.dumps([t.input_schema for t in tools])
+    assert '"title"' not in text and '"null"' not in text
+    act = next(t for t in tools if t.name == "vcds_act").input_schema
+    assert act["required"] == ["action"] and act["properties"]["double"] == {"default": False, "type": "boolean"}
+    assert act["properties"]["selector"]["type"] == "object"
+    assert sum(len(json.dumps(t.input_schema, separators=(",", ":"))) for t in tools) < 3500
 
 
 @pytest.mark.parametrize("ref,hwnd", [("c12345", 12345), ("C12345", 12345), (" c 12345 ", 12345), ("12345", 12345)])

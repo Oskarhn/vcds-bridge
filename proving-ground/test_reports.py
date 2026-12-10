@@ -161,3 +161,14 @@ def test_a_fault_list_that_could_not_be_read_is_never_called_empty():
     assert "could not be read" in report.faults_overview(cut) and "no fault codes" not in report.faults_overview(cut)
     empty = {"address": "53", "faults": [], "complete": True, "declared_count": None, "no_faults_reported": True}
     assert report.faults_overview(empty).endswith("no fault codes stored.")
+
+
+def test_a_scan_answer_leaves_out_ids_no_diagnosis_needs_but_the_report_keeps_them(make_bridge):
+    # Live 2026-12-08 (19 modules): identification was 4.6k of 12k characters, mostly VCID, Shop # and serials.
+    b = make_bridge()
+    r = b.handle("autoscan", {})
+    ident = r["modules"]["53"]["identification"]
+    assert ident["Coding"] and ident["Component"] and ident["Part No"]
+    assert not {"VCID", "Shop #", "Serial number"} & set(ident)
+    page = Path(r["report_file"]).read_text(encoding="utf-8")
+    assert "VCID" in page and "Serial number" in page

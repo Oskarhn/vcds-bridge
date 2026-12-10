@@ -101,7 +101,34 @@ def tool(fn):
         text = json.dumps(res, ensure_ascii=False, separators=(",", ":"), default=str)
         return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=res)
     mcp.tool()(run)
+    try:  # the SDK has no public hook for this; if its insides change, the schema just stays as it was
+        registered = mcp._tool_manager._tools[fn.__name__]  # noqa: SLF001
+        registered.parameters = slim_schema(registered.parameters)
+    except (AttributeError, KeyError):
+        pass
     return fn
+
+
+def slim_schema(node: Any) -> Any:
+    """The schema every client sends the model on every turn, without what pydantic adds for no one: titles, and
+    `anyOf: [X, null]` with `default: null` for an optional argument (leaving it out already means none). The
+    whole tool list went from 8.8k to 6.2k characters (measured 2026-12-10). Arguments are still checked by
+    the function's own types."""
+    if isinstance(node, list):
+        return [slim_schema(x) for x in node]
+    if not isinstance(node, dict):
+        return node
+    out = {k: slim_schema(v) for k, v in node.items() if k != "title" or not isinstance(v, str)}
+    if "properties" in node:  # "title" there is an argument name, not pydantic's label
+        out["properties"] = {k: slim_schema(v) for k, v in node["properties"].items()}
+    kinds = out.get("anyOf")
+    if isinstance(kinds, list) and {"type": "null"} in kinds:
+        rest = [k for k in kinds if k != {"type": "null"}]
+        out.pop("anyOf")
+        if out.get("default", 0) is None:
+            out.pop("default")
+        out = {**(rest[0] if len(rest) == 1 else {"anyOf": rest}), **out}
+    return out
 
 
 def _client_id() -> str:

@@ -275,6 +275,24 @@ def html_report(op: str, args: dict, res: dict, meta: dict) -> str:
             f"</head><body>{''.join(body)}</body></html>")
 
 
+# What a scan's answer keeps of each module's identification. Live 2026-12-08, 19 modules: identification was
+# 4.6k of the answer's 12k characters, most of it VCID, Shop # (the licence's workshop code) and module serial
+# numbers, which no diagnosis needs and which identify the user. The report and raw_file keep everything.
+# A deny-list, not an allow-list: VCDS in German, French or Polish names the useful fields differently.
+NOT_FOR_AGENT = re.compile(r"^(?:VCID|VINID|Shop|Betriebs|Werkstatt|Atelier|Taller|Warsztat|Serial|Serien|Seriov|"
+                           r"N(?:o|r|º)\.? (?:de )?s[eé]rie|Numer seryjny)", re.I)
+
+
+def for_agent(op: str, res: dict) -> dict:
+    """The answer as the agent gets it, after the report and the car book were made from the full one."""
+    mods = res.get("modules") if op == "autoscan" else None
+    if not isinstance(mods, dict):
+        return res
+    lean = {a: {**m, "identification": {k: v for k, v in (m.get("identification") or {}).items() if not NOT_FOR_AGENT.match(k)}}
+            if isinstance(m, dict) else m for a, m in mods.items()}
+    return {**res, "modules": lean}
+
+
 def attach(op: str, args: dict, res: dict, run_dir: Path | None, meta: dict) -> dict:
     """overview, and report_file for scans and fault reads, for a successful result; {} when there is none."""
     if not res.get("ok", True):

@@ -90,6 +90,7 @@ def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False, abort: b
     for _ in range(max_steps):
         act = sess.active()
         if act is None:
+            sess.raise_if_closing()  # live (garage/pc-chaos.py): VCDS was closing or had just been killed
             raise BridgeError("no_session", "VCDS has no windows")
         if act.screen_id == "main":
             return {"ok": True, "path": path}

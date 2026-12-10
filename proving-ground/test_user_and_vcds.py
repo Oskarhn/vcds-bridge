@@ -252,3 +252,13 @@ def test_status_does_not_call_the_car_connected_once_vcds_is_gone(make_bridge):
     b.session.vcds_running = lambda: False
     st = b.handle("status", {})
     assert st["vcds_running"] is False and st["vehicle"]["state"] == "unknown", st
+
+
+def test_a_plain_start_keeps_vcds_on_screen_when_the_user_asked_to_see_it(make_bridge):
+    # Live 2026-12-10 (garage/pc-chaos.py): start with no arguments, as the agent calls it freely, closed the VCDS
+    # the user was watching and opened it again out of sight.
+    b = make_bridge()
+    b.session.visible = b.session.started_by_us = True  # as after vcds_session(action="show") on Windows
+    pid = b.session.pid
+    r = b.handle("start", {})
+    assert r.get("already_running") and b.session.visible and b.session.pid == pid, r

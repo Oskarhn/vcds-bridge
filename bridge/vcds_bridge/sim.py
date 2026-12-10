@@ -58,6 +58,7 @@ class Win:
         self.hwnd = 70000 + next(Win._ids) * 2
         self.title, self.controls, self.owner, self.cls = title, controls, owner, cls
         self.enabled = True
+        self.shown = True  # False: another program hid it (ShowWindow SW_HIDE)
         self.on_tick = None  # called on every helper call: lets a window change over time
 
 
@@ -123,6 +124,7 @@ class FakeVcds:
         self.after_push = None  # a second window that opens together with the next screen
         self.tickers: list = []  # pending after_busy countdowns, one step per helper call
         self.dead = False  # closed by the user: nothing it was doing goes on, no window comes back
+        self.lingers = 0  # process checks that still see VCDS after its windows are gone
         self.trips: dict = {}  # point name -> what the user does right there (see _trip and the hardware section)
         self.push(self.main())
 
@@ -805,20 +807,28 @@ class FakeVcds:
         if op == "ping":
             return {"ok": True, "version": "sim"}
         if op == "processes":
-            return {"ok": True, "processes": [{"pid": 4242, "exe": "VCDS.EXE"}] if self.windows else []}
+            alive = bool(self.windows) or self.lingers > 0
+            if not self.windows and self.lingers > 0:
+                self.lingers -= 1  # live: the process outlives its windows for a moment while it ends
+            return {"ok": True, "processes": [{"pid": 4242, "exe": "VCDS.EXE"}] if alive else []}
         if op == "bind":
             return {"ok": True, "bound_pid": a.get("pid")}
+        if op == "unhide":
+            for w in self.windows:
+                if w.hwnd == a.get("hwnd"):
+                    w.shown = True
+            return {"ok": True, "visible": True}
         if op == "windows":
             return {"ok": True, "windows": [{"hwnd": w.hwnd, "owner": w.owner, "title": w.title, "class": w.cls,
-                                             "visible": True, "enabled": w.enabled, "foreground": i == 0,
+                                             "visible": w.shown, "enabled": w.enabled, "foreground": i == 0,
                                              "rect": [0, 0, 700, 450]} for i, w in enumerate(self.windows)]}
-        if op == "snapshot":
+        if op == "snapshot":  # like the helper: visible windows only
             return {"ok": True, "windows": [{"hwnd": w.hwnd, "owner": w.owner, "title": w.title, "class": w.cls,
                                              "visible": True, "enabled": w.enabled, "foreground": i == 0,
                                              "rect": [0, 0, 700, 450], "busy": self.busy,
                                              "controls": [{**c.raw(w.hwnd), "text": ""} if self.busy
                                                           else c.raw(w.hwnd) for c in w.controls]}
-                                            for i, w in enumerate(self.windows)]}
+                                            for i, w in enumerate(x for x in self.windows if x.shown)]}
         if op == "tree":
             w = self.win(a["hwnd"])
             if not w:

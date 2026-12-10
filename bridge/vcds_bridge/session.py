@@ -44,6 +44,7 @@ BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
 UNRESPONSIVE_S = 60.0  # busy at least this long within one wait, and still busy at its end: vcds_unresponsive
 PRESS_ENABLE_WAIT_S = 8.0  # how long a flow waits for a greyed-out VCDS button to come back
 BUSY_PRESS_WAIT_S = 30.0  # as go_main waits for a busy VCDS
+HIDDEN_RECHECK_S = 0.8  # how long VCDS's windows must stay hidden before the bridge calls it another program's doing
 SETTLE_POLL_S = 0.03  # top-level window checks after a click; they send VCDS no messages, so they cost it nothing
 QUICK_POLL_S = 0.04  # the same check between full snapshots in wait_for
 # Live 26.9.0, Select: the main window greys out at 254 ms and the next window shows at 376 ms. While no VCDS window
@@ -221,6 +222,7 @@ class Session:
         self.display: Display | None = None
         self.visible: bool = cfg.visible
         self.desktop = None  # winproc.HiddenDesktop when VCDS runs out of sight on Windows
+        self._starting = False  # while waiting for VCDS's main screen: its windows are hidden on purpose
         self.watcher = None  # watch.OpenWatcher: notices the user opening VCDS while it is hidden
         self.focus_back = True  # visible start: give focus back to the user's window (not when they asked for VCDS)
         self.vcds_proc: subprocess.Popen | None = None
@@ -443,6 +445,13 @@ class Session:
                 "run_dir": str(self.run_dir)}
 
     def _wait_main(self, deadline: float) -> bool:
+        self._starting = True
+        try:
+            return self._wait_main_screen(deadline)
+        finally:
+            self._starting = False
+
+    def _wait_main_screen(self, deadline: float) -> bool:
         step = 0.2
         while time.time() < deadline:
             try:
@@ -458,8 +467,11 @@ class Session:
                 main = next((s for s in screens if s.screen_id == "main"), None)
                 if main and (not main.controls or any(c.kind == "push" and c.enabled for c in main.controls)):
                     return True
-            except BridgeError:
-                pass
+            except BridgeError as e:
+                # Live (garage/pc-chaos.py): Esc closed VCDS as it came up, and this wait ran its full 60 s.
+                if e.code == "vcds_exited":
+                    raise BridgeError("vcds_exited", "VCDS closed again while it was starting (a key press or "
+                                      "another program may have closed it)") from None
             pause(step)
             step = min(step * 1.5, 0.5)
         return False
@@ -510,11 +522,36 @@ class Session:
 
     def vcds_running(self) -> bool:
         """Whether the bound VCDS.EXE still exists (the helper can outlive it)."""
+        return bool(self._vcds_listed())
+
+    def _vcds_listed(self) -> bool | None:
+        """True / False: VCDS is or is not in the process list. None: the list could not be had (helper gone)."""
         try:
             procs = self.call("processes", name="VCDS.EXE").get("processes", [])
         except BridgeError:
-            return False
+            return None
         return any(p["pid"] == self.pid for p in procs)
+
+    def raise_if_closing(self, wait_s: float = 5.0) -> None:
+        """Live 2026-12-10 (garage/pc-chaos.py): VCDS closed (X, Alt+F4, Esc) or killed just before or during a
+        call. Its windows were gone while the process was still ending (VCDS takes a few seconds to let go of the
+        interface), so the answer was not_found, stale_view or no_session. With no VCDS window left at all (a
+        hidden one is shown again or named before this), wait for the process: if it ends, say vcds_exited."""
+        if not self.pid:
+            return
+        try:
+            if any(w.get("visible", True) and w["class"].lower() not in IGNORED_CLASSES
+                   for w in self.call("windows")["windows"]):
+                return  # VCDS is still there: the error stands as it is (Windows' own input windows do not count)
+        except BridgeError:
+            return
+        end = time.monotonic() + wait_s
+        while True:
+            if self._vcds_listed() is False:
+                raise BridgeError("vcds_exited", f"VCDS (pid {self.pid}) was closed")
+            if time.monotonic() >= end:
+                return
+            pause(0.25)
 
     def _make_run_dir(self, root: Path) -> Path:
         """This session's folder under `root`. A runs folder that cannot be written (read-only, a synced or
@@ -580,7 +617,12 @@ class Session:
         self.helper_calls += 1
         r = self.helper.call(op, timeout=timeout, **args)
         if not r.get("ok"):
-            raise BridgeError(r.get("error", "helper_failed"), r.get("message", ""))
+            code = r.get("error", "helper_failed")
+            # Live 2026-12-10 (garage/pc-chaos.py): VCDS closed during a port test came back as stale_view
+            # "window no longer exists". The window is gone because VCDS is: say that.
+            if code == "stale_view" and op not in ("processes", "windows"):
+                self.raise_if_closing()
+            raise BridgeError(code, r.get("message", ""))
         return r
 
     # -------------------------------------------------------------- snapshot
@@ -607,8 +649,9 @@ class Session:
 
     def snapshot(self, *, bump: bool = True) -> "Session":
         wins = self._fetch_windows_with_controls()
-        if not wins and self.pid and not self.vcds_running():  # checked only when nothing is on screen
+        if not wins and self.pid and self._vcds_listed() is False:  # checked only when nothing is on screen
             raise BridgeError("vcds_exited", f"VCDS (pid {self.pid}) has exited")
+        wins = self._unless_hidden(wins)
         screens: list[Screen] = []
         disabled = {w["hwnd"] for w in wins if not w["enabled"]}
         for w in wins:
@@ -662,6 +705,44 @@ class Session:
             self.generation += 1
         self.screens = screens
         return self
+
+    def _unless_hidden(self, wins: list[dict]) -> list[dict]:
+        """Live 2026-12-10 (garage/pc-chaos.py): another program hid VCDS's window (ShowWindow SW_HIDE). The
+        snapshot lists visible windows only, so every control looked missing and a click said not_found. Only
+        when nothing of VCDS is visible: look at all its windows. On the bridge's own desktop nobody sees VCDS,
+        so the helper (which runs there) shows it again without focus. On the user's screen it is their window:
+        say what happened."""
+        def hidden_now() -> list[dict]:
+            return [w for w in self.call("windows")["windows"] if not w.get("visible", True)
+                    and w["title"].startswith("VCDS") and w["class"].lower() not in IGNORED_CLASSES]
+        if self._starting or not self.pid or any(w.get("visible", True) and w["class"].lower() not in
+                                                 IGNORED_CLASSES for w in wins):
+            return wins  # a starting VCDS makes its windows hidden first: that is VCDS, not another program
+        if not hidden_now():
+            return wins
+        pause(HIDDEN_RECHECK_S)  # a closing VCDS hides its windows too, then ends: only a hide that lasts counts
+        wins = self._fetch_windows_with_controls()
+        if any(w.get("visible", True) and w["class"].lower() not in IGNORED_CLASSES for w in wins):
+            return wins
+        if self._vcds_listed() is False:
+            raise BridgeError("vcds_exited", f"VCDS (pid {self.pid}) has exited")
+        hidden = hidden_now()
+        if not hidden:
+            return wins
+        titles = ", ".join(repr(w["title"]) for w in hidden[:3])
+        if self.visible or not (self.cfg.backend == "sim" or self.cfg.native_windows):
+            raise BridgeError("window_hidden", f"VCDS still runs, but another program hid its window ({titles})")
+        try:
+            for w in hidden:
+                self.call("unhide", hwnd=w["hwnd"])
+        except BridgeError as e:  # a helper older than 0.7.1 has no unhide
+            raise BridgeError("window_hidden", f"VCDS still runs, but its window is hidden ({titles}) and could "
+                              f"not be shown again ({e.code})") from None
+        self.log("vcds_window_unhidden", windows=titles)
+        wins = self._fetch_windows_with_controls()
+        if not any(w.get("visible", True) for w in wins):
+            raise BridgeError("window_hidden", f"VCDS still runs, but its window stays hidden ({titles})")
+        return wins
 
     def active(self) -> Screen | None:
         """Topmost enabled VCDS screen (Z-order from EnumWindows: first is topmost).
@@ -880,6 +961,8 @@ class Session:
         try:
             c = resolve(self.screens, text=text, kind=kind, screen=screen, context=context)
         except BridgeError as e:
+            if e.code == "not_found":
+                self.raise_if_closing()
             if e.code != "not_found" or not any(w.screen_id == "busy" for w in self.screens):
                 raise
             # A busy VCDS shows no control texts (it does not answer WM_GETTEXT): wait for it to answer again
@@ -961,6 +1044,7 @@ class Session:
             act = self.active()
             hwnd = act.hwnd if act else None
         if not hwnd:
+            self.raise_if_closing()  # live (pc-chaos): VCDS killed just before a screenshot
             raise BridgeError("no_session", "no VCDS window to capture")
         stem = name or f"cap-{int(time.time() * 1000)}"
         bmp = self.run_dir / f"{stem}.bmp"

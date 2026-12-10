@@ -418,10 +418,10 @@ class Bridge:
     def op_start(self, visible: bool | None = None, attach: bool = False, pid: int | None = None,
                  vcds_exe: str | None = None) -> dict:
         saved_to = self._use_vcds_exe(vcds_exe) if vcds_exe else None
-        if visible is None:
-            visible = bool(self.cfg.visible)
         if self.session:
             s = self.session
+            if visible is None:  # live (garage/pc-chaos.py): a plain start on a VCDS the user watched reopened it
+                visible = s.visible  # out of sight; start is called freely, so it keeps what was chosen
             if s.helper and s.helper.alive and s.vcds_running():
                 if visible == s.visible or not s.started_by_us:
                     return {"already_running": True, **self.op_status()}
@@ -430,6 +430,8 @@ class Bridge:
             else:
                 s.stop()  # VCDS or the helper died: replace the dead session
             self.session = None
+        if visible is None:
+            visible = bool(self.cfg.visible)
         s, info = self._open_session(lambda s: s.attach(pid) if attach else s.start(visible=visible))
         if s.vcds_version is None:  # attaching skips the first snapshot that normally reads the version
             try:
@@ -579,6 +581,8 @@ class Bridge:
                 busy = next((w for w in s.screens if w.screen_id == "busy"), None)
                 if e.code == "not_found" and busy:  # a hung window lists no controls: say so, not "not found"
                     raise BridgeError("vcds_busy", f"'{busy.title}' does not answer window messages") from e
+                if e.code == "not_found":
+                    s.raise_if_closing()
                 raise
             snapshot_id = s.generation
             fresh = True

@@ -22,7 +22,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define HELPER_VERSION "0.7.0"
+#define HELPER_VERSION "0.7.1"
 #define MSG_TIMEOUT_MS 1500
 
 static DWORD g_pid = 0;
@@ -955,6 +955,17 @@ static void op_close(const char *line) {
     ok_simple(",\"delivery\":\"posted\"");
 }
 
+/* 0.7.1: another program hid VCDS's window (SW_HIDE). The helper runs on the bridge's desktop, so it can show it
+ * there again without focus; the bridge's own thread cannot (it is on the user's desktop). */
+static void op_unhide(const char *line) {
+    HWND h = hwnd_arg(line);
+    if (!owned(h)) { reply_error("stale_view", "window no longer exists"); return; }
+    if (GetAncestor(h, GA_ROOT) != h) { reply_error("bad_request", "not a top-level window"); return; }
+    ShowWindowAsync(h, SW_SHOWNOACTIVATE);  /* async: a hung VCDS must not hang the helper */
+    Sleep(150);
+    ok_simple(IsWindowVisible(h) ? ",\"visible\":true" : ",\"visible\":false");
+}
+
 static void op_menu(const char *line) {
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "window no longer exists"); return; }
@@ -1260,6 +1271,7 @@ int main(void) {
         else if (!wcscmp(op, L"key")) op_key(line);
         else if (!wcscmp(op, L"mouse")) op_mouse(line);
         else if (!wcscmp(op, L"close")) op_close(line);
+        else if (!wcscmp(op, L"unhide")) op_unhide(line);
         else if (!wcscmp(op, L"menu")) op_menu(line);
         else if (!wcscmp(op, L"capture")) op_capture(line);
         else if (!wcscmp(op, L"msaa")) op_msaa(line);

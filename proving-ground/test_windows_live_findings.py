@@ -489,3 +489,74 @@ def test_a_gateway_list_the_gateway_does_not_answer_is_no_vehicle_not_unsupporte
     e = _gateway_list_failure("Function not supported by the gateway.")
     assert e.code == "no_vehicle" and "ignition" in e.to_dict()["next_step"]
     assert _gateway_list_failure("").code == "no_communication"
+    # Live 2026-12-10: the same words with no HEX-V2 plugged in at all. Windows seeing none settles it.
+    e = _gateway_list_failure("Please Wait... Function not supported by the gateway.", no_interface=True)
+    assert e.code == "no_adapter" and e.details["next_step"]
+    assert _gateway_list_failure("Function not supported by the gateway.").code == "no_vehicle"
+
+
+def test_a_vcds_window_another_program_hid_comes_back_out_of_sight_and_is_named_on_screen(make_bridge):
+    # Live 2026-12-10 (garage/pc-chaos.py): a tool hid VCDS's window; a click then said "no control matches
+    # 'Options'". On the bridge's own desktop it is shown again; on the user's screen the answer says what happened.
+    b = make_bridge()
+    b.handle("start", {})
+    sess = b.session
+    for w in sess.helper.vcds.windows:
+        w.shown = False
+    r = b.handle("act", {"action": "click", "selector": {"text": "Options", "screen": "main"}})
+    assert r["ok"], r
+    assert any(e.get("event") == "vcds_window_unhidden" for e in b.handle("events", {"last": 50})["events"])
+    b.handle("back", {})
+    sess.visible = True
+    for w in sess.helper.vcds.windows:
+        w.shown = False
+    r = b.handle("inspect", {})
+    assert r["error"] == "window_hidden" and r["next_step"], r
+
+
+def test_a_click_on_a_vcds_that_is_closing_says_it_closed_not_that_the_button_is_missing(make_bridge):
+    # Live 2026-12-10 (garage/pc-chaos.py): Alt+F4 on VCDS just before the agent clicked Options gave not_found.
+    b = make_bridge()
+    b.handle("start", {})
+    vcds = b.session.helper.vcds
+    vcds.lingers = 2  # still listed for the snapshot and the first look
+    vcds.close_all()
+    r = b.handle("act", {"action": "click", "selector": {"text": "Options", "screen": "main"}})
+    assert r["error"] == "vcds_exited", r
+
+
+def test_a_window_gone_with_vcds_is_vcds_exited_not_a_stale_view(make_bridge):
+    # Live 2026-12-10 (garage/pc-chaos.py): VCDS closed during a port test gave stale_view; killed before a
+    # screenshot gave no_session.
+    b = make_bridge()
+    b.handle("start", {})
+    sess = b.session
+    hwnd = sess.helper.vcds.windows[0].hwnd
+    sess.helper.vcds.close_all()
+    try:
+        sess.call("click", hwnd=hwnd, id=1)
+    except Exception as e:  # noqa: BLE001
+        assert getattr(e, "code", None) == "vcds_exited", e
+    else:
+        raise AssertionError("a click on a closed VCDS succeeded")
+    assert b.handle("screenshot", {})["error"] == "vcds_exited"
+
+
+def test_vcds_closing_while_it_starts_ends_the_wait_at_once(make_bridge, monkeypatch):
+    # Live 2026-12-10 (garage/pc-chaos.py): Esc closed VCDS as it came up; start waited 60 s for a main screen.
+    import time as _time
+    from vcds_bridge.errors import BridgeError
+    b = make_bridge()
+    sess = b.session
+
+    def gone(*a, **k):
+        raise BridgeError("vcds_exited", "VCDS (pid 1) has exited")
+    monkeypatch.setattr(sess, "snapshot", gone)
+    t0 = _time.monotonic()
+    try:
+        sess._wait_main(_time.time() + 60)
+    except BridgeError as e:
+        assert e.code == "vcds_exited" and "while it was starting" in e.message
+    else:
+        raise AssertionError("waited on a VCDS that had closed")
+    assert _time.monotonic() - t0 < 5

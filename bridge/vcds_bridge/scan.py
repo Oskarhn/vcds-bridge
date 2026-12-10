@@ -17,12 +17,14 @@ from .nav import (
     _big_text,
     _dismiss,
     _message_text,
+    _no_adapter_hint,
     _raise_for_message,
     _results_listbox,
     _screen_text,
     _stable_text,
     _wait_screen,
     go_main,
+    port_test,
 )
 
 # ---------------------------------------------------------------- auto-scan
@@ -53,14 +55,31 @@ def _new_files(dirs: list[Path], since: float, suffix: str) -> list[Path]:
     return [p for _, p in out]
 
 
-def _gateway_list_failure(msg: str) -> BridgeError:
+def _gateway_list_failure(msg: str, no_interface: bool = False) -> BridgeError:
     """Live 2026-12-08: the same gateway that listed 24 modules earlier said "Function not supported by the
     gateway." once the car's bus had gone quiet (ignition still on, 12.05 V). That is a gateway not answering,
-    as in an Auto-Scan, so it is no_vehicle, not a car that cannot do this."""
+    as in an Auto-Scan, so it is no_vehicle, not a car that cannot do this. Live 2026-12-10: VCDS says the same
+    with no HEX-V2 on USB at all. When VCDS's own port test then finds no interface, that is the answer."""
+    if no_interface:
+        return BridgeError("no_adapter", msg or "no interface", **_no_adapter_hint())
     if "not supported" in msg.lower():
         return BridgeError("no_vehicle", msg, note="VCDS says this when the gateway does not answer (car asleep, "
                            "ignition just switched); only on cars without a CAN gateway does it mean what it says")
     return BridgeError("no_communication", msg or "no modules returned by Gateway Installation List")
+
+
+def _no_interface(sess: Session) -> bool:
+    """Whether a failed gateway list is a missing interface. Windows seeing no HEX-V2 on USB is only a hint (a
+    HEX-NET or another interface is not on that list), so VCDS's port test, about 2 s, settles it."""
+    if sess.cfg.backend == "sim":  # the simulator has no USB; the PC running it may well have none
+        return False
+    from .usbprobe import adapter_on_usb
+    if adapter_on_usb() is not False:
+        return False
+    try:
+        return port_test(sess)["interface_found"] is False
+    except BridgeError:
+        return False
 
 
 def gateway_list(sess: Session) -> dict:
@@ -82,7 +101,8 @@ def gateway_list(sess: Session) -> dict:
                            "ok": st.upper().startswith("OK")})
     go_main(sess, fresh=True, abort=True)  # our own list: never refused as a scan the bridge did not start
     if not status:
-        raise _gateway_list_failure(" ".join(ln.strip() for ln in text.splitlines() if ln.strip())[:300])
+        raise _gateway_list_failure(" ".join(ln.strip() for ln in text.splitlines() if ln.strip())[:300],
+                                    _no_interface(sess))
     malfunctions = [m for m in status if not m["ok"]]
     return {"ok": True, "source": "control_text", "module_count": len(status),
             "malfunction_count": len(malfunctions), "malfunctions": malfunctions, "status_list": status}

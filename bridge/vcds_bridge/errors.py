@@ -19,6 +19,8 @@ NEXT_STEPS = {
     "not_actionable": "The control is hidden or disabled on the current screen.",
     "not_found": "No control matched. Inspect the screen to see what is available.",
     "unsupported": "This operation is not supported for this control or screen.",
+    "scan_running": "VCDS is running an Auto-Scan this call did not start (one left by a stopped bridge, or started by the user). Wait 1-2 minutes, then call again; vcds_session(action='stop') aborts it instead.",
+    "daemon_lost": "The bridge's background process stopped mid-call (closed, crashed or killed); VCDS may still be doing what was asked, an Auto-Scan for example. vcds_session(action='start') takes over that VCDS and refuses to break into a running Auto-Scan. The outcome is unknown: read before you change.",
     "helper_failed": "The Win32 helper stopped. The session will restart it on the next call; inspect before acting.",
     "vcds_busy": "VCDS is busy talking to the car and its window does not answer. Wait a few seconds, then inspect again.",
     "vcds_unresponsive": "VCDS has not answered for minutes. If a scan or read is still running in it, wait. Otherwise it is hung: vcds_session(action='stop') closes it (nothing is committed), then start.",
@@ -46,3 +48,9 @@ class BridgeError(Exception):
              "next_step": NEXT_STEPS.get(self.code, "")}
         d.update(self.details)
         return d
+
+
+def daemon_lost() -> BridgeError:
+    """The connection to the daemon broke during a call (live 2026-12-08: the daemon was killed mid Auto-Scan)."""
+    return BridgeError("daemon_lost", "lost connection to the bridge daemon mid-call; the outcome is unknown, "
+                                      "check status before repeating")

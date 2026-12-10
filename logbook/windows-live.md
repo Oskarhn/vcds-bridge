@@ -219,6 +219,58 @@ The agent is told to answer from the overview, mention the page once, and then a
 
 Two bridges on one VCDS the user can see is still possible: both see the same windows. It is rare, and the second one's clicks show up to the first as user activity.
 
+## The second session in the car (8 December)
+
+Everything from the six commits since the first car session, run against the Passat B7 on the charger: ignition on, engine running for phases 2–3, then off. The car stood still, so driving is still to come. The full Norwegian plan and running notes are in [`testplan-bil-2026-12.md`](testplan-bil-2026-12.md).
+
+| What | Result |
+| --- | --- |
+| Full Auto-Scan | 89.4 s, 24 modules, 6 faults, `export_matches_screen` true; a later one 91.8 s |
+| Fault codes 01, 03, 09, 17, 19, 37, 42 | all read; overview and report filed in the car book |
+| Readiness (UDS), Advanced ID | after a fix (F1 below): readiness 3/5, Advanced ID 49 lines |
+| Gateway Installation List | 4.7 s, 24 modules, 3 malfunctions; not filed as a full scan |
+| Live data, engine running | select 0.9 s, snapshot 0.3–0.4 s; 265 of 266 snapshots over 15 min (median 59 ms); logs of 30 s (65 samples) and 2 × 2 min (364, 361) |
+| Adaptation 09 ch 31: 3 → 4 → 3 | `verified` in 4.8 s; the journal has the intent before and the result after; replaying a used plan: `approval_invalidated` |
+| Coding 53, same value written | "Coding accepted", `verified` |
+| Output test 17 (segment test) | ran, stopped, back on the main screen; 90 s run with VCDS shown: 111 s in all |
+| `show 19` / `hide` | VCDS on screen at 19's faults, and away again |
+
+**Found and fixed, each with a regression test:**
+
+| # | In the car | Now |
+| --- | --- | --- |
+| F1 | The UDS Readiness dialog has Save / Set Readiness / Go Back. Its button ids (1–3) made the bridge read it as a message box with OK/Cancel/Abort, and it could not get out | a real message box is known by its label ids 65535/20; other dialogs keep their own button names |
+| F2 | With a car, VCDS takes ~1.5 s to read the gateway before the module list opens; a raw `act click Select` said "main" | a click on the main screen waits up to 4 s for the window it opens |
+| F3 | `measure log` ignored `--channel`, and a log of no channels came back `ok` with 0 samples | the channels are picked first; an empty log is `incomplete_data` |
+| F4 | After a restart the car was unknown until an Auto-Scan, so its files went to *Car not identified yet* | the VIN is read from the module list's title; files saved before it was known move into the car's folder in the same session |
+| F5 | (the owner's wish) two cars of the same model must be told apart | folder `VW Passat 2012 - <VIN>`; the VIN shows in the car book's pages, masked for the agent |
+| F6 | Clicking a notification did nothing | it opens the report, or the car's folder |
+| F7 | VCDS was busy for 1.5 s after a channel pick; the bridge said live data was not open and opened the module again (25 s). This was also why live data seemed to close by itself while driving | live data waits up to 10 s while VCDS is busy |
+| F8 | A stopped output test came back `unverified` with a misleading note | stopped is `verified` |
+| F9 | The first Select on a VCDS just started on the user's screen was lost; a change waited 35 s and failed | after 10 s with no module list, Select is clicked once more (seen again live: the retry saved the next run) |
+| F10 | An Auto-Scan running in VCDS without the bridge (its daemon killed, or started by the user) was cut short at 53 s: the bridge pressed Done, Go Back on a module's fault list and then Close | `scan_running`: nothing is touched until it ends. Live: 19 calls refused during a scan, which ran its full 90 s |
+| F11 | `measure log --seconds -5` opened module 01 and live data before refusing the length | checked before VCDS is touched |
+| F12 | A daemon killed mid-call was reported as "the Win32 helper stopped" | `daemon_lost`, which says VCDS may still be at work |
+| F13 | When the car went quiet, the gateway list's "Function not supported by the gateway." came back as `unsupported` | `no_vehicle`, with a note |
+| F14 | Same quiet car: every module took 61 s and said only "No Response from Controller!", as if that one module were missing | when the module list itself took 20 s or more, the answer carries `bus_quiet: true` and says to let the car sleep and wake it |
+| F15 | `status` still called the car connected after VCDS had closed | `unknown` once VCDS is gone |
+| F16 | The test suite's dummy `VCDS.EXE` in a temp folder was taken for the user opening VCDS (nine times today) | the watcher matches the configured VCDS path, not just the file name |
+| F17 | `act click` on "Auto-Scan" was ambiguous: the button sits in a frame of the same name | a frame never wins over a control of the same name |
+| F18 | The per-call helper count came out negative (down to −3670) when `start`, `show` or `hide` replaced the session | a new session counts from zero |
+
+**Disturbances, done on purpose:**
+
+- VCDS closed with X: `vcds_exited` in 0.2 s, with the right next step.
+- VCDS suspended during a read: `vcds_unresponsive` after 151 s; 4 s after it was resumed, the next read worked.
+- Daemon killed during an Auto-Scan: the client got an error at once, VCDS went on scanning alone, and `start` took that VCDS over (then F10).
+- 40 `status` calls at once: all 40 answered in 3.2 s.
+- Two clients at once: the second got `session_busy`; nothing ran twice.
+- Nonsense arguments (address `ZZ` and `999`, −5 s, broken JSON, unknown plan): all `bad_request` (then F11).
+- Car folder moved into `Kunder\` and renamed: found again, the new name kept.
+- Broken `config.json`: moved aside to `config.broken.json`, defaults used, a warning in `start`.
+
+**The car went quiet.** About 15:36, after several hours with the ignition on and the battery at 12.0 V on a maintainer, no module answered any more: the module list took 33 s, every module said "No Response from Controller!", and the gateway list said "Function not supported by the gateway.". The port test still read ignition on and 12.05 V, and neither an ignition cycle, a VCDS restart nor a short unplug brought the bus back. The tests that need the car awake (VCDS minimised, the HEX-V2 pulled during reads and writes, ignition off mid-scan, an agent over MCP) moved to the next session's list in the plan.
+
 ## Versions
 
 `start` reports `vcds_version` and the version the bridge was tested on. `check-update` now also reads Ross-Tech's download page and reports the newest VCDS release (`vcds_latest_release`, `vcds_update_available`) next to the newest bridge release. It only reports: installing VCDS needs Administrator rights and the user's acceptance of Ross-Tech's license, so the user does that step. On 7 December 2026 the newest release was 26.9.0 (installer 87,639,664 bytes, signed by Ross-Tech, LLC); a 26.11.0.1 beta existed and was not used.

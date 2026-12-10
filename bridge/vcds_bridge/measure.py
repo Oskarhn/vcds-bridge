@@ -32,9 +32,21 @@ from .scan import (
 
 # ---------------------------------------------------------- measuring values
 
+BUSY_WAIT_S = 10.0
+
+
+def _snapshot_when_answering(sess: Session) -> None:
+    """A snapshot in which every VCDS window answered. Live 2026-12-08: VCDS did not answer for 1.5 s during live
+    data; its AMV window then read as "busy", and the bridge said AMV was not open and reopened the module (25 s)."""
+    sess.snapshot()
+    if any(x.screen_id == "busy" for x in sess.screens):
+        sess.wait_for(lambda s: not any(x.screen_id == "busy" for x in s.screens) and s, BUSY_WAIT_S,
+                      interval=0.2, what="VCDS to answer")
+
+
 def amv_open(sess: Session, address: str) -> Screen:
     a = addr(address)
-    sess.snapshot()
+    _snapshot_when_answering(sess)
     if sess.current_module.get("address") == a and sess.find("amv") and sess.find("amv_selector"):
         return sess.find("amv")  # already open on this module: keep its channel selection
     _to_controller(sess, a)
@@ -395,7 +407,7 @@ def amv_select(sess: Session, channels: list[str]) -> dict:
     """Make exactly these channels (by loc like '003-1' or by name) the checked ones; read back the state."""
     if not channels or len(channels) > AMV_MAX_CHANNELS:
         raise BridgeError("bad_request", f"give 1..{AMV_MAX_CHANNELS} channels")
-    sess.snapshot()
+    _snapshot_when_answering(sess)
     ref, chans, _ = _read_channels(sess)
     want = set()
     for key in channels:
@@ -437,11 +449,15 @@ def amv_select(sess: Session, channels: list[str]) -> dict:
     return out
 
 
-def measure_log(sess: Session, seconds: float = 10.0) -> dict:
-    """Log the currently selected AMV channels via Log -> Start/Stop; parse the CSV VCDS writes."""
+def check_log_seconds(seconds: float) -> None:
     if not 0.05 <= float(seconds) <= 600.0:
         raise BridgeError("bad_request", "seconds must be between 0.05 and 600")
-    sess.snapshot()
+
+
+def measure_log(sess: Session, seconds: float = 10.0) -> dict:
+    """Log the currently selected AMV channels via Log -> Start/Stop; parse the CSV VCDS writes."""
+    check_log_seconds(seconds)
+    _snapshot_when_answering(sess)
     if sess.find("amv") is None:
         raise BridgeError("bad_request", "AMV is not open: give address= (the module) and the bridge opens it")
     dirs = _logs_dirs(sess)
@@ -486,13 +502,20 @@ def measure_log(sess: Session, seconds: float = 10.0) -> dict:
         n0 = before.get("sample_count", 0)
         parsed = {**full, "samples": full.get("samples", [])[n0:],
                   "sample_count": full.get("sample_count", 0) - n0}
+    if not parsed.get("sample_count"):
+        # Live 2026-12-08: after a restart AMV opens with no channels, and VCDS logs an empty file. That is not a
+        # log of the car; say what to do instead of an ok with nothing in it.
+        raise BridgeError("incomplete_data", f"VCDS wrote a log without values ({seconds:g} s)",
+                          raw_file=str(copy), next_step="Usually no channels were selected: pick them with "
+                                                        "action=select (or pass channels=) and log again; a log "
+                                                        "shorter than about a second can also come back empty.")
     return {"source": "log_csv", "export_file": str(f), "raw_file": str(copy), "file_offset": offset, **parsed,
             "samples": parsed.get("samples", [])[:50], "samples_truncated": parsed.get("sample_count", 0) > 50}
 
 
 def amv_snapshot(sess: Session) -> dict:
     """Read the values currently shown on the AMV screen (control text, no OCR)."""
-    sess.snapshot()
+    _snapshot_when_answering(sess)
     scr = sess.find("amv")
     if scr is None:
         raise BridgeError("bad_request", "AMV is not open: give address= (the module) and the bridge opens it")

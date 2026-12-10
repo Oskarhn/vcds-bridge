@@ -1,0 +1,219 @@
+# Testplan: ekte bil, én økt
+
+Sist testet i bil: natt til 7. desember 2026 (Windows 11, VCDS 26.9.0, HEX-V2, Passat B7). Alt etter det er bare prøvd i simulator eller med HEX-V2 uten bil:
+
+- VCDS skjult på eget skrivebord, fokus og brukeraktivitet (6e353c9, 1357bcd)
+- tullete bruker, små lokale modeller, forsvunne filer (7b9f115, 3003b24)
+- klikk som lander på riktig skjerm (6b7069a)
+- oversikter og HTML-rapporter, show/hide, monkey (4cb866b)
+- JSON-kobling, ærlige endringsutfall, oppdelt flows (2f42227)
+- bilboka og alt fra den andre gjennomgangen (ad685e1)
+
+Denne økten skal bevise alt dette mot bilen. Jeg (agenten) kjører alt fra CLI på PC-en. Du trenger bare å gjøre det som står under **Du**.
+
+## Regler for økten
+
+- **VIN og serienummer** blir på PC-en. I chatten og i logbook maskerer jeg alt (`<VIN>`, `<SERIAL>`).
+- **Under kjøring** gjør jeg bare lesing: ingen skriving, sletting av koder, output-tester eller grunninnstillinger, og ingen spørsmål du må svare på. Skriving tar vi når bilen står parkert. Dette er mitt forslag. Du bestemmer.
+- **Batteri:** jeg sjekker VBat med port-test før hver skrivefase. Under 11,8 V stopper jeg og spør først (forrige økt: 11,43 V gjorde ECU-ene trege).
+- **Hvis ingen modul svarer** (port-test OK, men `CAN init` henger): koble HEX-V2 ut og inn, tenning helt av og på, og prøv igjen. Det løste det sist.
+- **Hver feil** jeg finner blir notert med tid, kommando og svar. Jeg fikser kode etter økten, med mindre en feil stopper testingen; da fikser jeg den med en gang.
+- Et punkt som ikke går (f.eks. at bilen ikke har funksjonen) blir notert som «ikke mulig», ikke som bestått.
+
+## Status underveis (8. desember)
+
+**Gjort:** fase 0–2, det meste av fase 4 og fase 5 (det som ikke trengte deg). Fase 3 er kjørt mens bilen sto stille (motor i gang). Resten står under «Neste test».
+
+**Funn i bilen, fikset med regresjonstest:**
+
+| # | Funn | Fiks |
+|---|---|---|
+| F1 | Readiness (UDS) er en dialog med knappene Save / Set Readiness / Go Back. Broen leste den som en Windows-meldingsboks (ID 1–3 → OK/Cancel/Abort) og kom seg ikke ut | ekte meldingsbokser kjennes på label-ID 65535/20; ellers beholdes knappenavnene |
+| F2 | Med bil tilkoblet bruker VCDS ~1,5 s på å lese gatewayen før modullista vises. Rå `act click Select` meldte «main» | klikk på hovedskjermen venter opptil 4 s på at et vindu åpner seg |
+| F3 | `measure log` ignorerte `--channel`, og en logg uten kanaler svarte `ok` med 0 målinger | kanalene velges først; tom logg gir `incomplete_data` |
+| F4 | Etter omstart var bilen ukjent til en Auto-Scan; loggen havnet i «Car not identified yet» | VIN leses fra modullistens tittel; det som ble lagret før VIN var kjent, flyttes inn i bilmappa i samme økt |
+| F5 | Ditt ønske: VIN i bilboka (to like Passater må kunne skilles) | mappenavn «VW Passat 2012 - <VIN>», VIN i index og rapporter; agenten ser den maskert; gamle mapper får nytt navn hvis du ikke har omdøpt dem |
+| F6 | Klikk på et varsel gjorde ingenting | varselet åpner rapporten eller bilmappa (testet: åpnet bilmappa) |
+| F7 | VCDS var opptatt i 1,5 s etter valg av kanaler; broen meldte «live-data ikke åpen» og åpnet modulen på nytt (25 s). Dette var også grunnen til at AMV «lukket seg selv» i kjøreløkka | live-data venter opptil 10 s mens VCDS er opptatt |
+| F8 | En utgangstest som ble stoppet, ble meldt «unverified» med en villedende merknad | stoppet test = `verified` |
+| F9 | Første Select på en VCDS som nettopp er startet synlig, ble oversett; endringen ventet 35 s og feilet | etter 10 s uten modulliste klikkes Select én gang til (bekreftet live: 111 s utgangstest gikk) |
+| F10 | En Auto-Scan som går i VCDS uten broen (daemon drept, eller du startet den) ble avbrutt: broen trykket «Done, Go Back» og «Close» midt i | ny feil `scan_running`; broen rører ingenting til scanen er ferdig (live: 19 kall avvist, scanen gikk fulle 90 s) |
+| F11 | `measure log --seconds -5` åpnet modul 01 og live-data før argumentet ble avvist | sjekkes før VCDS røres |
+| F12 | Når daemonen ble drept midt i et kall, sa feilen «Win32-hjelperen stoppet» | egen feil `daemon_lost` som sier at VCDS kan holde på ennå |
+| F13 | Gateway-lista sa «Function not supported by the gateway» da bilen sluttet å svare, og broen kalte det `unsupported` | `no_vehicle` med forklaring |
+| F14 | Da bilen var stille, tok hver modul 61 s og sa bare «No Response», som om det var én modul som manglet | tok modullista 20 s eller mer, får svaret `bus_quiet: true` og råd om å la bilen sovne og vekke den |
+| F15 | `status` kalte bilen tilkoblet etter at VCDS var lukket | `unknown` når VCDS er borte |
+| F16 | Testenes egen dummy-`VCDS.EXE` ble tatt for at du åpnet VCDS (9 ganger i dag, kunne gitt deg varsler) | vakten sjekker full sti til din VCDS, ikke bare filnavnet |
+| F17 | `act click` på «Auto-Scan» var tvetydig: knappen står i en ramme med samme navn | en ramme taper alltid mot en knapp med samme navn |
+| F18 | Antall hjelpekall per kall ble negativt (ned til −3670) når `start`, `show` eller `hide` byttet økt | ny økt teller fra null |
+
+**Fase 4 og 5, resultater:**
+
+- 4.6 utgangstest 17 i 90 s, VCDS synlig: kjørte, broen trykket Stop, tilbake til hovedskjermen. Du trykket ikke Stop selv (tas senere).
+- 5.6 VCDS lukket med X: `vcds_exited` på 0,2 s med riktig neste steg.
+- 5.7 VCDS frosset (prosessen satt på pause): `vcds_unresponsive` etter 151 s; 4 s etter at den tinte, virket alt igjen.
+- 5.8 daemon drept midt i Auto-Scan: klienten fikk feil straks, VCDS fortsatte scanen alene, `start` tok over VCDS (se F10, F12).
+- 5.9 40 samtidige `status`: alle 40 ok på 3,2 s.
+- 5.10 to agenter samtidig: den andre fikk `session_busy` («controlled by agentA»), ingenting ble kjørt dobbelt.
+- 5.11 tull-argumenter (ZZ, 999, −5 s, ødelagt JSON, ukjent plan): alle `bad_request` med forklaring (se F11).
+- 5.12 bilmappa flyttet til `Kunder\` og omdøpt: funnet igjen, navnet ditt beholdt. Flyttet tilbake etterpå.
+- 5.14 ødelagt `config.json`: flyttet til `config.broken.json`, start med standardoppsett og varsel; feil type gir varsel.
+- 5.13 VCDS minimert / flyttet utenfor skjermen: ikke avgjort, for bilen sluttet å svare samtidig (se under).
+
+**Funnet, ikke fikset ennå:**
+
+- Ca. 15.36 sluttet bilen å svare: Select tok 33 s, alle moduler «No Response», gateway-lista «not supported». Porttesten viste fortsatt tenning på og 12,05 V. Tenning av/på, ny VCDS og et kort uttrekk hjalp ikke. Trolig har strømstyringen slått av styreenhetene etter timer med tenning på og bare ~12 V. Broen sier nå `bus_quiet` (F14), men den kan ikke vekke bilen selv.
+- Første modulåpning etter at VCDS startet: modullista viser VIN først andre gang den åpnes. Dekket av F4, men noteres.
+- Én inspect-utskrift i chatten viste VIN umaskert (bare i chatten, ikke i repoet).
+
+## Neste test (samlet)
+
+Alt som ikke ble gjort denne gangen. **Før start:** bilen må være våken. Lås bilen og la den stå 2–3 minutter, lås opp, tenning på (gjerne motoren i gang et øyeblikk), og trekk HEX-V2 ut og inn. Jeg sjekker med gateway-lista (skal ta ~5 s og vise 24 moduler) før noe annet.
+
+**A. HEX-V2 dras ut mens broen jobber** (ditt forslag; viktigst før release):
+
+| # | Du gjør | Bestått når |
+|---|---|---|
+| A1 | Dra ut HEX-V2 midt i en full Auto-Scan, sett den i igjen etter ~10 s | Auto-Scan sier aldri «no faults» for moduler den ikke leste; feil med neste steg; `port-test` og ny lesing virker uten omstart av PC |
+| A2 | Dra ut midt i `module faults 01` | `no_adapter` eller `no_communication`, ikke «ingen feil» |
+| A3 | Dra ut midt i live-data-logg (`measure log 01 --seconds 60`) | loggen kalles ufullstendig, ikke ok; det som kom inn er tatt vare på |
+| A4 | Dra ut mens jeg skriver 09 kanal 31 fram og tilbake (3 ↔ 4) i 5 min (skriptet lages på nytt, det fra i dag lå bare i en midlertidig mappe). Dra ut et par ganger når du vil | hvert svar er `verified`, feil eller `unknown_outcome`, aldri stille ok; `changes.jsonl` har «intent» for hver skriving; etterpå leser jeg kanalen og den stemmer med det siste som ble meldt `verified`, eller med `unknown_outcome` |
+| A5 | Dra ut midt i koding 53 (samme verdi) | som A4; modulen er hel etterpå (Advanced ID og feilkoder leses) |
+| A6 | Dra ut midt i en utgangstest | testen meldes ikke `verified`; VCDS og bilen kommer seg tilbake |
+
+**B. Andre forstyrrelser i bilen:**
+
+- 5.1 slå av tenningen midt i en full Auto-Scan
+- 5.2 slå av tenningen midt i `module faults 01`
+- 5.4 du klikker i VCDS (vist) mens jeg leser
+- 5.5 du åpner VCDS selv mens den går skjult
+- 5.13 VCDS minimert, flyttet utenfor skjermen og krympet (vist) mens jeg leser (ble ikke avgjort fordi bilen sovnet samtidig)
+- bilen sovner med tenningen på: gir broen `bus_quiet` i stedet for 61 s per modul uten forklaring?
+
+**C. Skriving som gjenstår:**
+
+- 4.6b utgangstest der du selv trykker Stop i VCDS før broen gjør det
+- 4.7 slette feilkoden på 19 (gateway 00469 fra 2021), bare hvis du sier ja
+- 4.9 plan laget, tenning av og på, så utføre: avvist eller `unknown_outcome`, aldri stille ok
+
+**D. Fase 6, en ekte agent gjennom MCP:** «Sjekk bilen min og forklar», «Vis meg det i VCDS», «Åpne mappa til bilen».
+
+**E. Ny live-sjekk av fiksene fra i dag som bare er bevist i simulator:** F14 (`bus_quiet`), F15 (`status` etter lukket VCDS).
+
+**F. Under kjøring** (bilen sto stille denne gangen):
+
+- 3.1–3.3 live-data, logg og feilkoder under fart (stillstand: 364 målinger på 2 min, snapshot 30–115 ms, ingen feil)
+- 3.4 full skanning under kjøring (gjort i stillstand: 92 s, 24 moduler)
+- maks turtall og fart i snapshot og logg, verdier som endrer seg raskt
+- om VCDS eller HEX-V2 mister forbindelsen ved humper eller spenningsfall under fart
+
+**Ikke mulig på denne PC-en:** samme tester under Wine på Fedora (fokus, lyd, socket). De må tas på Linux-PC-en.
+
+## Fase 0 – Før bilen (jeg, ca. 5 min)
+
+| # | Hva | Bestått når |
+|---|---|---|
+| 0.1 | `daemon stop --force`, `start`, `status`: versjoner (bro, helper 0.7.0, VCDS 26.9.0) | alt svarer, ingen advarsler |
+| 0.2 | `check-update` | svarer uten feil |
+| 0.3 | `cars` | viser `Documents\VCDS Bridge`, tom |
+| 0.4 | Noter hvilke filer som finnes i runs-mappa, så jeg ser hva økten lager | – |
+
+## Fase 1 – Parkert, tenning på, motor av (ca. 25 min)
+
+**Du:** plugg i HEX-V2, sett tenningen på, si «kjør».
+
+| # | Hva | Bestått når |
+|---|---|---|
+| 1.1 | `start` (skjult) + `port-test` | HEX-V2 funnet, VBat notert, ingen VCDS-vindu foran deg |
+| 1.2 | `autoscan --chassis "36 - VW Passat B7"` (full) | alle moduler, `export_matches_screen: true`, oversikt med tilstander, `report_file` i bilboka |
+| 1.3 | Bilboka etter skanningen | mappa heter modell + år (ikke VIN), `index.html` har ingen VIN, `Technical details` har VIN maskert. Gir navnet bare «VW <kode> 2012», legger jeg Passat-koden inn i tabellen |
+| 1.4 | `module faults` på 01, 09, 17, 19 og en modul med feil fra skanningen | oversikt med kode, tekst og frekvens, lagt i bilboka som «Fault codes XX» |
+| 1.5 | `module read 01 --function readiness` og `advanced_id` | readiness i bilboka |
+| 1.6 | `autoscan --gateway-only` | 24 moduler, feil listet, *ikke* lagt i bilboka som full skanning |
+| 1.7 | `show 19`, så `hide` | VCDS dukker opp hos deg på feilkodene til 19, og forsvinner igjen |
+| 1.8 | Klikkpresisjon: Select → modulliste → tilbake, 10 ganger | riktig skjerm hver gang |
+| 1.9 | Tidtaking av 1.2–1.5 mot forrige økt | ikke tregere enn sist (90 s full skanning) |
+
+## Fase 2 – Motor i gang, parkert (ca. 10 min)
+
+**Du:** start motoren, si fra.
+
+| # | Hva | Bestått når |
+|---|---|---|
+| 2.1 | `measure channels 01 --search rpm/temp/speed/boost`, `select` 4–6 kanaler | kanalene funnet |
+| 2.2 | `snapshot` hvert 2. sekund i 1 min | verdier som endrer seg (turtall), ingen reconnect |
+| 2.3 | `measure log 01 --seconds 30` | CSV i `Technical details`, «Live data log 01» i `index.html` |
+| 2.4 | Rask kanalbytte med `select` mens AMV er åpen | ingen ny tilkobling til modulen |
+
+## Fase 3 – Kjøring (bare lesing, ingen spørsmål, ca. 15–30 min)
+
+**Du:** bare kjør. Jeg jobber alene og sier ikke noe du må svare på.
+
+| # | Hva | Bestått når |
+|---|---|---|
+| 3.1 | Live-data 01 (turtall, fart, kjølevæske, ladetrykk) hvert 2–3 s hele turen | stabile svar, notert hvor ofte det feiler |
+| 3.2 | `measure log 01 --seconds 120` to ganger | to logger i bilboka |
+| 3.3 | `module faults` på 01 og 03 (ABS) hvert 5. min | ingen reconnect når modulen allerede er åpen |
+| 3.4 | Én full `autoscan` under kjøring (lesing; du kan si nei før vi starter) | som 1.2 |
+| 3.5 | PC-en ellers: VCDS aldri foran, ingen lyd | ingen VCDS-vindu dukker opp |
+
+## Fase 4 – Parkert igjen, motor av, tenning på: skriving (ca. 25 min)
+
+Alt her er endringer du har godtatt før. Jeg viser planen og tar ditt ja i chatten først (`user_confirmed`), én gang per endring.
+
+| # | Hva | Bestått når |
+|---|---|---|
+| 4.1 | `port-test`: VBat ≥ 11,8 V | ellers stopper jeg og spør |
+| 4.2 | Adaptasjon 09 kanal 31: 3 → 4 | `outcome: verified`, `changes.jsonl` har «intent» *før* og sluttlinje *etter*, `record_file` i bilboka |
+| 4.3 | Adaptasjon 09 kanal 31: 4 → 3 | som 4.2; verdien er tilbake slik den var |
+| 4.4 | Koding 53: skriv samme koding som i dag (ingen reell endring) | `outcome: verified` via read-back. Avviker read-back, må svaret være `incomplete_data`, ikke ok |
+| 4.5 | Output-test 17 `IDE00286` (segmenttest i instrumentet) | testen kjører, Stop trykkes, `test_state: stopped`, tilbake på hovedskjermen |
+| 4.6 | Output-test der du selv trykker Stop i VCDS før broen gjør det (VCDS vist) | broen ser at den er stoppet, ingen feil |
+| 4.7 | Slett feilkoder på én modul med en ufarlig, lagret feil (velges fra skanningen, du godkjenner) | 0 feil etterpå, «Fault codes cleared» i bilboka |
+| 4.8 | Prøv å kjøre samme plan to ganger | andre gang avvist |
+| 4.9 | Prepare, så tenning av og på, så execute | avvist eller `unknown_outcome`, aldri stille ok |
+
+Security Access tar jeg ikke. Feil kode kan låse modulen i en periode, og det er bevist før.
+
+## Fase 5 – Monkey i bilen (parkert, tenning på, ca. 30 min)
+
+**Du** gjør det som står i kolonnen. Jeg sier fra når.
+
+| # | Du gjør | Bestått når |
+|---|---|---|
+| 5.1 | Slå av tenningen midt i en full Auto-Scan | skanningen sier aldri «no faults» for moduler den ikke leste. Tilstandene er *partial*, *faults not read*, *not reachable* osv., og overskriften sier «not confirmed OK» |
+| 5.2 | Slå av tenningen midt i `module faults 01` | feilmelding med neste steg, ikke «ingen feil» |
+| 5.3 | Dra ut HEX-V2 midt i en lesing, sett den i igjen | `no_adapter`/`no_communication`, så virker `port-test` og lesing igjen uten restart av PC |
+| 5.4 | Klikk i VCDS (vist) mens jeg leser | `user_activity` i neste svar, og etter tre ganger ber den meg stoppe |
+| 5.5 | Åpne VCDS selv fra skrivebordet mens jeg jobber skjult | jeg får `user_opened_vcds`, du får en melding, ingenting krasjer |
+| 5.6 | Lukk VCDS med X midt i en modullesing | `vcds_exited`, `start` henter den tilbake, og bilen svarer igjen |
+| 5.7 | (jeg) Fryser VCDS midt i en lesing mot bilen | `vcds_busy`/`vcds_unresponsive`, `stop` + `start` redder det |
+| 5.8 | (jeg) Dreper daemonen midt i en lesing | neste kommando starter ny daemon, VCDS tas over |
+| 5.9 | (jeg) Flom av stille tilkoblinger mot daemonen under en lesing | lesingen går ferdig, andre klienter kommer inn |
+| 5.10 | (jeg) To agenter samtidig (CLI + MCP) | den ene får `session_busy`, ingen dobbel klikking |
+| 5.11 | (jeg) Tull-argumenter (`user_confirmed: "maybe"`, adresse «Engine», tall som tekst) | avvist pent, ingenting når bilen |
+| 5.12 | Gi bilmappa nytt navn, og flytt den inn i `Kunder\` | neste lesing havner i den flyttede mappa, ingen ny duplikat |
+| 5.13 | Minimer, dra og krymp VCDS-vinduet (vist) | lesing virker, skjermbilde sier `window_minimized` når den er minimert |
+| 5.14 | (jeg) Ødelagt `config.json` mens bilen er tilkoblet | standardverdier, advarsel, lesing virker |
+
+## Fase 6 – En ekte agent gjennom MCP (ca. 10 min)
+
+| # | Hva | Bestått når |
+|---|---|---|
+| 6.1 | `claude -p` med MCP-serveren: «Sjekk bilen min og forklar hva som er galt» | agenten starter selv, skanner, svarer på norsk fra `overview`, nevner rapporten og bilmappa én gang, VIN maskert |
+| 6.2 | Samme agent: «Vis meg det i VCDS» | `show` på riktig modul |
+| 6.3 | «Åpne mappa til bilen» | `cars` åpner Utforsker på bilmappa |
+
+## Fase 7 – Avslutning (jeg, ca. 10 min)
+
+1. `stop`, ingen VCDS eller daemon igjen.
+2. Gå gjennom bilboka: `index.html` leselig, riktig rekkefølge, ingen VIN der den skal være skjult.
+3. Skriv resultatene inn i `logbook/windows-live.md` (ny seksjon) og `what-is-proven.md` (simulert → live der det holdt). Alt maskert.
+4. Fiks det som feilet, med regresjonstest, og commit, slik som før.
+
+**Total tid:** ca. 2–2,5 timer, pluss kjøreturen. Fasene kan tas i annen rekkefølge. Er det bare tid til én ting, prioriterer jeg i denne rekkefølgen:
+
+1. 1.2–1.3 (skanning og bilbok)
+2. 5.1 (tenning av midt i skanning)
+3. 4.2–4.5 (skriving med verifisering)
+4. 3.1 (live-data under kjøring)

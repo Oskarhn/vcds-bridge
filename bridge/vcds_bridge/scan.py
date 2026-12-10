@@ -53,6 +53,16 @@ def _new_files(dirs: list[Path], since: float, suffix: str) -> list[Path]:
     return [p for _, p in out]
 
 
+def _gateway_list_failure(msg: str) -> BridgeError:
+    """Live 2026-12-08: the same gateway that listed 24 modules earlier said "Function not supported by the
+    gateway." once the car's bus had gone quiet (ignition still on, 12.05 V). That is a gateway not answering,
+    as in an Auto-Scan, so it is no_vehicle, not a car that cannot do this."""
+    if "not supported" in msg.lower():
+        return BridgeError("no_vehicle", msg, note="VCDS says this when the gateway does not answer (car asleep, "
+                           "ignition just switched); only on cars without a CAN gateway does it mean what it says")
+    return BridgeError("no_communication", msg or "no modules returned by Gateway Installation List")
+
+
 def gateway_list(sess: Session) -> dict:
     """2-second CAN Gateway Installation List: every installed module and OK / Malfunction status."""
     go_main(sess)
@@ -70,12 +80,9 @@ def gateway_list(sess: Session) -> dict:
             st = m.group(3).strip()
             status.append({"address": m.group(1).upper(), "name": m.group(2).strip(), "status": st,
                            "ok": st.upper().startswith("OK")})
-    go_main(sess, fresh=True)
+    go_main(sess, fresh=True, abort=True)  # our own list: never refused as a scan the bridge did not start
     if not status:
-        msg = " ".join(ln.strip() for ln in text.splitlines() if ln.strip())[:300]
-        if "not supported" in msg.lower():
-            raise BridgeError("unsupported", msg or "Gateway Installation List not supported by the gateway")
-        raise BridgeError("no_communication", msg or "no modules returned by Gateway Installation List")
+        raise _gateway_list_failure(" ".join(ln.strip() for ln in text.splitlines() if ln.strip())[:300])
     malfunctions = [m for m in status if not m["ok"]]
     return {"ok": True, "source": "control_text", "module_count": len(status),
             "malfunction_count": len(malfunctions), "malfunctions": malfunctions, "status_list": status}
@@ -192,7 +199,7 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
     (sess.run_dir / f"autoscan-{int(started)}-screen.txt").write_text(control_text, encoding="utf-8")
     parsed = parse_autoscan(text or "")
     shot = sess.capture(done.hwnd, name="autoscan")
-    go_main(sess, fresh=True)
+    go_main(sess, fresh=True, abort=True)  # our own finished scan
     # A finished scan says which car this is. One that shows no VIN must not keep the last car's: its results
     # would be filed (and changes checked) under another car.
     sess.vehicle = {**sess.vehicle, "state": "connected", "vin": parsed["vin"] or None,

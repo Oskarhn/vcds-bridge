@@ -6,7 +6,7 @@ import json
 import os
 import sys
 
-from .errors import BridgeError
+from .errors import BridgeError, daemon_lost
 
 
 class JsonArgumentParser(argparse.ArgumentParser):
@@ -281,8 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     except BridgeError as e:
         res = e.to_dict()
     except (EOFError, OSError):
-        res = BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; "
-                                           "the outcome is unknown, check status before repeating").to_dict()
+        res = daemon_lost().to_dict()
     _emit(res)
     return 0 if res.get("ok", True) else 2
 

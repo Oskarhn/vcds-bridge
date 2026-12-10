@@ -76,6 +76,25 @@ def _first_button(s: Screen, labels: list[str]):
     return None
 
 
+SCAN_STEP_SCREENS = ("controller", "fault_codes", "busy")
+
+
+def _autoscan_running(sess: Session) -> bool:
+    """An Auto-Scan this call did not start is still going (left by a killed daemon, or started by the user).
+    Live 26.9.0, 2026-12-08: while it runs, the Auto-Scan window has Stop enabled, or it is disabled under the
+    module being scanned (Open Controller with "ESC = Stop Auto-Run", then its Fault Codes). Backing out of any
+    of these, as go_main would, cuts the scan short: VCDS then offers Close and the bridge clicked it."""
+    for s in sess.screens:
+        if any(c.visible and c.kind == "push" and "stop auto-run" in c.label.lower() for c in s.controls):
+            return True
+    scan = sess.find("autoscan")
+    if scan is None:
+        return False
+    if any(c.visible and c.enabled and c.kind == "push" and c.label == "Stop" for c in scan.controls):
+        return True
+    return not scan.enabled and any(s.screen_id in SCAN_STEP_SCREENS for s in sess.screens)
+
+
 def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False, abort: bool = False) -> dict:
     """Back out of every VCDS screen to the main screen without committing anything."""
     path = []
@@ -93,6 +112,8 @@ def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False, abort: b
             sess.wait_for(lambda s: (a := s.active()) and a.screen_id != "busy" and a, 30, what="VCDS to answer")
             path.append("busy:waited")
             continue
+        if not abort and _autoscan_running(sess):
+            raise BridgeError("scan_running", "An Auto-Scan is still running in VCDS", dialog=act.summary())
         if act.screen_id == "basic_settings" and not abort and _first_button(act, ["Stop"]):
             raise BridgeError("modal_blocked",
                               "Basic Settings procedure is still running; press Stop first before navigating away",
@@ -315,6 +336,15 @@ INIT_STATUS = re.compile(r"\binit\.\.\.\s*$", re.I)  # controller comm status wh
 MODULE_COOLDOWN_S = 5.0  # pause per module address after no_communication/timeout to avoid CAN gateway congestion
 
 
+# Live 2026-12-08: with the car's bus asleep (ignition still on, port test fine) the module list took 33 s, as
+# VCDS waits for the gateway; with the car awake it takes ~1.5 s. Slow list + silent module = quiet bus.
+QUIET_BUS_SELECT_S = 20.0
+QUIET_BUS_NOTE = ("The module list also took long to appear, so the gateway hardly answered either: the whole bus "
+                  "is quiet, not only this module. The port test can still say ignition on. Ask the user to lock "
+                  "the car, wait 2-3 minutes, unlock, switch the ignition on, then retry.")
+SELECT_RETRY_S = 10.0  # VCDS shows the module list within ~1.5 s with a car (gateway read), ~0.5 s without
+
+
 def open_module(sess: Session, address: str) -> dict:
     a = addr(address)
     now = time.monotonic()
@@ -324,8 +354,22 @@ def open_module(sess: Session, address: str) -> dict:
                           f"module {a} recently failed to respond; wait before retrying",
                           address=a, retry_after=round(until - now, 2))
     go_main(sess)
+    select_at = time.monotonic()
     sess.press("Select", screen="main", fresh=True)
-    sm = _wait_screen(sess, {"select_module"}, 35, "Select Control Module")
+    try:
+        sm = _wait_screen(sess, {"select_module"}, SELECT_RETRY_S, "Select Control Module")
+    except BridgeError as e:
+        act = sess.active()
+        if (e.code != "timeout" or act is None or act.screen_id != "main" or not act.enabled
+                or not _first_button(act, ["Select"])):
+            raise  # a main screen that is disabled or busy is working on the first click: do not queue another
+        # Live 2026-12-08: the first Select on a VCDS just started on the user's screen was lost; the main
+        # screen stayed as it was. Select only opens the list, so clicking it once more is safe.
+        sess.log("select_retry", after_s=SELECT_RETRY_S)
+        select_at = time.monotonic()  # the quiet-bus measure is about the click that worked
+        sess.press("Select", screen="main", fresh=True)
+        sm = _wait_screen(sess, {"select_module"}, 35 - SELECT_RETRY_S, "Select Control Module")
+    select_s = time.monotonic() - select_at
     edits = [c for c in sm.controls if c.kind == "edit" and c.visible and c.enabled]
     if len(edits) != 1:
         raise BridgeError("ambiguous_control", f"expected one Direct Entry field, found {len(edits)}",
@@ -352,6 +396,8 @@ def open_module(sess: Session, address: str) -> dict:
     except BridgeError as e:
         if e.code in ("no_communication", "timeout", "vcds_unresponsive") and config.PACE > 0:
             sess._module_cooldowns[a] = time.monotonic() + MODULE_COOLDOWN_S * config.PACE
+        if e.code in ("no_communication", "vcds_unresponsive") and select_s >= QUIET_BUS_SELECT_S:
+            e.details.update(bus_quiet=True, select_s=round(select_s, 1), note=QUIET_BUS_NOTE)
         raise
     sess._module_cooldowns.pop(a, None)
     info = controller_info(res)

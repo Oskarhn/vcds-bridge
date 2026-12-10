@@ -186,24 +186,26 @@ An agent should not have to make you read VCDS's screens. A scan or fault read c
 
 ### The car book
 
-Everything worth keeping lands in one folder per car, in your Documents folder, named by model and year, not by VIN:
+Everything worth keeping lands in one folder per car, in your Documents folder, named by model, year and VIN, so two cars of the same model are easy to tell apart:
 
 ```
 Documents/VCDS Bridge/
-    Audi A3 2016/
+    Audi A3 2016 - WAUZZZ8V5GA000000/
         index.html                          everything done to this car, newest first
         2026-12-08 14.03 Auto-Scan.html     reports to open, print or give to a customer
         2026-12-08 14.10 Fault codes 53.html
         Technical details/                  VCDS's own text, live data logs (CSV), screenshots, change records
 ```
 
-Auto-Scans, fault code reads, readiness, live data logs, cleared codes, changes and screenshots are filed there by themselves. Rename or move a folder as you like: the bridge finds the car again by a fingerprint of its VIN, kept in a hidden `.vcds-car.json`. Before an Auto-Scan has read the VIN, files go to *Car not identified yet*. `index.html` hides the VIN unless you chose `show_vin`. `vcds-bridge cars` lists the cars, `vcds-bridge cars --open` opens the folder, and the agent can do the same (`vcds_session(action="cars")`). Put the book somewhere else with `VCDS_BRIDGE_LIBRARY` or `library_dir` in the config.
+Auto-Scans, fault code reads, readiness, live data logs, cleared codes, changes and screenshots are filed there by themselves. Rename or move a folder as you like: the bridge finds the car again by a fingerprint of its VIN, kept in a hidden `.vcds-car.json`. The VIN comes from an Auto-Scan or from the title of VCDS's module list; anything saved before it was known goes to *Car not identified yet* and moves into the car's folder as soon as the VIN turns up in the same session. The car book is yours, so its pages show the VIN; the agent still sees it masked unless you chose `show_vin`. `vcds-bridge cars` lists the cars, `vcds-bridge cars --open` opens the folder, and the agent can do the same (`vcds_session(action="cars")`). Put the book somewhere else with `VCDS_BRIDGE_LIBRARY` or `library_dir` in the config.
 
 A scan or fault list that could not be read in full never says "no faults": each module is *faults*, *partial* (some read), *faults not read*, *not reachable*, *no status* or *OK*, and the Auto-Scan headline says how many could not be confirmed OK. If VCDS's saved file differs from what it showed on screen, the screen is used and the overview says so.
 
 If you would rather see it in VCDS itself, say so. The agent puts VCDS on your screen at that module's fault list (`vcds-bridge show 53`, or `vcds_session` with `action: "show"`), and puts it away again when you are done (`vcds-bridge hide`). A VCDS you opened yourself stays yours; the bridge does not close it to show it.
 
 An error is one plain sentence about what happened and what to do next, never a stack trace.
+
+When a long job (an Auto-Scan, a log) finishes while VCDS is out of sight, a Windows notification says so; click it to open the report, or the car's folder.
 
 [`garage/`](garage/) has complete scripts, including a car check that runs a whole read-only session in one go.
 
@@ -224,7 +226,7 @@ An error is one plain sentence about what happened and what to do next, never a 
 | `vcds_clear_codes` | `clear-codes ADDR`                                        | clear one module's codes, reading them before and after                                                      |
 | `vcds_change`      | `change prepare/execute`                                  | coding, adaptation, Basic Settings and Output Tests as a plan: the value before, the change, and a read-back |
 
-Errors carry a code and a next step the agent can act on: `no_vehicle`, `no_adapter`, `no_communication`, `vcds_busy`, `vcds_unresponsive`, `stale_view`, `modal_blocked`, `incomplete_data`, `unknown_outcome`, `approval_required`, `approval_denied`, `session_busy` and more. A command that timed out without knowing whether it took effect is never repeated automatically.
+Errors carry a code and a next step the agent can act on: `no_vehicle`, `no_adapter`, `no_communication`, `vcds_busy`, `vcds_unresponsive`, `stale_view`, `modal_blocked`, `incomplete_data`, `unknown_outcome`, `approval_required`, `approval_denied`, `session_busy`, `scan_running` (VCDS is in the middle of an Auto-Scan the bridge did not start, for example after the bridge was killed; it is left to finish), `daemon_lost` and more. A module that does not answer after the module list itself was slow to appear comes back with `bus_quiet: true`: the whole car has gone quiet, not one module. A command that timed out without knowing whether it took effect is never repeated automatically.
 
 The bridge mends what it can by itself and says what it did. A `config.json` with a typo is moved to `config.broken.json` and the bridge starts with defaults. A setting of the wrong kind is skipped. A VCDS path that is gone, or points at another program, is replaced by the installed VCDS. A runs folder that cannot be made falls back to the default. `start` lists all of these under `config_warnings`. If someone deletes or edits the bridge's key or pid file while it runs, it writes them back. A program that connects to its pipe and says nothing no longer holds up other clients. A CLI argument mistake comes back as JSON with the usage, and `--ref`/`--address` work as well as the bare value. A runs folder deleted mid-session is made again, and a `vcdshelper.exe` that antivirus moved away is reported as `helper_missing` before VCDS opens. A runs folder that cannot be written at all sends that session's files to the temp folder, and `start` says so under `runs_notice`. A VCDS that stops answering for minutes is called `vcds_unresponsive`, and `stop` still closes it at once. A second copy of the bridge (another install, or another user account) will not attach to a VCDS the first one drives out of sight; it gets `session_busy`.
 

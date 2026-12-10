@@ -119,6 +119,7 @@ class FakeVcds:
         self.controller_opens: list[str] = []
         self.hung = False
         self.busy = False  # UI thread not answering window messages (helper reports windows as busy)
+        self.select_clicks_seen = 0
         self.after_push = None  # a second window that opens together with the next screen
         self.tickers: list = []  # pending after_busy countdowns, one step per helper call
         self.push(self.main())
@@ -176,8 +177,7 @@ class FakeVcds:
     def main(self):
         w = Win("VCDS:  Main Screen", [])
         w.controls = [
-            B("&Select", lambda: self.after_busy(self.sc.get("select_busy_calls", 0),
-                                                 lambda: self.replace(w, self.select_screen()))),
+            B("&Select", lambda: self.select_click(w)),
             B("A&uto-Scan", lambda: self.replace(w, self.autoscan_screen())),
             B("SRI &Reset"), B("&OBD-II"), B("App&lications"),
             B("O&ptions", lambda: self.push(self.options_screen(w))),
@@ -188,6 +188,13 @@ class FakeVcds:
             W("Static", "34716 Codes Loaded"),
         ]
         return w
+
+    def select_click(self, w: Win):
+        lost = self.sc.get("select_clicks_lost", 0)  # live 2026-12-08: a fresh visible VCDS ignored the first Select
+        if self.select_clicks_seen < lost:
+            self.select_clicks_seen += 1
+            return
+        self.after_busy(self.sc.get("select_busy_calls", 0), lambda: self.replace(w, self.select_screen()))
 
     def options_screen(self, main):
         w = Win("VCDS Release 26.9.0:  Program Options", [], owner=main.hwnd)
@@ -212,7 +219,9 @@ class FakeVcds:
         return w
 
     def select_screen(self):
-        w = Win("VCDS:  Select Control Module", [])
+        # Live 26.9.0 with a car: "VCDS Release 26.9.0:   Select Control Module - <VIN read from the gateway>"
+        vin = self.sc.get("vin")
+        w = Win(f"VCDS:  Select Control Module - {vin}" if vin else "VCDS:  Select Control Module", [])
         entry = W("Edit", "")
 
         def go():
@@ -549,6 +558,8 @@ class FakeVcds:
         def start():
             self.commits.append({"op": "output_test", "address": a, "test": combo.items[combo.selected]})
             status.text, start_b.enabled, stop_b.enabled = "Running", False, True
+            if self.sc.get("output_test_ends_at_once"):  # stopped by the user, or a fixed-length test, or refused
+                status.text, start_b.enabled, stop_b.enabled = "Stopped", True, False
 
         def stop():
             if self.sc.get("output_test_sticks"):  # Stop pressed, the module keeps the test going
@@ -581,7 +592,8 @@ class FakeVcds:
                     body = body.replace("Malfunction", "OK")
                 f.write("\n".join(self.autoscan_text().splitlines()[:6] + [body]) + "\n")
             self.session_log(name)
-        w.controls = [brand, combo, start_btn, B("Stop"), B("Gateway Installation List"), B("Clear all DTCs"), out,
+        # Live 26.9.0: Stop is enabled only while a scan runs; this scan finishes inside the Start click.
+        w.controls = [brand, combo, start_btn, B("Stop", enabled=False), B("Gateway Installation List"), B("Clear all DTCs"), out,
                       B("Copy"), B("Save", save), B("Close", lambda: self.replace(w, self.main()))]
         return w
 

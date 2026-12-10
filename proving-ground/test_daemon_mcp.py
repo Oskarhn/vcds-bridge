@@ -35,7 +35,7 @@ def test_installed_cli_roundtrip(sim_env):
     assert rc == 0 and out["ok"]
     out, rc = cli(sim_env, "inspect", "--no-static")
     assert out["active_screen"]["screen"] == "main"
-    out, rc = cli(sim_env, "act", "click", "--selector", '{"text":"Auto-Scan"}')
+    out, rc = cli(sim_env, "act", "click", "--selector", '{"text":"S","screen":"main"}')  # Select, SRI Reset
     assert rc == 2 and out["error"] == "ambiguous_control"
 
 
@@ -238,7 +238,7 @@ def test_cli_reports_a_daemon_that_dies_mid_call_as_json(monkeypatch, capsys):
     monkeypatch.setattr(daemon, "DaemonClient", Dying)
     assert cli.main(["status"]) == 2
     out = json.loads(capsys.readouterr().out)
-    assert out["error"] == "helper_failed" and "daemon" in out["message"]
+    assert out["error"] == "daemon_lost" and "daemon" in out["message"]
 
 
 def test_mcp_screenshot_never_sends_pixels(monkeypatch, tmp_path):

@@ -17,9 +17,9 @@ def test_inspect_main_lists_duplicate_autoscan_texts(make_bridge):
 
 def test_ambiguous_selector_is_reported(make_bridge):
     b = make_bridge()
-    r = b.handle("act", {"action": "click", "selector": {"text": "Auto-Scan"}})
+    r = b.handle("act", {"action": "click", "selector": {"text": "S", "screen": "main"}})  # Select, SRI Reset
     assert r["error"] == "ambiguous_control"
-    assert len(r["candidates"]) == 2
+    assert len(r["candidates"]) == 3  # and the "Select Control Module" frame
     r = b.handle("act", {"action": "click", "selector": {"text": "Auto-Scan", "kind": "push", "screen": "main"}})
     assert r["ok"] and r["now_active"]["screen"] == "autoscan"
 
@@ -316,6 +316,118 @@ def test_time_vcds_spends_busy_does_not_count_against_a_flow_wait(make_bridge, m
     monkeypatch.setattr(sess_mod, "time", types.SimpleNamespace(time=tick, monotonic=tick))
     r = b.handle("module", {"action": "open", "address": "53"})
     assert r["ok"], r
+
+
+def test_a_lost_select_click_is_clicked_once_more(make_bridge, monkeypatch):
+    # Live 2026-12-08: VCDS just started on the user's screen ignored the first Select; the flow waited 35 s.
+    import types
+    from vcds_bridge import session as sess_mod
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["select_clicks_lost"] = 1
+    b = make_bridge(scenario=sc)
+    clock = [time.time()]
+
+    def tick():
+        clock[0] += 0.5
+        return clock[0]
+    monkeypatch.setattr(sess_mod, "time", types.SimpleNamespace(time=tick, monotonic=tick))
+    r = b.handle("module", {"action": "open", "address": "53"})
+    assert r["ok"], r
+    assert b.vcds.select_clicks_seen == 1
+
+
+def test_an_auto_scan_running_in_vcds_is_not_backed_out_of(make_bridge):
+    # Live 2026-12-08: after the daemon was killed mid-scan, VCDS went on scanning on its own; each module's
+    # window carries "ESC = Stop Auto-Run". A new call must not close that module.
+    from vcds_bridge.sim import B, Win
+    b = make_bridge()
+    assert b.handle("status", {})["ok"]
+    clicked = []
+    main = b.vcds.windows[-1]
+    b.vcds.push(Win("VCDS Release 26.9.0: 42-Door Elect, Driver,  Open Controller",
+                    [B("Close Controller, Go Back - 06", lambda: clicked.append("close")),
+                     B("ESC = Stop Auto-Run", lambda: clicked.append("stop"))], owner=main.hwnd))
+    r = b.handle("module", {"action": "faults", "address": "01"})
+    assert r["error"] == "scan_running" and "Wait 1-2 minutes" in r["next_step"], r
+    assert clicked == []
+
+
+def test_a_bad_log_length_is_refused_before_vcds_is_touched(make_bridge):
+    # Live 2026-12-08: seconds=-5 opened module 01 and live data, then was refused.
+    b = make_bridge()
+    r = b.handle("measure", {"action": "log", "address": "01", "seconds": -5})
+    assert r["error"] == "bad_request", r
+    assert b.vcds.controller_opens == []
+
+
+def test_an_auto_scan_between_modules_or_on_fault_codes_is_not_backed_out_of(make_bridge):
+    # Live 2026-12-08: mid-scan VCDS showed a module's Fault Codes (no Stop Auto-Run), then its own window with
+    # Stop and Close enabled. The bridge clicked Done, Go Back and then Close: the scan stopped at 53 s.
+    from vcds_bridge.sim import B, Win
+    for stack in ("fault_codes", "autoscan_with_stop"):
+        b = make_bridge()
+        assert b.handle("status", {})["ok"]
+        clicked = []
+        main = b.vcds.windows[-1]
+        main.enabled = False
+        scan = b.vcds.push(Win("VCDS:  Auto-Scan", [B("&Start", enabled=False), B("S&top"),
+                                                   B("&Close", lambda c=clicked: c.append("close"))], owner=main.hwnd))
+        if stack == "fault_codes":
+            scan.enabled = False
+            b.vcds.push(Win("VCDS Release 26.9.0: 09-Cent. Elect.,  Fault Codes",
+                            [B("Done, &Go Back", lambda c=clicked: c.append("done"))], owner=scan.hwnd))
+        r = b.handle("module", {"action": "faults", "address": "01"})
+        assert r["error"] == "scan_running", (stack, r)
+        assert clicked == [], stack
+
+
+def test_a_silent_module_after_a_slow_module_list_is_called_a_quiet_bus(make_bridge, monkeypatch):
+    # Live 2026-12-08: bus asleep with the ignition on; the list took 33 s, then "No Response from Controller!".
+    import types
+    from vcds_bridge import session as sess_mod
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["select_busy_calls"] = 60  # about 30 s on the fake clock below
+    sc["modules"]["53"]["no_response"] = True
+    b = make_bridge(scenario=sc)
+    clock = [time.time()]
+
+    def tick():
+        clock[0] += 0.5
+        return clock[0]
+    monkeypatch.setattr(sess_mod, "time", types.SimpleNamespace(time=tick, monotonic=tick, sleep=lambda s: None))
+    from vcds_bridge import nav
+    monkeypatch.setattr(nav, "time", types.SimpleNamespace(time=tick, monotonic=tick, sleep=lambda s: None))
+    r = b.handle("module", {"action": "open", "address": "53"})
+    assert r["error"] == "no_communication" and r.get("bus_quiet") is True, r
+
+
+def test_a_silent_module_after_a_quick_module_list_is_only_that_module(make_bridge):
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["modules"]["53"]["no_response"] = True
+    r = make_bridge(scenario=sc).handle("module", {"action": "open", "address": "53"})
+    assert r["error"] == "no_communication" and "bus_quiet" not in r, r
+
+
+def test_a_button_named_like_the_frame_around_it_is_not_ambiguous(make_bridge):
+    # Live 2026-12-08: act click text "Auto-Scan" on the main screen gave ambiguous_control (button + group box).
+    b = make_bridge()
+    r = b.handle("act", {"action": "click", "selector": {"text": "Auto-Scan", "screen": "main"}})
+    assert r["ok"] and r["target"]["text"] == "Auto-Scan", r
+
+
+def test_the_bridges_own_scan_cleanup_is_never_refused_as_a_running_scan(make_bridge, monkeypatch):
+    # Review 2026-12-10: Stop can still be enabled when the bridge backs out of its own scan screen.
+    from vcds_bridge import scan
+    seen = []
+    real = scan.go_main
+
+    def spy(sess, *a, **kw):
+        seen.append(kw.get("abort", False))
+        return real(sess, *a, **kw)
+    monkeypatch.setattr(scan, "go_main", spy)
+    b = make_bridge()
+    assert b.handle("autoscan", {})["ok"]
+    assert seen[0] is False and seen[-1] is True, seen  # checks before it starts, backs out of its own at the end
 
 
 def test_controller_still_initialising_is_not_reported_as_open(make_bridge):
@@ -833,3 +945,31 @@ def test_a_saved_scan_that_differs_from_the_screen_is_not_used(make_bridge):
     assert r["ok"] and r["export_matches_screen"] is False and r["source"] == "control_text"
     assert "Malfunction" in Path(r["raw_file"]).read_text(encoding="utf-8")
     assert "differed from its screen" in r["overview"]
+
+
+def test_a_log_without_channels_is_not_ok_and_channels_given_to_log_are_logged(make_bridge):
+    # Live 2026-12-08: after a restart AMV opened with no channels; `log` said ok with 0 samples.
+    b = make_bridge()
+    empty = b.handle("measure", {"action": "log", "address": "53", "seconds": 0.1})
+    assert empty["ok"] is False and empty["error"] == "incomplete_data", empty
+    log = b.handle("measure", {"action": "log", "address": "53", "seconds": 0.1, "channels": ["003-1", "004-1"]})
+    assert log["ok"] and log["sample_count"] > 0, log
+
+
+def test_live_data_waits_out_a_vcds_that_is_busy_for_a_moment(make_bridge):
+    # Live 2026-12-08: VCDS did not answer for 1.5 s during live data; the bridge said "AMV is not open" and the
+    # next select reopened the module (25 s).
+    b = make_bridge()
+    assert b.handle("measure", {"action": "select", "address": "53", "channels": ["003-1"]})["ok"]
+    s = b.session
+    real, busy_left = s._fetch_windows_with_controls, [2]
+
+    def stalled():
+        wins = real()
+        if busy_left[0] > 0:
+            busy_left[0] -= 1
+            return [{**w, "busy": True, "controls": []} for w in wins]
+        return wins
+    s._fetch_windows_with_controls = stalled
+    snap = b.handle("measure", {"action": "snapshot"})
+    assert snap["ok"] and snap["tables"][0]["rows"], snap

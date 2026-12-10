@@ -124,6 +124,16 @@ def test_an_output_test_is_stopped_only_when_vcds_shows_it(make_bridge):
     b = make_bridge()
     r = _output_test(b)
     assert r["ok"] and r["result"]["test_state"] == "stopped" and b.session.active().screen_id == "main"
+    assert r["outcome"] == "verified"  # VCDS shows it stopped; there is no value to read back
+
+
+def test_an_output_test_never_seen_running_is_not_called_verified(make_bridge):
+    # Review 2026-12-10: a test VCDS refused, or one the user stopped first, also shows Start enabled again.
+    b = make_bridge()
+    b.vcds.sc["output_test_ends_at_once"] = True
+    r = _output_test(b)
+    assert r["ok"] and r["result"]["test_state"] == "stopped" and r["outcome"] == "unverified", r
+    assert "Ask the user whether the part moved" in r["result"]["note"]
 
 
 def test_an_output_test_that_keeps_running_is_left_on_screen_with_a_warning(make_bridge):
@@ -132,6 +142,7 @@ def test_an_output_test_that_keeps_running_is_left_on_screen_with_a_warning(make
     b.vcds.sc["output_test_sticks"] = True
     r = _output_test(b)
     assert r["ok"] and r["result"]["test_state"] == "running" and "ignition off" in r["result"]["note"]
+    assert r["outcome"] == "unverified" and "note" not in r  # no "read the value back": there is none
     assert b.session.active().screen_id == "output_tests"
 
 

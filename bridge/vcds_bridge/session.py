@@ -18,6 +18,7 @@ from .config import Config, pause, state_dir
 from .errors import BridgeError
 from .helper import HelperProcess, missing_helper
 from .imaging import bmp_to_png
+from .parsers import VIN_RE
 from .screens import (
     Control,
     Screen,
@@ -46,6 +47,9 @@ QUICK_POLL_S = 0.04  # the same check between full snapshots in wait_for
 # Live 26.9.0, Select: the main window greys out at 254 ms and the next window shows at 376 ms. While no VCDS window
 # can be used, VCDS is between two screens: wait for the next one, up to this much past the settle limit.
 TRANSITION_S = 2.0
+# Live 2026-12-08 with a car on the HEX-V2: after Select, VCDS reads the gateway before it changes any window, and
+# the main window stays as it was for over 0.4 s. Every main-screen button opens a window, so wait for it this long.
+MAIN_OPENS_S = 4.0
 MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
 TESTED_VCDS_VERSION = "26.9.0"
@@ -581,6 +585,24 @@ class Session:
     def _fetch_windows_with_controls(self) -> list[dict]:
         return self.call("snapshot")["windows"]  # every window with its controls in one round trip (helper 0.4+)
 
+    def _learn_vin(self, screens: list[Screen]) -> None:
+        """VCDS puts the VIN it read from the gateway in the module list's title ("Select Control Module - <VIN>").
+        Learn it there when no Auto-Scan ran this session, and notice when another car was plugged in.
+        Live 2026-12-08: a freshly started VCDS shows the VIN only once it has talked to a module, from the
+        second time the list opens; the car book moves what it filed before then (cars.file_result)."""
+        for x in screens:
+            if x.screen_id != "select_module":
+                continue
+            m = VIN_RE.search(x.title)
+            if not m:
+                return
+            vin = m.group().upper()
+            if vin != (self.vehicle.get("vin") or "").upper():
+                # another car (or the first VIN): nothing known about a previous car may carry over
+                self.vehicle = {"state": self.vehicle.get("state", "unknown"), "vin": vin, "chassis": None,
+                                "vin_source": "select_module_title"}
+            return
+
     def snapshot(self, *, bump: bool = True) -> "Session":
         wins = self._fetch_windows_with_controls()
         if not wins and self.pid and not self.vcds_running():  # checked only when nothing is on screen
@@ -608,6 +630,7 @@ class Session:
             modal_over = w["owner"] if (w["owner"] and w["owner"] in disabled) else None
             screens.append(Screen(hwnd=w["hwnd"], title=w["title"], screen_id=sid, risk=risk, owner=w["owner"],
                                   enabled=w["enabled"], modal_over=modal_over, controls=controls, message_text=msg))
+        self._learn_vin(screens)
         # A window without any controls, above the Adaptation screen and titled exactly like the channel chosen
         # there, is the label file's description of that channel (live 26.9.0): information only.
         for i, a in enumerate(screens):
@@ -772,7 +795,8 @@ class Session:
             raise
         self.log("act", action=action, ref=ref, text=c.label, screen=s.screen_id, risk=risk)
         before = s.screen_id
-        self._settle(settle, start)
+        opens = MAIN_OPENS_S if action == "click" and before == "main" and settle > 0 else 0.0
+        self._settle(settle, start, expect_change=opens)
         act = self.active()
         return {"ok": True, "action": action, "target": {"ref": c.ref, "text": c.label, "screen": before},
                 "risk": risk, "delivery": r.get("delivery", "sent"), **({"readback": r["readback"]} if "readback" in r else {}),
@@ -812,7 +836,7 @@ class Session:
         return tuple((w["hwnd"], w["title"], w["enabled"]) for w in wins
                      if w.get("visible", True) and w["class"].lower() not in IGNORED_CLASSES)
 
-    def _settle(self, limit: float, start: tuple | None = None) -> None:
+    def _settle(self, limit: float, start: tuple | None = None, expect_change: float = 0.0) -> None:
         """Wait for VCDS to finish reacting to an action, then take one full snapshot.
 
         Done once the top-level windows changed from `start` (taken before the action), held still for one poll
@@ -825,7 +849,8 @@ class Session:
             start = self._quick_window_signature()
         prev = None
         deadline = time.monotonic() + limit * config.PACE
-        hard = deadline + TRANSITION_S * config.PACE
+        quiet = deadline + expect_change * config.PACE  # how long a click that must open something may show nothing
+        hard = quiet + TRANSITION_S * config.PACE
         while True:
             pause(SETTLE_POLL_S)
             sig = self._quick_window_signature()
@@ -833,8 +858,10 @@ class Session:
             usable = any(enabled for _, _, enabled in sig)
             if sig != start and sig == prev and usable:
                 break
-            if not sig or now >= hard or (now >= deadline and (usable or sig == start)):
+            if not sig or now >= hard:
                 break  # no windows at all: VCDS closed, which the snapshot reports
+            if now >= deadline and ((usable and sig != start) or (sig == start and now >= quiet)):
+                break
             prev = sig
         self.snapshot()
 

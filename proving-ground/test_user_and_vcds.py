@@ -39,6 +39,18 @@ def test_watcher_reports_a_new_vcds_but_not_ours_or_other_programs():
     assert w.check() is None and seen == [13]
 
 
+def test_watcher_with_a_full_path_ignores_other_programs_called_vcds_exe():
+    # Live 2026-12-08: the test suite's dummy VCDS.EXE in a temp folder was taken for the user opening VCDS.
+    procs = Procs(p10=r"C:\Ross-Tech\VCDS\VCDS.EXE")
+    seen = []
+    w = OpenWatcher(10, seen.append, all_pids=procs.pids, exe_name=procs.name, exe="C:/Ross-Tech/VCDS/VCDS.EXE",
+                    quiet_s=0)
+    procs.names[12] = r"C:\Users\x\AppData\Local\Temp\pytest-1\VCDS.EXE"
+    assert w.check() is None and seen == []
+    procs.names[13] = r"c:\ross-tech\vcds\vcds.exe"
+    assert w.check() == 13 and seen == [13]
+
+
 def test_watcher_gives_one_notice_for_a_double_click():
     procs = Procs(p10="VCDS.EXE")
     seen = []
@@ -66,7 +78,7 @@ def test_watcher_thread_starts_and_stops_cleanly():
 @pytest.fixture
 def notices(monkeypatch):
     sent = []
-    monkeypatch.setattr(notify, "notify", lambda title, text: sent.append((title, text)) or True)
+    monkeypatch.setattr(notify, "notify", lambda title, text, open_path=None: sent.append((title, text)) or True)
     return sent
 
 
@@ -138,8 +150,11 @@ def test_a_long_job_with_vcds_hidden_ends_with_a_notice(make_bridge, notices, mo
     b = make_bridge()
     monkeypatch.setattr(bridge_mod, "LONG_OP_S", 0.0)
     b.session.visible = False
-    assert b.handle("autoscan", {})["ok"]
-    assert notices == [("Auto-Scan done", "Your AI agent has the result.")]
+    scan = b.handle("autoscan", {})
+    assert scan["ok"]
+    # Only the Windows toast opens what it names; elsewhere a click does nothing, so it does not offer one.
+    said = "Click to open the report." if os.name == "nt" else "Your AI agent has the result."
+    assert notices == [("Auto-Scan done", said)]
     b.session.visible = True  # the user is watching: no notice needed
     b.handle("autoscan", {})
     assert len(notices) == 1
@@ -194,3 +209,46 @@ def test_each_bridge_install_has_its_own_hidden_desktop(monkeypatch, tmp_path):
     a = winproc.desktop_name()
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "b"))
     assert winproc.desktop_name() != a and a.startswith("vcds-bridge-")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows toast; pathlib cannot pretend to be Windows elsewhere")
+def test_a_notice_opens_the_report_when_clicked(tmp_path):
+    # Live 2026-12-08: clicking a notice did nothing.
+    page = tmp_path / "report.html"
+    page.write_text("x")
+    _, env = notify.command("Auto-Scan done", "Click to open the report.", open_path=str(page))
+    assert env["VCDS_BRIDGE_TOAST_OPEN"] == page.resolve().as_uri()
+    _, env = notify.command("t", "x", open_path=str(tmp_path / "gone.html"))
+    assert env["VCDS_BRIDGE_TOAST_OPEN"] == ""  # nothing to open: a plain notice
+
+
+def test_an_op_that_replaces_the_session_logs_its_own_helper_calls(make_bridge, tmp_path):
+    # Live 2026-12-08: show/hide/start replace the session; the old count was subtracted (-3670 helper calls).
+    b = make_bridge()
+    assert b.handle("module", {"action": "faults", "address": "01"})["ok"]
+    logged = []
+
+    class NewSession:
+        helper_calls, vehicle, vcds_version, redact_vin, id, run_dir = 3, {}, "26.9.0", True, "new", tmp_path
+
+        def log(self, event, **kw):
+            logged.append((event, kw))
+
+        def reset_busy_budget(self):
+            pass
+
+    def replace():
+        b.session = NewSession()
+        return {"ok": True}
+    b.op_status = replace
+    b.handle("status", {})
+    assert [kw["helper_calls"] for ev, kw in logged if ev == "op"] == [3]
+
+
+def test_status_does_not_call_the_car_connected_once_vcds_is_gone(make_bridge):
+    b = make_bridge()
+    assert b.handle("module", {"action": "faults", "address": "01"})["ok"]
+    b.session.vehicle = {**b.session.vehicle, "state": "connected"}
+    b.session.vcds_running = lambda: False
+    st = b.handle("status", {})
+    assert st["vcds_running"] is False and st["vehicle"]["state"] == "unknown", st

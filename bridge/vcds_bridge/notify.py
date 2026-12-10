@@ -18,8 +18,10 @@ _PS = (
     "[void][Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime];"
     "$t=[Security.SecurityElement]::Escape($env:VCDS_BRIDGE_TOAST_TITLE);"
     "$b=[Security.SecurityElement]::Escape($env:VCDS_BRIDGE_TOAST_TEXT);"
+    "$o=[Security.SecurityElement]::Escape($env:VCDS_BRIDGE_TOAST_OPEN);"
+    "$a=if($o){\" activationType='protocol' launch='$o'\"}else{''};"
     "$x=New-Object Windows.Data.Xml.Dom.XmlDocument;"
-    "$x.LoadXml(\"<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding>"
+    "$x.LoadXml(\"<toast$a><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding>"
     "</visual><audio silent='true'/></toast>\");"
     "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:VCDS_BRIDGE_TOAST_APP)"
     ".Show([Windows.UI.Notifications.ToastNotification]::new($x))"
@@ -31,13 +33,14 @@ def enabled() -> bool:
     return os.environ.get("VCDS_BRIDGE_NOTIFY", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-def command(title: str, text: str) -> tuple[list[str], dict[str, str]] | None:
-    """The command that shows the notice on this PC, or None if there is no way to."""
+def command(title: str, text: str, open_path: str | None = None) -> tuple[list[str], dict[str, str]] | None:
+    """The command that shows the notice on this PC, or None if there is no way to. open_path: a file or folder
+    that a click on the notice opens (live 2026-12-08: clicking a notice did nothing, which the user noticed)."""
     if os.name == "nt":
         root = os.environ.get("SystemRoot", r"C:\Windows")
         ps = os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
         env = {**os.environ, "VCDS_BRIDGE_TOAST_TITLE": title, "VCDS_BRIDGE_TOAST_TEXT": text,
-               "VCDS_BRIDGE_TOAST_APP": _AUMID}
+               "VCDS_BRIDGE_TOAST_APP": _AUMID, "VCDS_BRIDGE_TOAST_OPEN": _file_uri(open_path)}
         return [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _PS], env
     tool = shutil.which("notify-send")
     if tool:
@@ -45,11 +48,23 @@ def command(title: str, text: str) -> tuple[list[str], dict[str, str]] | None:
     return None
 
 
-def notify(title: str, text: str) -> bool:
+def _file_uri(path: str | None) -> str:
+    if not path or not os.path.exists(path):
+        return ""
+    from pathlib import Path
+    return Path(path).resolve().as_uri()
+
+
+def can_open(path: str | None) -> bool:
+    """Only the Windows toast opens a file when clicked, and only one that exists."""
+    return os.name == "nt" and bool(_file_uri(path))
+
+
+def notify(title: str, text: str, open_path: str | None = None) -> bool:
     """Show the notice without waiting for it. True if one was sent off."""
     if not enabled():
         return False
-    cmd = command(title, text)
+    cmd = command(title, text, open_path)
     if cmd is None:
         return False
     argv, env = cmd

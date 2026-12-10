@@ -20,7 +20,7 @@ class OpenWatcher:
                  quiet_s: float = QUIET_S):
         self.own_pid = own_pid
         self.on_open = on_open
-        self._all_pids, self._exe_name, self._exe = all_pids, exe_name, exe.lower()
+        self._all_pids, self._exe_name, self._exe = all_pids, exe_name, exe.lower().replace("/", "\\")
         self.poll_s, self.quiet_s = poll_s, quiet_s
         self._seen = set(all_pids())  # everything already running is not news
         self._last = float("-inf")
@@ -33,13 +33,19 @@ class OpenWatcher:
         new = now_pids - self._seen
         self._seen = now_pids
         for pid in sorted(new):
-            if pid != self.own_pid and self._exe_name(pid).lower() == self._exe:
+            if pid != self.own_pid and self._is_vcds(self._exe_name(pid)):
                 now = time.monotonic()
                 if now - self._last >= self.quiet_s:
                     self._last = now
                     self.on_open(pid)
                 return pid
         return None
+
+    def _is_vcds(self, name: str) -> bool:
+        """exe is a file name, or the full path of the user's VCDS. Live 2026-12-08: a full path keeps other
+        programs called VCDS.EXE out (the test suite's dummy one set off this notice nine times)."""
+        name = name.lower().replace("/", "\\")
+        return name == self._exe if "\\" in self._exe else name.rsplit("\\", 1)[-1] == self._exe
 
     def _run(self) -> None:
         while not self._stop.wait(self.poll_s):

@@ -14,7 +14,7 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import BeforeValidator
 
 from .daemon import DaemonClient
-from .errors import BridgeError
+from .errors import BridgeError, daemon_lost
 from .parsers import redact_license, redact_vins
 
 logging.basicConfig(stream=sys.stderr, level=logging.INFO)
@@ -131,8 +131,7 @@ def _call_locked(op: str, clean: dict[str, Any]) -> dict[str, Any]:
         return _apply_redaction(op, _client.call(op, **clean))
     except (EOFError, OSError):
         _client = None
-        return BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; the outcome is unknown, "
-                                          "check vcds_status before repeating").to_dict()
+        return daemon_lost().to_dict()
     except BridgeError as e:
         return e.to_dict()
 
@@ -156,8 +155,7 @@ def call(op: str, **args) -> dict[str, Any]:
                 except OSError:
                     pass
         except (EOFError, OSError):
-            return BridgeError("helper_failed", "lost connection to the bridge daemon mid-call; the outcome is unknown, "
-                                              "check vcds_status before repeating").to_dict()
+            return daemon_lost().to_dict()
         except BridgeError as e:
             return e.to_dict()
     with _lock:

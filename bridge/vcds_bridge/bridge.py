@@ -16,6 +16,7 @@ from . import cars, flows, notify, report
 from .approval import ApprovalBook, GuiApprover, ScriptedApprover
 from .config import Config, load_config
 from .errors import BridgeError
+from .parsers import redact_vins
 from .screens import parse_ref, resolve
 from .session import Session, TESTED_VCDS_VERSION
 
@@ -70,6 +71,17 @@ LONG_OP_NAMES = {"autoscan": "Auto-Scan", "measure": "Measuring", "module": "Mod
                  "change": "Change", "clear_codes": "Clearing fault codes", "port_test": "Port test"}
 
 
+def _real_path(p: str | None) -> str | None:
+    """The path as Windows reports a running program's (long names, links resolved), for the open-VCDS watcher;
+    a configured 8.3 name or a junction would otherwise never match."""
+    if not p:
+        return None
+    try:
+        return os.path.realpath(p) if os.path.exists(p) else os.path.abspath(p)
+    except (OSError, ValueError):
+        return p
+
+
 class Bridge:
     def __init__(self, cfg: Config | None = None, approver=None, helper_factory=None):
         self.cfg = cfg or load_config()
@@ -111,7 +123,8 @@ class Bridge:
         if fn is None:
             return BridgeError("bad_request", f"unknown op {op}").to_dict()
         t0 = time.perf_counter()
-        calls0 = self.session.helper_calls if self.session else 0
+        sess0 = self.session
+        calls0 = sess0.helper_calls if sess0 else 0
         try:
             lock_timeout = 5 if op in ("status", "stop", "lease", "events", "check_update") else 30
             if not self.lock.acquire(timeout=lock_timeout):
@@ -160,7 +173,8 @@ class Bridge:
                     except Exception as e:  # noqa: BLE001 - the overview is a courtesy; it must never cost the read
                         sess.log("report_failed", op=op, error=f"{type(e).__name__}: {e}")
                     try:
-                        res.update(cars.file_result(self.cfg, op, args, res, sess.vehicle, sess.redact_vin))
+                        res.update(cars.file_result(self.cfg, op, args, res, sess.vehicle,
+                                                    {"vcds_version": sess.vcds_version, "session": sess.id}))
                     except Exception as e:  # noqa: BLE001 - the car book is a courtesy; it must never cost the read
                         sess.log("car_book_failed", op=op, error=f"{type(e).__name__}: {e}")
                 if mutating and sess and isinstance(res, dict):
@@ -204,9 +218,11 @@ class Bridge:
             if self.session:
                 self.session.log("error", op=op, code="internal_error", message=str(e))
             res = BridgeError("internal_error", f"{type(e).__name__}: {e}").to_dict()
-        if self.session:  # per-op cost, read back with the events op
-            self.session.log("op", op=op, ms=round((time.perf_counter() - t0) * 1000, 1),
-                             helper_calls=self.session.helper_calls - calls0, ok=res.get("ok", True))
+        if sess := self.session:  # per-op cost, read back with the events op
+            # start/show/hide may replace the session: its calls then count from zero (they came out negative)
+            calls = sess.helper_calls - (calls0 if sess is sess0 else 0)
+            sess.log("op", op=op, ms=round((time.perf_counter() - t0) * 1000, 1), helper_calls=calls,
+                     ok=res.get("ok", True))
         self._tell_when_done(op, time.perf_counter() - t0, res)
         if self._notice and op not in ("events", "lease"):
             notice, self._notice = self._notice, None
@@ -219,8 +235,13 @@ class Bridge:
         if seconds < LONG_OP_S or op not in LONG_OP_NAMES or not s or s.visible:
             return
         ok = res.get("ok", True)
+        target = res.get("report_file") or res.get("car_folder") if ok else None
+        if not notify.can_open(target):
+            target = None  # no "click to open" where a click does nothing (Linux notify-send, a missing file)
         notify.notify(f"{LONG_OP_NAMES[op]} {'done' if ok else 'stopped'}",
-                      "Your AI agent has the result." if ok else "Your AI agent will tell you what happened.")
+                      ("Click to open the report." if target and target == res.get("report_file") else
+                       "Click to open the car's folder." if target else "Your AI agent has the result.")
+                      if ok else "Your AI agent will tell you what happened.", open_path=target)
 
     # ------------------------------------------------------ the user and VCDS
     def _watch_for_user_opens(self, s: Session) -> None:
@@ -228,8 +249,8 @@ class Bridge:
             return
         from . import winproc
         from .watch import OpenWatcher
-        s.watcher = OpenWatcher(s.pid, lambda _pid: self.user_opened_vcds(s),
-                                all_pids=winproc.all_pids, exe_name=winproc.exe_name).start()
+        s.watcher = OpenWatcher(s.pid, lambda _pid: self.user_opened_vcds(s), all_pids=winproc.all_pids,
+                                exe_name=winproc.exe_path, exe=_real_path(self.cfg.vcds_exe) or "VCDS.EXE").start()
 
     def _idle(self) -> bool:
         if time.monotonic() - self._last_act < RECENT_S:
@@ -362,6 +383,8 @@ class Bridge:
             except BridgeError as e:
                 active = {"error": e.code}
         veh = dict(s.vehicle) if not s.redact_vin else {k: v for k, v in s.vehicle.items() if k != "vin"}
+        if not running and veh.get("state") == "connected":
+            veh["state"] = "unknown"  # live 2026-12-08: VCDS closed, yet the car still read as connected
         out = {"session": s.id, "backend": self.cfg.backend, "vcds_pid": s.pid, "helper_alive": alive,
                "vcds_running": running, "display": s.display.name if s.display else None, "visible": s.visible,
                "active_screen": active,
@@ -449,7 +472,8 @@ class Bridge:
         if open_folder:
             target = root
             if name:
-                hit = next((c for c in listed if c["name"].lower() == name.strip().lower()), None)
+                want = name.strip().lower()  # an agent sees the VIN in a folder name masked
+                hit = next((c for c in listed if want in (c["name"].lower(), redact_vins(c["name"]).lower())), None)
                 if hit is None:
                     raise BridgeError("not_found", f"no car folder named {name!r}",
                                       cars=[c["name"] for c in listed])
@@ -680,6 +704,8 @@ class Bridge:
             return flows.measuring_blocks(s, address, groups or [])
         if action == "channels":
             return flows.amv_channels(s, address, search)
+        if action == "log":
+            flows.check_log_seconds(seconds)  # live 2026-12-08: a bad length opened the module first
         if address and action in ("select", "snapshot", "log"):
             flows.amv_open(s, address)  # no-op when AMV is already open on this module
         if action == "select":
@@ -687,6 +713,8 @@ class Bridge:
         if action == "snapshot":
             return flows.amv_snapshot(s)
         if action == "log":
+            if channels:  # the channels to log, picked first (they were ignored before: an empty log came back)
+                flows.amv_select(s, channels)
             return flows.measure_log(s, seconds)
         raise BridgeError("bad_request", "action must be blocks|channels|select|snapshot|log")
 

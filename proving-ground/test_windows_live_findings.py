@@ -225,6 +225,17 @@ def test_english_ok_with_idcancel_keeps_its_label():
     assert ok.text == "OK" and "shown_text" not in ok.extra
 
 
+def test_a_vcds_dialog_with_labelled_values_keeps_its_own_button_names():
+    # Live 2026-12-08, UDS Readiness: Save (id 1), Set Readiness (id 2), Go Back (id 3) and value labels with ids of
+    # their own. Read as a message box, Go Back became "Abort" and the bridge could not leave the screen.
+    from vcds_bridge.screens import canonical_msgbox_labels
+    save, set_r, back = _btn("Save", 1, hwnd=20), _btn("Set Readiness", 2, hwnd=21), _btn("Go Back", 3, hwnd=22)
+    label = Control(hwnd=23, window=1, cls="Static", text="MIL Status", id=1346, visible=True, enabled=True,
+                    rect=[0, 0, 80, 20], kind="static")
+    canonical_msgbox_labels("#32770", [save, set_r, back, label])
+    assert (save.text, set_r.text, back.text) == ("Save", "Set Readiness", "Go Back")
+
+
 def test_only_plain_standard_dialogs_are_relabelled():
     from vcds_bridge.screens import canonical_msgbox_labels
     vcds_button = _btn("Ja", 1084)  # not a standard message box id
@@ -470,3 +481,11 @@ def test_agent_can_point_the_bridge_at_vcds_and_it_is_remembered(make_bridge, mo
     bad = b.handle("start", {"vcds_exe": str(tmp_path / "notepad.exe")})
     assert bad["error"] == "bad_request"
     assert config.save_setting.__doc__
+
+
+def test_a_gateway_list_the_gateway_does_not_answer_is_no_vehicle_not_unsupported():
+    # Live 2026-12-08: 24 modules at 14:5x, then "Function not supported by the gateway." once the bus went quiet.
+    from vcds_bridge.scan import _gateway_list_failure
+    e = _gateway_list_failure("Function not supported by the gateway.")
+    assert e.code == "no_vehicle" and "ignition" in e.to_dict()["next_step"]
+    assert _gateway_list_failure("").code == "no_communication"

@@ -1,7 +1,7 @@
 """The car book: one folder per car, in the user's Documents, that a person can browse without knowing VCDS.
 
     Documents/VCDS Bridge/
-        Audi A3 2016/
+        Audi A3 2016 - WAUZZZ8V0GA000000/   <- model to find it by eye, VIN to tell two alike apart
             index.html                         <- everything done to this car, newest first
             2026-12-08 14.03 Auto-Scan.html    <- reports, ready to print or give to a customer
             2026-12-08 14.10 Fault codes 53.html
@@ -9,7 +9,9 @@
             .vcds-car.json                     <- what the bridge knows about the car (hidden on purpose)
 
 A car is found by the VIN fingerprint in .vcds-car.json, not by the folder's name, so the user can rename folders and
-sort them into one level of subfolders (e.g. "Customers/Audi A3 2016"). Before an Auto-Scan has read the VIN, files go to "Car not identified yet".
+sort them into one level of subfolders (e.g. "Customers/<folder>"). The VIN comes from an Auto-Scan or from VCDS's
+module list title; before either, files go to "Car not identified yet". The book is the user's own record and keeps
+the VIN in full in folder names, index.html and reports; agents see it masked (MCP masks every reply).
 Nothing here may fail a read: the caller catches and logs whatever goes wrong.
 """
 from __future__ import annotations
@@ -23,7 +25,6 @@ import shutil
 import time
 from pathlib import Path
 
-from .parsers import redact_vins
 
 MARKER = ".vcds-car.json"
 DETAILS = "Technical details"
@@ -132,6 +133,11 @@ def _write_marker(folder: Path, data: dict) -> None:
     os.replace(tmp, folder / MARKER)
 
 
+def folder_name(vin: str, chassis: str | None) -> str:
+    """'VW Passat 2012 - <VIN>': the model to find it by eye, the VIN to tell two of the same model apart."""
+    return _safe(f"{car_name(vin, chassis)} - {vin.strip().upper()}")
+
+
 def car_folder(root: Path, vehicle: dict) -> Path:
     """This car's folder: found by its VIN fingerprint wherever the user renamed it, else made."""
     vin = vehicle.get("vin")
@@ -142,17 +148,32 @@ def car_folder(root: Path, vehicle: dict) -> Path:
         return folder
     fp = _fingerprint(vin)
     for marker in _markers(root):
-        if _read_marker(marker.parent).get("fingerprint") == fp:
-            return marker.parent
-    base = car_name(vin, vehicle.get("chassis"))
+        data = _read_marker(marker.parent)
+        if data.get("fingerprint") == fp:
+            return _bring_name_up_to_date(marker.parent, data, vin, vehicle)
+    base = folder_name(vin, vehicle.get("chassis"))
     folder, n = root / base, 1
-    while folder.exists():  # a second car of the same model and year: tell them apart by the VIN's end
+    while folder.exists():  # a folder of that name that is not this car's: never mix two cars
         n += 1
-        folder = root / (f"{base} ({vin[-4:]})" if n == 2 else f"{base} ({vin[-4:]}-{n})")
+        folder = root / f"{base} ({n})"
     folder.mkdir()
     _write_marker(folder, {"fingerprint": fp, "name": folder.name, "vin": vin, "chassis": vehicle.get("chassis"),
                            "created": time.strftime("%Y-%m-%d %H:%M"), "entries": []})
     return folder
+
+
+def _bring_name_up_to_date(folder: Path, data: dict, vin: str, vehicle: dict) -> Path:
+    """A folder still named as the bridge named it (not renamed by the user) takes today's naming, with the VIN.
+    One the user renamed is theirs and is left alone; so is one Windows will not rename (open in Explorer)."""
+    want = folder_name(vin, data.get("chassis") or vehicle.get("chassis"))
+    if folder.name != data.get("name") or folder.name == want or (folder.parent / want).exists():
+        return folder
+    try:
+        moved = folder.rename(folder.parent / want)
+    except OSError:
+        return folder
+    _write_marker(moved, {**data, "name": moved.name})
+    return moved
 
 
 def _markers(root: Path) -> list[Path]:
@@ -185,21 +206,32 @@ def _what(op: str, args: dict, res: dict) -> tuple[str, str] | None:
     return None
 
 
-def file_result(cfg, op: str, args: dict, res: dict, vehicle: dict, redact: bool) -> dict:
+def file_result(cfg, op: str, args: dict, res: dict, vehicle: dict, meta: dict | None = None) -> dict:
     """Put what this result produced into the car's folder and list it in index.html. Returns the keys to add to
-    the result: report_file (now the copy in the car folder) and car_folder. {} when there is nothing to keep."""
+    the result: report_file (the page in the car folder) and car_folder. {} when there is nothing to keep.
+    The book is the user's own record on their PC, so it keeps the VIN in full; masking is for what an agent
+    sees, and the MCP server masks these paths like everything else it sends."""
     what = _what(op, args, res)
     if what is None:
         return {}
     title, verdict = what
-    folder = car_folder(library_root(cfg), vehicle)
+    root = library_root(cfg)
+    folder = car_folder(root, vehicle)
     stamp = time.strftime("%Y-%m-%d %H.%M")
     out: dict = {"car_folder": str(folder)}
-    entry = {"t": time.strftime("%Y-%m-%d %H:%M"), "title": title, "result": verdict, "files": []}
+    entry = {"t": time.strftime("%Y-%m-%d %H:%M"), "title": title, "result": verdict, "files": [],
+             **({"session": meta["session"]} if meta and meta.get("session") else {})}
+    if folder.name != UNKNOWN and entry.get("session"):
+        try:
+            _adopt(root, folder, entry["session"])
+        except OSError as e:  # what could not move stays where it was; this result is still filed below
+            out["car_book_notice"] = (f"Earlier files of this session could not all move from {UNKNOWN!r} into "
+                                      f"the car's folder ({type(e).__name__}); they are still there.")
     src = res.get("report_file")
     if isinstance(src, str) and Path(src).is_file():
+        from . import report  # the page again, with the VIN, as the run folder's copy may be masked
         dest = _unique(folder / _safe(f"{stamp} {title}.html"))
-        shutil.copyfile(src, dest)
+        dest.write_text(report.html_report(op, args, res, dict(meta or {})), encoding="utf-8")
         out["report_file"] = str(dest)
         entry["report"] = dest.name
     keys = ("raw_file", "screenshot", "record_file") + (("path",) if op == "screenshot" else ())
@@ -208,14 +240,63 @@ def file_result(cfg, op: str, args: dict, res: dict, vehicle: dict, redact: bool
         if isinstance(p, str) and p and Path(p).is_file():
             (folder / DETAILS).mkdir(exist_ok=True)
             dest = _unique(folder / DETAILS / _safe(f"{stamp} {title} - {Path(p).name}"))
-            if redact and dest.suffix.lower() in (".txt", ".json", ".csv"):
-                # VCDS's own text carries the VIN in its header: a hidden VIN stays hidden in the copy too
-                dest.write_text(redact_vins(Path(p).read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
-            else:
-                shutil.copyfile(p, dest)
+            shutil.copyfile(p, dest)
             entry["files"].append(f"{DETAILS}/{dest.name}")
-    _add_entry(folder, entry, vehicle, res, redact)
+    _add_entry(folder, entry, vehicle, res)
     return out
+
+
+def _adopt(root: Path, folder: Path, session: str) -> None:
+    """Move what this session filed under "Car not identified yet" into the car's folder, now that the VIN is
+    known: a freshly started VCDS shows the VIN only after it has talked to a module once."""
+    unknown = root / UNKNOWN
+    src = _read_marker(unknown)
+    mine = [e for e in src.get("entries") or [] if e.get("session") == session]
+    if not mine:
+        return
+    moved, stuck = [], []
+    for e in mine:
+        here, left = _move_entry(unknown, folder, e)
+        if here:
+            moved.append(here)
+        if left:
+            stuck.append(left)  # a file in use (open in a viewer) stays, and so does its line in that index
+    data = _read_marker(folder) or {"name": folder.name, "entries": []}
+    data["entries"] = sorted([*(data.get("entries") or []), *moved], key=lambda e: e.get("t", ""))[-MAX_ENTRIES:]
+    _write_marker(folder, data)
+    (folder / "index.html").write_text(index_html(folder.name, data), encoding="utf-8")
+    src["entries"] = sorted([*(e for e in src.get("entries") or [] if e.get("session") != session), *stuck],
+                            key=lambda e: e.get("t", ""))
+    _write_marker(unknown, src)
+    (unknown / "index.html").write_text(index_html(unknown.name, src), encoding="utf-8")
+
+
+def _move_entry(unknown: Path, folder: Path, e: dict) -> tuple[dict | None, dict | None]:
+    """Move one entry's files; returns (what is now in the car's folder, what had to stay behind)."""
+    here = {**e, "files": []}
+    left = {**e, "files": []}
+    here.pop("report", None)
+    left.pop("report", None)
+    names = ([("report", e["report"])] if e.get("report") else []) + [("file", f) for f in e.get("files") or []]
+    for kind, rel in names:
+        if not (unknown / rel).is_file():
+            continue
+        dest = _unique(folder / rel) if kind == "report" else _unique(folder / DETAILS / Path(rel).name)
+        try:
+            dest.parent.mkdir(exist_ok=True)
+            (unknown / rel).replace(dest)
+        except OSError:
+            if kind == "report":
+                left["report"] = rel
+            else:
+                left["files"].append(rel)
+            continue
+        if kind == "report":
+            here["report"] = dest.name
+        else:
+            here["files"].append(f"{DETAILS}/{dest.name}")
+    has = lambda x: x.get("report") or x["files"]  # noqa: E731
+    return (here if has(here) or not has(left) else None), (left if has(left) else None)
 
 
 def _unique(path: Path) -> Path:
@@ -225,7 +306,7 @@ def _unique(path: Path) -> Path:
     return p
 
 
-def _add_entry(folder: Path, entry: dict, vehicle: dict, res: dict, redact: bool) -> None:
+def _add_entry(folder: Path, entry: dict, vehicle: dict, res: dict) -> None:
     data = _read_marker(folder) or {"name": folder.name, "entries": []}
     if vehicle.get("chassis"):
         data["chassis"] = vehicle["chassis"]
@@ -234,7 +315,7 @@ def _add_entry(folder: Path, entry: dict, vehicle: dict, res: dict, redact: bool
     data["entries"] = [*(data.get("entries") or []), entry][-MAX_ENTRIES:]
     _write_marker(folder, data)
     page = index_html(folder.name, data)
-    (folder / "index.html").write_text(redact_vins(page) if redact else page, encoding="utf-8")
+    (folder / "index.html").write_text(page, encoding="utf-8")
 
 
 # ------------------------------------------------------------- the page

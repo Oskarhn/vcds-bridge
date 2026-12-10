@@ -79,7 +79,7 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | HEX-V2 unplugged: does Windows see it on USB | live (unplugged) | `windows-live.md`; `test_no_adapter_hint_says_whether_windows_sees_the_hex_v2` | plugged-in-but-VCDS-blind case only simulated |
 | Battery warning from VBat | fixture + live VBat 11.4–11.9 V | `test_port_test_warns_about_a_low_battery_in_plain_words` | thresholds 12.0 V and 11.5 V |
 | VCDS found through the registry | live (C:) + simulated (other drive) | `test_vcds_is_found_through_the_installer_registry_entry_on_any_drive` | – |
-| Coding, Security Access, Output Tests, Basic Settings on Windows | not run on Windows | – | proven live on Linux/Wine (table above) |
+| Coding and Output Tests on Windows | live (coding 53 rewritten, `verified`; output test 17 run and stopped) | `windows-live.md` (8 December) | Security Access and Basic Settings not run on Windows; proven live on Linux/Wine |
 | VCDS out of sight on its own desktop: the user's window keeps the keyboard, no mouse moves | live (no car) | `windows-live.md`; `test_a_program_on_the_hidden_desktop_runs_without_a_window_on_the_users_screen` | Windows only |
 | Shown VCDS opens behind the user's window (`focus_returned`) | live (no car) | `windows-live.md` | not checked under Wine |
 | User clicking in VCDS reported as `user_activity` | live, input sent by a script | `windows-live.md`; `test_user_activity_is_only_watched_on_a_visible_windows_vcds` | Windows only |
@@ -98,23 +98,27 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | A click's result names the screen it opened, not the grey moment before it | live (Select: wrong → right) + virtual clock | `test_a_click_is_settled_on_the_next_screen_not_on_the_grey_moment_before_it` | not timed under Wine |
 | A window that opens during a wait is seen within 40 ms | live + virtual clock | `test_a_new_window_is_seen_within_a_poll_not_after_the_backoff` | not timed in the car |
 | Screenshots and reads only of the bound VCDS | helper (`owned()`) + simulator | `test_a_ref_that_is_not_vcds_is_neither_captured_nor_read` | – |
-| Scans and fault reads come with a plain overview and an HTML report; VCDS's text is escaped | unit tested + simulated | `test_reports.py` | not yet read back from a real car scan |
+| Scans and fault reads come with a plain overview and an HTML report; VCDS's text is escaped | live (Passat B7) + unit tested | `windows-live.md` (8 December), `test_reports.py` | – |
 | `show ADDR` / `hide` put VCDS on the user's screen at a module's faults and away again | live (no car) + simulated | `test_show_puts_vcds_on_screen_at_the_faults_and_hide_puts_it_away` | the fault list itself not shown live without a car |
 | Random user and agent (monkey): no `internal_error`, no write without a yes, back to main at the end | simulated, 400 seeds × 80 steps (40 in the suite) | `test_monkey.py` | simulator only |
 | VCDS suspended: `vcds_busy` for clicks, `vcds_unresponsive` after the busy budget, `stop` still works | live (NtSuspendProcess) + virtual clock | `test_a_selector_on_a_frozen_vcds_says_busy_not_missing`, `test_a_vcds_that_never_answers_is_named_and_stop_still_works` | not under Wine |
 | A second bridge install does not attach to a VCDS another drives out of sight | live (two LOCALAPPDATA folders) | `windows-live.md` | Windows only; two bridges on one visible VCDS still both drive it |
-| Change outcome: `verified` / `unverified`; an adaptation read back different is an error, as coding was | simulated | `test_change_flows.py` | not run in the car |
+| Change outcome: `verified` / `unverified`; an adaptation read back different is an error, as coding was | live (adaptation and coding `verified`) + simulated | `windows-live.md` (8 December), `test_change_flows.py` | a read-back that differs not seen live |
 | Daemon pipe carries JSON only; a pickle from a client with the key is refused, never loaded | simulated (real processes) + live CLI | `test_the_daemon_takes_json_only_and_never_unpickles` | – |
 | A Unix socket file in use, a plain file or a link at the socket path is never deleted | WSL Ubuntu | `test_a_socket_file_in_use_or_a_plain_file_is_never_deleted` (skipped on Windows) | not on Fedora |
 | Shipped `vcdshelper.exe` matches its checksum and its source's version; CI rebuilds the source | unit tested + CI | `test_helper_binary.py`, `.github/workflows/ci.yml` | not a byte-for-byte reproducible build |
 | Runs folder that cannot be written: files go to the temp folder | unit tested | `test_a_runs_folder_that_cannot_be_written_moves_the_files_not_the_session` | – |
-| Car book: one folder per car named by model and year, found again after a rename, VIN hidden in `index.html` by default | simulated | `test_car_book.py` | not yet with a real car's VIN and chassis |
+| Car book: one folder per car named by model, year and VIN, found again after a rename or a move; VIN learned from the module list | live (Passat B7) + simulated | `windows-live.md` (8 December), `test_car_book.py` | – |
 | A scan or fault list that was not read in full is never called fault-free | unit tested | `test_reports.py` | – |
 | A saved Auto-Scan that differs from the screen is not used | simulated | `test_a_saved_scan_that_differs_from_the_screen_is_not_used` | – |
 | Change plan journalled to disk before the commit | simulated | `test_change_flows.py` | – |
-| Output test stop is checked; a test that will not stop is left on screen with what to do | simulated | `test_change_flows.py` | not in a car |
+| Output test stop is checked; a test that will not stop is left on screen with what to do | live (stopped by the bridge) + simulated | `test_change_flows.py` | the user pressing Stop first not yet live |
 | Lost answer after adaptation Test only is `temporary` | simulated | `test_change_flows.py` | – |
-| Daemon: at most 32 connections, a silent client dropped after 5 s | unit tested | `test_a_flood_of_silent_connections_is_dropped_and_clients_get_back_in` | – |
+| Daemon: at most 32 connections, a silent client dropped after 5 s | unit tested; live: 40 `status` calls at once all answered | `test_a_flood_of_silent_connections_is_dropped_and_clients_get_back_in` | – |
+| An Auto-Scan running in VCDS that the bridge did not start is left alone (`scan_running`) | live (19 calls refused, scan ran 90 s) + simulated | `test_an_auto_scan_between_modules_or_on_fault_codes_is_not_backed_out_of` | – |
+| A lost first Select is clicked once more | live + simulated | `test_a_lost_select_click_is_clicked_once_more` | – |
+| A quiet bus (slow module list, then no answer) is named `bus_quiet` | seen live, simulated | `test_a_silent_module_after_a_slow_module_list_is_called_a_quiet_bus` | waking the car is the user's job |
+| HEX-V2 pulled during a read or a write | not verified | – | planned for the next car session |
 
 ## Cross-cutting behaviour
 

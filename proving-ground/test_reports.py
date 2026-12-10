@@ -112,12 +112,14 @@ def test_a_report_that_cannot_be_built_costs_the_overview_not_the_read(make_brid
     assert r["ok"] and "overview" not in r and r["faults"]
 
 
-def test_the_report_page_masks_the_vin_like_the_agent_sees_it(make_bridge):
+def test_the_run_folder_page_masks_the_vin_and_the_car_books_page_keeps_it(make_bridge):
+    # The user decides (2026-12-08): the car book keeps the VIN, to tell two cars of the same model apart.
     b = make_bridge()
     scan = b.handle("autoscan", {})
-    page = Path(scan["report_file"]).read_text(encoding="utf-8")
     vin = b.vcds.sc.get("vin") or ""
-    assert vin and vin not in page
+    run_page = next(b.session.run_dir.glob("report-autoscan-*.html")).read_text(encoding="utf-8")
+    assert vin and vin not in run_page
+    assert vin in Path(scan["report_file"]).read_text(encoding="utf-8")
 
 
 def test_hide_takes_no_address(make_bridge):

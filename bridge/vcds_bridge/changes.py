@@ -166,7 +166,7 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
         out["record_file"] = str(sess.run_dir / f"change-{plan.plan_id}.json")
     if journal_error:
         out["journal_error"] = journal_error
-    if out["outcome"] == "unverified":
+    if out["outcome"] == "unverified" and plan.kind != "output_test":  # a test's own note says what to do
         out["note"] = ("VCDS took the change, but the bridge could not read it back. Read the value yourself "
                        "before telling the user it worked.")
     return out
@@ -437,7 +437,8 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
         sess.snapshot()
         ot = sess.find("output_tests")
         stop = _first_button(ot, ["Stop"]) if ot else None
-        if stop and stop.enabled:
+        seen_running = bool(stop and stop.enabled)  # live 26.9.0: Start turns into an enabled Stop while it runs
+        if seen_running:
             sess.act("click", stop.ref, approved=True, fresh=True)
         # Ross-Tech: leaving the Output Tests screen does not end a running test. Only a screen that shows it
         # stopped counts; otherwise stay here, so the user (or the agent) can still press Stop.
@@ -447,8 +448,16 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
         except BridgeError:
             ot = sess.find("output_tests")
         state = _output_test_state(ot)
-        result = {"test_state": state, "screen_text": [c.text for c in ot.controls if c.text][:60] if ot else None}
+        result = {"test_state": state, "screen_text": [c.text for c in ot.controls if c.text][:60] if ot else None,
+                  # An output test leaves no value to read back; what can be proven is that VCDS shows it
+                  # stopped (live 2026-12-08: a stopped test came back "unverified", telling the agent to read
+                  # a value that does not exist).
+                  "verified": state == "stopped" and seen_running}
         if state == "stopped":
+            if not seen_running:
+                result["note"] = ("VCDS showed no running test when the bridge came to stop it: it ended early (the "
+                                  "user may have pressed Stop, or the test has a fixed length) or never started. "
+                                  "Ask the user whether the part moved.")
             go_main(sess, fresh=True)
         elif state == "screen_gone":
             go_main(sess, fresh=True)

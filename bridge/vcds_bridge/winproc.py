@@ -227,6 +227,11 @@ def all_pids() -> set[int]:
 
 def exe_name(pid: int) -> str:
     """The program file name of a process ('' if it is gone or not ours to look at)."""
+    return exe_path(pid).rsplit("\\", 1)[-1]
+
+
+def exe_path(pid: int) -> str:
+    """The full program path of a process ('' if it is gone or not ours to look at)."""
     h = _k32.OpenProcess(_PROCESS_QUERY_LIMITED, False, int(pid))
     if not h:
         return ""
@@ -235,6 +240,6 @@ def exe_name(pid: int) -> str:
         size = wintypes.DWORD(len(buf))
         if not _k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
             return ""
-        return buf.value.rsplit("\\", 1)[-1]
+        return buf.value
     finally:
         _k32.CloseHandle(h)

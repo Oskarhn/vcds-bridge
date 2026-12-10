@@ -74,6 +74,7 @@ from .measure import (  # noqa: F401
     amv_open,
     amv_select,
     amv_snapshot,
+    check_log_seconds,
     measure_log,
     measuring_blocks,
     module_read,

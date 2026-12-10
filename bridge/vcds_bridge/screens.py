@@ -300,6 +300,7 @@ class Control:
 MSGBOX_ID_LABELS = {1: "OK", 2: "Cancel", 3: "Abort", 4: "Retry", 5: "Ignore", 6: "Yes", 7: "No",
                     10: "Try Again", 11: "Continue"}
 _ENGLISH_MSGBOX_LABELS = {v.lower() for v in MSGBOX_ID_LABELS.values()}
+MSGBOX_TEXT_ID, MSGBOX_ICON_ID = 0xFFFF, 20
 
 
 def canonical_msgbox_labels(window_class: str, controls: list[Control]) -> None:
@@ -312,6 +313,11 @@ def canonical_msgbox_labels(window_class: str, controls: list[Control]) -> None:
     pushes = [c for c in visible if c.kind == "push"]
     if (not pushes or any(c.kind not in ("push", "static") for c in visible)
             or any(c.id not in MSGBOX_ID_LABELS for c in pushes)):
+        return
+    # MessageBoxW gives its text static id 0xFFFF and its icon id 20. A VCDS dialog of buttons and labels, such as
+    # UDS Readiness ("Save" id 1, "Go Back" id 3), has labels with ids of their own: it is not a message box
+    # (live 2026-12-08: its Go Back read as "Abort", and the bridge could not leave the screen).
+    if any(c.kind == "static" and c.id not in (MSGBOX_TEXT_ID, MSGBOX_ICON_ID) for c in visible):
         return
     for c in pushes:
         if c.label.lower() not in _ENGLISH_MSGBOX_LABELS:
@@ -465,6 +471,8 @@ def resolve(screens: list[Screen], *, text: str | None = None, cls: str | None =
             cands = id_hits
     if not cands:
         raise BridgeError("not_found", f"no control matches text={text!r} class={cls!r} kind={kind!r}")
+    if len(cands) > 1 and len(framed := [x for x in cands if x[1].kind != "groupbox"]) == 1:
+        cands = framed  # live 2026-12-08: a frame named "Auto-Scan" around the Auto-Scan button; a frame does nothing
     if len(cands) > 1:
         raise BridgeError("ambiguous_control", f"{len(cands)} controls match {text!r}",
                           candidates=[{"ref": c.ref, "screen": s.screen_id, "class": c.cls, "kind": c.kind,

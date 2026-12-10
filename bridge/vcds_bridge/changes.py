@@ -14,10 +14,11 @@ from .approval import CHANGE_KINDS, ApprovalBook, ChangePlan
 from .config import pause
 from .errors import BridgeError
 from .parsers import (redact_vin)
-from .screens import Screen, norm
+from .screens import Screen, link_error_code, norm
 from .session import Session
 from .nav import (
     BACK_BUTTONS,
+    _dismiss,
     _field_hint_text,
     _first_button,
     _message_text,
@@ -65,26 +66,47 @@ def clear_codes(sess: Session, address: str, consent: bool) -> dict:
     _, _, before = _read_faults_on_controller(sess, a)
     fc_hwnd = sess.find("fault_codes").hwnd
     sess.press("Clear Codes - 05", screen="fault_codes", approved=True, settle=1.0, fresh=True)
-    for _ in range(4):  # "Are you sure?" -> Yes, then result -> OK
-        act = sess.active()
-        if act and _is_clear_dialog(act, fc_hwnd):
-            b = _first_button(act, ["Yes", "OK"])
-            if b:
-                sess.act("click", b.ref, approved=True, settle=1.5, fresh=True)
-                continue
-        elif act and act.modal_over and act.hwnd != fc_hwnd:  # Fault Codes itself is owned by the controller
-            raise BridgeError("modal_blocked", "unexpected dialog while clearing codes; nothing was confirmed",
-                              dialog=act.summary())
-        break
-    # Return to controller (keeping the ECU session open) and re-read faults fresh.
-    fc = sess.find("fault_codes")
-    if fc and (back := _first_button(fc, BACK_BUTTONS)):
-        sess.act("click", back.ref, settle=0.8, fresh=True)
-        _wait_screen(sess, {"controller"}, 20, "Open Controller")
-    else:
-        _to_controller(sess, a)
-    _, _, after = _read_faults_on_controller(sess, a)
-    go_main(sess, fresh=True)
+    confirmed: list[str] = []  # the answers given; once Yes is pressed the module may have cleared its codes
+    try:
+        for _ in range(4):  # "Are you sure?" -> Yes, then result -> OK
+            act = sess.active()
+            if act and _is_clear_dialog(act, fc_hwnd):
+                b = _first_button(act, ["Yes", "OK"])
+                if b:
+                    text = _message_text(act).strip()
+                    if confirmed and link_error_code(text):  # "could not be cleared! No Response ..."
+                        raise BridgeError("unknown_outcome", f"after the clear was confirmed, VCDS said: {text}",
+                                          committed=True, dialogs=confirmed + [text])
+                    confirmed.append(text)  # before the click: VCDS may go away while it acts on it
+                    sess.act("click", b.ref, approved=True, settle=1.5, fresh=True)
+                    continue
+            elif act and act.modal_over and act.hwnd != fc_hwnd:  # Fault Codes itself is owned by the controller
+                text = _message_text(act).strip()
+                if confirmed:
+                    raise BridgeError("unknown_outcome", f"after the clear was confirmed, VCDS said: {text}",
+                                      committed=True, dialogs=confirmed + [text])
+                raise BridgeError(link_error_code(text) or "modal_blocked",
+                                  f"unexpected dialog while clearing codes; nothing was confirmed: {text}",
+                                  dialog=act.summary())
+            break
+        # Return to controller (keeping the ECU session open) and re-read faults fresh.
+        fc = sess.find("fault_codes")
+        if fc and (back := _first_button(fc, BACK_BUTTONS)):
+            sess.act("click", back.ref, settle=0.8, fresh=True)
+            _wait_screen(sess, {"controller"}, 20, "Open Controller")
+        else:
+            _to_controller(sess, a)
+        _, _, after = _read_faults_on_controller(sess, a)
+        go_main(sess, fresh=True)
+    except Exception as e:
+        if not confirmed or (isinstance(e, BridgeError) and e.code == "unknown_outcome"):
+            raise
+        # Live risk: the cable or VCDS can go between Yes and the read-back. The codes may be gone: never say
+        # that nothing happened.
+        code, msg = (e.code, e.message) if isinstance(e, BridgeError) else ("internal_error", f"{type(e).__name__}: {e}")
+        raise BridgeError("unknown_outcome", f"the clear was confirmed, then a step failed ({code}: {msg}); "
+                          "the codes may or may not be cleared: read them again", committed=True,
+                          original_error=code, dialogs=confirmed) from None
     return {"ok": True, "address": a, "before": before["parsed_count"], "after": after["parsed_count"],
             "remaining": after["faults"], "note": "codes that return immediately are still active faults"}
 
@@ -250,9 +272,11 @@ def _run_change(sess: Session, plan: ChangePlan, before: dict) -> dict:
                               "was not saved, but the module may use it until it is closed",
                               committed=False, state_change="temporary", original_error=e.code) from None
         if committed[0] and e.code not in ("rejected", "unknown_outcome", "incomplete_data"):
+            keep = {k: e.details[k] for k in ("note",) if k in e.details}  # e.g. an actuator that may still run
             raise BridgeError("unknown_outcome",
                               f"commit was already sent, but a post-commit step failed ({e.code}: {e.message})",
-                              committed=True, state_change="permanent", original_error=e.code) from None
+                              committed=True, state_change=e.details.get("state_change", "permanent"),
+                              original_error=e.code, **keep) from None
         raise
     except Exception as e:
         if committed[0] == "tested":
@@ -366,8 +390,17 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
                     last[0] = None
                     rb = sess.wait_for(_read_ready, 20, what="adaptation read-back")
                     result["read_back"] = rb.get("stored_value")
+                    if rb.get("stored_value") is None:
+                        shown = sess.find("adaptation")
+                        said = " ".join(c.text for c in shown.controls if c.kind == "static") if shown else ""
+                        if link_error_code(said) or "error" in said.lower():  # odd-user U09: module gone after Save
+                            raise BridgeError("unknown_outcome", "the adaptation was saved, but the module did not "
+                                              f"answer the read-back ({said.strip()[:80]}): read it again",
+                                              committed=True, state_change="permanent")
                     result["read_back_matches"] = norm(str(rb.get("stored_value") or "")) == norm(new_val)
                 except BridgeError as e:
+                    if e.code == "unknown_outcome":
+                        raise
                     result["read_back_error"] = f"{e.code}: {e.message}"
                 if result.get("read_back_matches") is False:  # as for coding: a change that did not hold is an error
                     raise BridgeError("incomplete_data",
@@ -408,6 +441,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
             if bs is None:
                 break
             status_text = _screen_text(sess, bs)
+            _raise_if_link_lost(sess, status_text)
             stop_btn = _first_button(bs, ["Stop"])
             still_running = bool(stop_btn and stop_btn.enabled)
             if status_text and BS_DONE_RE.search(status_text) and not still_running:
@@ -435,6 +469,13 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
         sess.press(start_btn, screen="output_tests", approved=True, settle=1.0, fresh=True)
         pause(run_sec)
         sess.snapshot()
+        try:  # the test may have stopped because the module is gone; say so, not "ended"
+            _raise_if_link_lost(sess)
+        except BridgeError as e:
+            e.details.update(state_change="actuator_may_run", note=(
+                "The link to the module was lost while the output test ran, so the bridge could not stop it. "
+                "Tell the user to check the part now (and switch the ignition off if it still moves)."))
+            raise
         ot = sess.find("output_tests")
         stop = _first_button(ot, ["Stop"]) if ot else None
         seen_running = bool(stop and stop.enabled)  # live 26.9.0: Start turns into an enabled Stop while it runs
@@ -481,6 +522,19 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
 
 
 TEST_STOPPED_RE = re.compile(r"\b(stopped|ended|finished|beendet|gestoppt|arrêté|terminé|detenido|zatrzymany)\b", re.I)
+
+
+def _raise_if_link_lost(sess: Session, status_text: str = "") -> None:
+    """VCDS says the interface or the module is gone (a dialog on top, or a procedure's status line): close the
+    dialog and raise no_adapter / no_communication. After a commit, _run_change turns it into unknown_outcome."""
+    act = sess.active()
+    said = _message_text(act).strip() if act and act.screen_id == "message" else ""
+    code = link_error_code(said) or link_error_code(status_text)
+    if not code:
+        return
+    if said:
+        _dismiss(sess, act, fresh=True)
+    raise BridgeError(code, said or status_text.strip())
 
 
 def _output_test_state(ot: Screen | None) -> str:

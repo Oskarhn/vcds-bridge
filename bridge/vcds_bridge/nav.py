@@ -12,7 +12,7 @@ from .config import pause
 from .errors import NEXT_STEPS, BridgeError
 from .parsers import (is_port_test_text, parse_faults, parse_port_test,
                       redact_vins)
-from .screens import BUTTON_IDS, Screen, norm
+from .screens import BUTTON_IDS, Screen, link_error_code, norm
 from .session import Session
 
 BACK_BUTTONS = [
@@ -23,19 +23,6 @@ BACK_BUTTONS = [
 ]
 FUNCTION_NA = re.compile(
     r"function not available|funktion nicht verfügbar|fonction non disponible|función no disponible|funkcja niedostępna",
-    re.I,
-)
-NO_RESPONSE = re.compile(
-    r"no response|not respond|can'?t (find|connect)|cannot be reached|unable to (connect|open)|"
-    r"controller not found|no communication|too many communications? errors|session unreliable|"
-    r"keine antwort|nicht erreichbar|steuergerät antwortet nicht|"
-    r"aucune réponse|impossible à contacter|pas de réponse|"
-    r"sin respuesta|no se puede acceder|brak odpowiedzi|nie można osiągnąć|geen antwoord|niet bereikbaar",
-    re.I,
-)
-NO_ADAPTER = re.compile(
-    r"interface\s+not found|failure to communicate|no interface|port (status:)? *(error|not)|hex-?v2 not found|"
-    r"interface\s+nicht gefunden|kein interface|interface\s+introuvable|interface\s+no encontrado|nie znaleziono interfejsu",
     re.I,
 )
 END_RE = re.compile(r"^(?:End|Ende|Fin|Koniec|Einde|Slut|Fine|Konec|Fim)-+", re.M)
@@ -126,6 +113,14 @@ def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False, abort: b
             path.append(f"{act.screen_id}:{btn.label}")
             continue
         btn = _first_button(act, BACK_BUTTONS)
+        asks = {c.label.lower() for c in act.controls if c.kind == "push" and c.visible} & {"yes", "no", "ok", "cancel"}
+        if not btn and act.modal_over and act.screen_id == "unknown" and len(asks) >= 2:
+            # A question the bridge does not know (Yes/No on an unknown box): neither answer is safe to assume,
+            # and closing it may count as one. The user left it open; they answer it.
+            raise BridgeError("modal_blocked", f"VCDS is asking a question: {_message_text(act).strip()}",
+                              dialog=act.summary(),
+                              next_step="Ask the user to answer it in VCDS (vcds_session action='show' brings "
+                                        "VCDS up), then call back again. Do not answer it for them.")
         if btn:
             sess.act("click", btn.ref, settle=0.8, fresh=True)
             path.append(f"{act.screen_id}:{btn.label}")
@@ -411,9 +406,10 @@ def _raise_for_message(sess: Session, msg: Screen, a: str) -> None:
     text = _message_text(msg)
     shot = sess.capture(msg.hwnd, name=f"open-{a}-message")
     _dismiss(sess, msg, fresh=True)
-    if NO_ADAPTER.search(text):
+    code = link_error_code(text)
+    if code == "no_adapter":
         raise BridgeError("no_adapter", text, screenshot=shot["path"])
-    if NO_RESPONSE.search(text):
+    if code == "no_communication":
         sess.vehicle = {**sess.vehicle, "last_no_response": a}
         raise BridgeError("no_communication", text, address=a, screenshot=shot["path"])
     if FUNCTION_NA.search(text):

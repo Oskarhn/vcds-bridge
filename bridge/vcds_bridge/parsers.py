@@ -39,6 +39,26 @@ VERY_LOW_BATTERY_V = 11.5  # live Passat B7: ECUs answered slowly or not at all 
 NO_POWER_V = 9.0
 
 
+_VIGN_RE = re.compile(r"VIgn\s*:?\s*([\d.,]+)\s*V", re.I)
+
+
+def _power_lost(start: float | None, end: float | None, end_line: str) -> dict:
+    """The interface lost the car during the scan. Live 4F (2026-12-08): "VBatt start/end: 13.8V/0.0V. VIgn 0.0V"
+    after the gateway stopped answering. Modules not reached after that say nothing about the car."""
+    vign = _VIGN_RE.search(end_line)
+    vign_v = _num(vign.group(1)) if vign else None
+    if start is not None and start >= NO_POWER_V and end is not None and end < NO_POWER_V:
+        cause = ("the interface lost the car (the HEX-V2 unplugged from the PC or the OBD port, or the car shut "
+                 "down)")
+    elif vign_v is not None and vign_v < NO_POWER_V and start is not None and start >= NO_POWER_V:
+        cause = "the ignition was off by the end"
+    else:
+        return {}
+    return {"power_lost": True, "power_note": (
+        f"During the scan {cause}. Modules shown as not reached may only have missed the scan: fix the "
+        "connection, switch the ignition on and scan again before calling any module faulty.")}
+
+
 def battery_assessment(vbat: float | None) -> dict:
     """Plain-words battery state from VBat, so an agent warns before modules start timing out."""
     if vbat is None or vbat < NO_POWER_V:
@@ -257,6 +277,7 @@ def parse_autoscan(text: str) -> dict:
                           "vbatt_end": _num(e.group(3)) if e.group(3) else None}
             seen = [v for v in (out["end"]["vbatt_start"], out["end"]["vbatt_end"]) if v and v >= NO_POWER_V]
             out["end"].update(battery_assessment(min(seen)) if seen else {})
+            out["end"].update(_power_lost(out["end"]["vbatt_start"], out["end"]["vbatt_end"], s))
             cur = None
             continue
         if m := ADDR_HEAD.match(s):

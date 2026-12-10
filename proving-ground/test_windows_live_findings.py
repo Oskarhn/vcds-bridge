@@ -49,7 +49,7 @@ def test_idcancel_ok_next_to_another_button_is_not_waved_through():
 
 
 def test_too_many_communication_errors_maps_to_no_communication():
-    from vcds_bridge.flows import NO_RESPONSE
+    from vcds_bridge.screens import NO_RESPONSE
     assert NO_RESPONSE.search("Too Many Communications Errors to Continue!")
     assert NO_RESPONSE.search("VCDS: Session Unreliable")
 

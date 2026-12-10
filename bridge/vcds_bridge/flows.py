@@ -8,6 +8,7 @@ it (for example changes.open_module), not here.
 """
 from __future__ import annotations
 
+from .screens import NO_ADAPTER, NO_RESPONSE  # noqa: F401  (re-exported: they lived in nav before)
 from .nav import (  # noqa: F401
     ADDRESS_HINT,
     BACK_BUTTONS,
@@ -15,8 +16,6 @@ from .nav import (  # noqa: F401
     FUNCTION_NA,
     INIT_STATUS,
     MODULE_COOLDOWN_S,
-    NO_ADAPTER,
-    NO_RESPONSE,
     POLL,
     _advanced_id_whole,
     _big_text,

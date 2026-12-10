@@ -122,10 +122,65 @@ class FakeVcds:
         self.select_clicks_seen = 0
         self.after_push = None  # a second window that opens together with the next screen
         self.tickers: list = []  # pending after_busy countdowns, one step per helper call
+        self.dead = False  # closed by the user: nothing it was doing goes on, no window comes back
+        self.trips: dict = {}  # point name -> what the user does right there (see _trip and the hardware section)
         self.push(self.main())
+
+    # ------------------------------------- the cable, the car and the user (SIMULATED, not seen live)
+    # What 26.9.0 does when the HEX-V2 is pulled or the ignition goes off in the middle of a session is not
+    # verified yet (logbook/testplan C-tests). These model a plausible worst case: a dialog over whatever is
+    # open, no write when the link is down at the click, values that stop, modules that are no longer reached.
+    LINK_LOST = "Too many communication errors to continue!"
+
+    def close_all(self):
+        self.dead = True
+        self.windows.clear()
+        self.tickers.clear()
+
+    def link_error(self) -> str | None:
+        if self.dead:
+            return "VCDS closed"
+        ad = self.sc["adapter"]
+        if not ad.get("found"):
+            return "Interface not found!"
+        if ad.get("vbat", 0) < 9 or ad.get("vign", 12.0) < 9:
+            return "No Response from Controller!"
+        return None
+
+    def unplug_usb(self):
+        self.sc["adapter"]["found"] = False
+        self._link_lost()
+
+    def unplug_obd(self):  # the HEX-V2 takes its power from the OBD port
+        self.sc["adapter"].update(vbat=0.0, vign=0.0)
+        self._link_lost()
+
+    def ignition_off(self):
+        self.sc["adapter"]["vign"] = 0.0
+        self._link_lost()
+
+    def plug_back(self):
+        self.sc["adapter"].update(found=True, vbat=12.4, vign=12.1)
+
+    def _link_lost(self):
+        ctl = next((w for w in self.windows if w.title.startswith("VCDS:  Open Controller")), None)
+        if ctl is None:
+            return
+        self.sa_granted.clear()
+        for c in ctl.controls:
+            if c.cls == "Static" and c.text in ("CAN", "CAN init...", "KLine Init Failed"):
+                c.text = "Lost"
+        self.message(self.LINK_LOST, self.windows[0].hwnd)
+
+    def _trip(self, point: str):
+        fn = self.trips.pop(point, None)
+        if fn:
+            fn()
 
     # ------------------------------------------------------------ screens
     def push(self, w: Win):
+        if self.dead:
+            return w
         if self.windows:
             if w.owner:
                 for x in self.windows:
@@ -151,13 +206,18 @@ class FakeVcds:
         self.tickers.append(tick)  # on VCDS, not a window: the user may close or replace that window meanwhile
 
     def pop(self, w: Win):
+        if w not in self.windows:  # already closed by the user
+            return
         self.windows.remove(w)
         for x in self.windows:
             if x.hwnd == w.owner:
                 x.enabled = True
 
     def replace(self, old: Win, new: Win):
-        self.windows.remove(old)
+        if self.dead:
+            return
+        if old in self.windows:
+            self.windows.remove(old)
         self.windows.insert(0, new)
         if self.after_push:
             self.windows.insert(0, self.after_push)
@@ -165,12 +225,15 @@ class FakeVcds:
 
     def message(self, text, owner, buttons=("OK",), on=None, title=""):
         m = Win(title, [], owner=owner)
+        # Standard MessageBox ids. Live 26.9.0: a box with one OK gives it IDCANCEL (2) (logbook/windows-live.md).
+        ids = {"OK": 2} if tuple(buttons) == ("OK",) else {"OK": 1, "Cancel": 2, "Yes": 6, "No": 7}
+
         def make(label):
             def click():
                 self.pop(m)
                 if on:
                     on(label)
-            return B(label, click)
+            return B(label, click, ctrl_id=ids.get(label))
         m.controls = [W("Static", text, kind=None)] + [make(b) for b in buttons]
         return self.push(m)
 
@@ -179,7 +242,7 @@ class FakeVcds:
         w.controls = [
             B("&Select", lambda: self.select_click(w)),
             B("A&uto-Scan", lambda: self.replace(w, self.autoscan_screen())),
-            B("SRI &Reset"), B("&OBD-II"), B("App&lications"),
+            B("SRI &Reset"), B("&OBD-II"), B("App&lications", lambda: self.replace(w, self.applications_screen())),
             B("O&ptions", lambda: self.push(self.options_screen(w))),
             B("&About"), B("E&xit"),
             W("Button", "Select Control Module", kind="groupbox", rect=(17, 102, 237, 224)),
@@ -225,11 +288,12 @@ class FakeVcds:
         entry = W("Edit", "")
 
         def go():
+            self._trip("select")
             a = entry.text.strip().upper()
             mod = self.sc["modules"].get(a)
             if not self.sc["adapter"].get("found"):
                 self.message("Interface not found!", w.hwnd)
-            elif self.sc["adapter"].get("vbat", 0) < 9 or not mod or mod.get("no_response"):
+            elif self.link_error() or not mod or mod.get("no_response"):
                 # Live 26.9.0: the UI thread blocks while VCDS retries the module; the helper sees "busy".
                 self.after_busy(self.sc.get("connect_busy_calls", 0),
                                 lambda: self.message("No Response from Controller!", w.hwnd))
@@ -265,7 +329,12 @@ class FakeVcds:
             self.replace(w, self.main())
 
         def sub(factory):
-            return lambda: self.open_child(w, factory(a))
+            def open_fn():
+                if self.link_error():  # nothing answers: VCDS says so instead of opening the function
+                    self.message(self.LINK_LOST, w.hwnd)
+                    return
+                self.open_child(w, factory(a))
+            return open_fn
         w.controls = [
             W("Static", f"VAG Number: 8K0 907 801 {a}"), W("Static", f"Component: {mod['name']}"),
             W("Static", f"Soft. Coding: {self.coding[a]}"), W("Static", "Shop #: WSC 00000"),
@@ -312,9 +381,16 @@ class FakeVcds:
         def clear():
             def confirmed(label):
                 if label == "Yes":
+                    self._trip("clear:before")
+                    if self.link_error():
+                        self.message("Fault codes could not be cleared! No Response from Controller!", w.hwnd)
+                        return
                     self.commits.append({"op": "clear_codes", "address": a})
                     self.faults[a] = "No fault code found."
                     txt.text = self.faults[a]
+                    self._trip("clear:after")
+                    if not self.link_error():  # NOT seen live: assumed result box, so the bridge's OK step runs
+                        self.message("Fault codes were cleared.", w.hwnd)
             self.message("Are you sure you want to clear all fault codes?", w.hwnd, ("Yes", "No"), confirmed)
         w.controls = [txt, B("Display Freeze Frame Data", kind="checkbox", checked=1),
                       B("Copy Codes"), B("Save Codes"), B("Clear Codes - 05", clear),
@@ -365,9 +441,11 @@ class FakeVcds:
                      f"Address {a}: {self.sc['modules'][a]['name']}",
                      "Marker,TIME," + ",TIME,".join(names), ",STAMP," + ",STAMP,".join(r[2] for r in rows)]
             for i in range(5):
+                self._trip("log:row")
+                lost = bool(self.link_error())
                 cells = [""]
                 for r in rows:
-                    cells += [f"{i * 0.2:.2f}", r[1]]
+                    cells += [f"{i * 0.2:.2f}", "" if lost else r[1]]
                 lines.append(",".join(cells))
             with (self.dir / "Logs" / name).open("a", encoding="cp1252") as f:
                 f.write("\n".join(lines) + "\n")
@@ -381,10 +459,15 @@ class FakeVcds:
         field = W("Edit", self.coding[a])
 
         def doit():
+            self._trip("coding:before")
+            if self.link_error():
+                self.message(f"Coding rejected! {self.link_error()}", w.hwnd)
+                return
             self.commits.append({"op": "coding", "address": a, "value": field.text})
             if not self.sc.get("coding_ignores_save"):  # "accepted", yet the module keeps its old coding
                 self.coding[a] = field.text
-            self.message("Coding accepted.", w.hwnd)
+            self._trip("coding:after")
+            self.message(self.LINK_LOST if self.link_error() else "Coding accepted.", w.hwnd)
         w.controls = [W("Static", f"Original coding: {self.coding[a]}"), field, B("Do It!", doit),
                       B("Long Coding Helper"), B("Cancel", self.back(w, a))]
         return w
@@ -408,6 +491,11 @@ class FakeVcds:
 
         def read():
             n = by_no.get(int(chan.text or 0))
+            if self.link_error():  # the module no longer answers: VCDS shows an error instead of a value
+                for box, t in zip(info, ["ERROR:", "No", "Response", ""], strict=True):
+                    box.text = t
+                stored.text = unit.text = ""
+                return
             if n is None:
                 for box, t in zip(info, ["ERROR:", f"Channel {int(chan.text or 0):02d}", "Not", "Available"], strict=True):
                     box.text = t
@@ -443,10 +531,15 @@ class FakeVcds:
 
         def saved():
             n = by_no[int(chan.text)]
+            self._trip("adapt:before")
+            if self.link_error():
+                self.message(f"Adaptation failed! {self.link_error()}", w.hwnd)
+                return
             self.commits.append({"op": "adaptation", "address": a, "channel": n, "value": newv.text})
             if not self.sc.get("adaptation_ignores_save"):  # a module that says "saved" and keeps the old value
                 self.adapt[a][n] = newv.text
-            self.message("Adaptation saved.", w.hwnd)
+            self._trip("adapt:after")
+            self.message(self.LINK_LOST if self.link_error() else "Adaptation saved.", w.hwnd)
         combo.on_select = chosen
         test.on_click, save.on_click = tested, saved
         w.controls = [combo, *info,
@@ -519,6 +612,10 @@ class FakeVcds:
 
         def go():
             proc = combo.items[combo.selected]
+            self._trip("bs:before")
+            if self.link_error():
+                status.text = f"{proc}: {self.link_error()}"
+                return
             self.commits.append({"op": "basic_settings", "address": a, "procedure": proc})
             if self.sc.get("bs_never_finishes"):
                 stop.enabled = True
@@ -538,6 +635,10 @@ class FakeVcds:
 
         def do_it():
             code = key_edit.text.strip()
+            self._trip("sa:before")
+            if self.link_error():
+                self.message(f"Security access failed! {self.link_error()}", w.hwnd)
+                return
             if code == valid:
                 self.sa_granted[a] = True
                 self.commits.append({"op": "security_access", "address": a, "code": code})
@@ -556,8 +657,15 @@ class FakeVcds:
         start_b, stop_b = B("Start"), B("Stop", enabled=False)
 
         def start():
+            self._trip("ot:before")
+            if self.link_error():
+                self.message(f"Output test failed! {self.link_error()}", w.hwnd)
+                return
             self.commits.append({"op": "output_test", "address": a, "test": combo.items[combo.selected]})
             status.text, start_b.enabled, stop_b.enabled = "Running", False, True
+            self._trip("ot:after")
+            if self.link_error():  # the module is no longer reached: VCDS gives up on the test
+                status.text, start_b.enabled, stop_b.enabled = "Stopped", True, False
             if self.sc.get("output_test_ends_at_once"):  # stopped by the user, or a fixed-length test, or refused
                 status.text, start_b.enabled, stop_b.enabled = "Stopped", True, False
 
@@ -578,10 +686,13 @@ class FakeVcds:
         start_btn = B("Start")
 
         def start():
-            if self.sc["adapter"].get("vbat", 0) < 9:
+            if not self.sc["adapter"].get("found"):
+                self.message("Interface not found!", w.hwnd)
+                return
+            if self.link_error():
                 self.message("No response from Gateway. Check ignition.", w.hwnd)
                 return
-            out.text = "\n".join(self.autoscan_text().splitlines()[6:])  # the list has no file header
+            out.text = "\n".join(self.autoscan_text(live=True).splitlines()[6:])  # the list has no file header
         start_btn.on_click = start
 
         def save():
@@ -597,6 +708,28 @@ class FakeVcds:
                       B("Copy"), B("Save", save), B("Close", lambda: self.replace(w, self.main()))]
         return w
 
+    def applications_screen(self):
+        """Control ids as screens.BUTTON_IDS has them from live 26.9.0."""
+        w = Win("VCDS:  Applications", [])
+
+        def gateway_list():
+            if not self.sc["adapter"].get("found"):
+                self.message("Interface not found!", w.hwnd)
+                return
+            if self.link_error():
+                self.message("No Response from Controller!", w.hwnd)
+                return
+            text = self.autoscan_text(live=True).splitlines()
+            lst = Win("VCDS:  Gateway Installation List", [])
+            body = [ln for ln in text[16:] if " -- Status:" in ln or "not supported" in ln]
+            lst.controls = [W("Edit", "\n".join(body), rect=(0, 0, 700, 400)),
+                            B("Done, Go Back", lambda: self.replace(lst, self.main()), ctrl_id=2)]
+            self.replace(w, lst)
+        w.controls = [B("Gateway Installation List", gateway_list, ctrl_id=1251), B("Erase All DTCs", ctrl_id=1250),
+                      B("Controller Channel Map", ctrl_id=1254), B("History Data", ctrl_id=1260),
+                      B("Done, Go Back", lambda: self.replace(w, self.main()), ctrl_id=2)]
+        return w
+
     def session_log(self, name):
         """Real 26.9.0: a modeless viewer of the saved file; closing it asks a titled Yes/No question."""
         log = Win("Session Log", [])
@@ -609,8 +742,14 @@ class FakeVcds:
                         B("Show Location")]
         self.push(log)
 
-    def autoscan_text(self) -> str:
+    def autoscan_text(self, live: bool = False) -> str:
         sc = self.sc
+        lost = set()
+        if live:  # the user may pull the cable between two modules (trip "scan:module")
+            for a in sorted(sc["modules"]):
+                self._trip("scan:module")
+                if self.link_error():
+                    lost.add(a)
         L = [time.strftime("%A,%d,%B,%Y,%H:%M:%S") + ":00000", "VCDS -- Windows Based VAG/VAS Emulator",
              "VCDS Version: Release 26.9.0 (x64)", "Data version: 20261102 DS371.0", "www.Ross-Tech.com", "",
              f"VIN: {sc['vin']}   License Plate: ", f"Mileage: {sc['mileage']}", "", "-" * 80, "",
@@ -621,20 +760,24 @@ class FakeVcds:
                   "End-----(Elapsed Time: 00:46, VBatt start/end: 13.8V/0.0V. VIgn 0.0V)------"]
             return "\n".join(L)
         for a, m in sorted(sc["modules"].items()):
-            if m.get("no_response"):
+            if m.get("no_response") or a in lost:
                 L.append(f"{a}-{m['name']} -- Status: Cannot be reached 1100")
             else:
                 bad = "Fault" in self.faults[a]
                 L.append(f"{a}-{m['name']} -- Status: {'Malfunction 0010' if bad else 'OK 0000'}")
         for a, m in sorted(sc["modules"].items()):
             L += ["-" * 79, f"Address {a}: {m['name']}       Labels: None"]
-            if m.get("no_response"):
+            if m.get("no_response") or a in lost:
                 L += ["Cannot be reached", ""]
                 continue
             L += [f"   Part No: 8K0 907 801 {a}", f"   Component: {m['name']}", f"   Coding: {self.coding[a]}",
                   "   Temperature: 9.0\u00b0C", ""]
             L += self.faults[a].splitlines() + [""]
-        L.append("End----------------------(Elapsed Time: 01:12, VBatt start/end: 12.4V/12.3V)--------")
+        ad = sc["adapter"]
+        end_v = ad.get("vbat", 0) if ad.get("found") else 0.0
+        # Live 4F: the only end line seen with a dead link added ". VIgn 0.0V"; a normal one has no VIgn.
+        vign = f". VIgn {ad.get('vign', 0):.1f}V" if ad.get("vign", 12.0) < 9 or end_v < 9 else ""
+        L.append(f"End----------------------(Elapsed Time: 01:12, VBatt start/end: 12.4V/{end_v:.1f}V{vign})--------")
         return "\n".join(L)
 
     # ----------------------------------------------------------- protocol
@@ -652,6 +795,7 @@ class FakeVcds:
     def handle(self, op: str, a: dict) -> dict:
         if self.hung and op not in ("ping", "quit"):
             time.sleep(60)
+        self._trip(f"helper:{op}")  # the user acts just before this call reaches VCDS
         for w in list(self.windows):
             if w.on_tick:
                 w.on_tick()

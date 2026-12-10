@@ -9,10 +9,10 @@ from pathlib import Path
 from .config import pause
 from .errors import BridgeError
 from .parsers import (last_scan, parse_autoscan, redact_vin, scan_started_at)
+from .screens import link_error_code
 from .session import Session
 from .nav import (
     END_RE,
-    NO_ADAPTER,
     POLL,
     _big_text,
     _dismiss,
@@ -154,7 +154,7 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
         text = _message_text(done)
         shot = sess.capture(done.hwnd, name="autoscan-message")
         _dismiss(sess, done, fresh=True)
-        code = "no_adapter" if NO_ADAPTER.search(text) else "no_vehicle"
+        code = "no_adapter" if link_error_code(text) == "no_adapter" else "no_vehicle"
         raise BridgeError(code, text, screenshot=shot["path"])
     control_text = _screen_text(sess, done)
     # Save to VCDS\Logs and verify the export belongs to this run and is complete.
@@ -210,7 +210,8 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
         raise BridgeError("no_vehicle", " ".join(said[:3]) or "no control module answered the Auto-Scan",
                           raw_file=str(run_copy), end=parsed["end"], screenshot=shot["path"])
     reach = [m for m in parsed["status_list"] if m["status"] and "cannot be reached" in m["status"].lower()]
-    return {"ok": True, "source": source, "export_file": str(export) if export else None, "raw_file": str(run_copy),
+    lost = {"warning": parsed["end"]["power_note"]} if parsed["end"].get("power_lost") else {}
+    return {"ok": True, **lost, "source": source, "export_file": str(export) if export else None, "raw_file": str(run_copy),
             "export_matches_screen": diff_at is None if export else None,
             "first_difference_line": diff_at, "screen_lines": len(shown), "export_scan_lines": len(saved),
             "export_header_lines": head,

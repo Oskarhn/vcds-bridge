@@ -27,6 +27,7 @@ from .screens import (
     classify_window,
     control_from_raw,
     control_risk,
+    link_error_code,
     parse_ref,
     resolve,
 )
@@ -42,6 +43,7 @@ RISK_ORDER = ["read", "navigate", "staging", "clear_codes", "write"]
 BUSY_GRACE = 120.0  # max extra wait while VCDS is blocked talking to the car
 UNRESPONSIVE_S = 60.0  # busy at least this long within one wait, and still busy at its end: vcds_unresponsive
 PRESS_ENABLE_WAIT_S = 8.0  # how long a flow waits for a greyed-out VCDS button to come back
+BUSY_PRESS_WAIT_S = 30.0  # as go_main waits for a busy VCDS
 SETTLE_POLL_S = 0.03  # top-level window checks after a click; they send VCDS no messages, so they cost it nothing
 QUICK_POLL_S = 0.04  # the same check between full snapshots in wait_for
 # Live 26.9.0, Select: the main window greys out at 254 ms and the next window shows at 376 ms. While no VCDS window
@@ -737,6 +739,12 @@ class Session:
             raise BridgeError("vcds_busy", f"'{s.title}' does not answer window messages")
         if not s.enabled:
             blocker = next((m for m in self.screens if m.modal_over == s.hwnd), None)
+            said = ""
+            if blocker:
+                said = blocker.message_text or " ".join(c.text for c in blocker.controls if c.kind == "static")
+            code = link_error_code(said)
+            if code:  # the cable or the car went away while VCDS was in the middle of something
+                raise BridgeError(code, said.strip(), dialog=blocker.summary())
             raise BridgeError("modal_blocked", f"'{s.title}' is blocked by a dialog",
                               dialog=blocker.summary() if blocker else None)
         return s, c
@@ -869,7 +877,21 @@ class Session:
               context: str | None = None, settle: float = 0.4, fresh: bool = False) -> dict:
         if not fresh or not self.screens:
             self.snapshot()
-        c = resolve(self.screens, text=text, kind=kind, screen=screen, context=context)
+        try:
+            c = resolve(self.screens, text=text, kind=kind, screen=screen, context=context)
+        except BridgeError as e:
+            if e.code != "not_found" or not any(w.screen_id == "busy" for w in self.screens):
+                raise
+            # A busy VCDS shows no control texts (it does not answer WM_GETTEXT): wait for it to answer again
+            # instead of calling the button missing (odd-user case C16: busy during a log).
+            def answers(s: "Session"):
+                try:
+                    return resolve(s.screens, text=text, kind=kind, screen=screen, context=context)
+                except BridgeError as e2:
+                    if e2.code == "not_found" and any(w.screen_id == "busy" for w in s.screens):
+                        return None
+                    raise
+            c = self.wait_for(answers, BUSY_PRESS_WAIT_S, interval=0.3, what=f"VCDS to answer before '{text}'")
         if not c.enabled:
             # Live 26.9.0: after Options closes, VCDS greys out the main buttons for a moment while it
             # reopens the interface. Wait for the button like a person would, instead of failing.

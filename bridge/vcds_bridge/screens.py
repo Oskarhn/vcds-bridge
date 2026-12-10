@@ -110,6 +110,30 @@ def plain_box(screen: "Screen") -> bool:
             and not CONFIRM_WORDS.search(" ".join(c.text for c in screen.controls if c.kind == "static")))
 
 # Words in a dialog that make its OK/Yes a commit (English + German/French/Spanish/Nordic/Polish).
+NO_RESPONSE = re.compile(
+    r"no response|not respond|can'?t (find|connect)|cannot be reached|unable to (connect|open)|"
+    r"controller not found|no communication|too many communications? errors|session unreliable|"
+    r"keine antwort|nicht erreichbar|steuergerät antwortet nicht|"
+    r"aucune réponse|impossible à contacter|pas de réponse|"
+    r"sin respuesta|no se puede acceder|brak odpowiedzi|nie można osiągnąć|geen antwoord|niet bereikbaar",
+    re.I,
+)
+NO_ADAPTER = re.compile(
+    r"interface\s+not found|failure to communicate|no interface|port (status:)? *(error|not)|hex-?v2 not found|"
+    r"interface\s+nicht gefunden|kein interface|interface\s+introuvable|interface\s+no encontrado|nie znaleziono interfejsu",
+    re.I,
+)
+
+
+def link_error_code(text: str) -> str | None:
+    """A VCDS message that says the interface or the car is gone: no_adapter or no_communication."""
+    if NO_ADAPTER.search(text or ""):
+        return "no_adapter"
+    if NO_RESPONSE.search(text or ""):
+        return "no_communication"
+    return None
+
+
 CONFIRM_WORDS = re.compile(
     r"clear|erase|delete|reset|write|code|coding|adapt|save|transfer|activate|basic setting|output test|"
     r"proceed|continue|start|run|procedure|learn|calibrat|flash|restore|default|"

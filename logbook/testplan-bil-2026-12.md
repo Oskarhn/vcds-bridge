@@ -66,46 +66,101 @@ Denne økten skal bevise alt dette mot bilen. Jeg (agenten) kjører alt fra CLI 
 - Første modulåpning etter at VCDS startet: modullista viser VIN først andre gang den åpnes. Dekket av F4, men noteres.
 - Én inspect-utskrift i chatten viste VIN umaskert (bare i chatten, ikke i repoet).
 
-## Neste test (samlet)
+## Neste bilsesjon: bilen på batterilader
 
-Alt som ikke ble gjort denne gangen. **Før start:** bilen må være våken. Lås bilen og la den stå 2–3 minutter, lås opp, tenning på (gjerne motoren i gang et øyeblikk), og trekk HEX-V2 ut og inn. Jeg sjekker med gateway-lista (skal ta ~5 s og vise 24 moduler) før noe annet.
+Bilen står på lader hele tiden, så vi kan holde på i timevis. Rekkefølgen er laget slik at det viktigste blir gjort først, i tilfelle bilen eller PC-en stopper oss.
 
-**A. HEX-V2 dras ut mens broen jobber** (ditt forslag; viktigst før release):
+### 0. Oppstart (ca. 10 min)
 
-| # | Du gjør | Bestått når |
-|---|---|---|
-| A1 | Dra ut HEX-V2 midt i en full Auto-Scan, sett den i igjen etter ~10 s | Auto-Scan sier aldri «no faults» for moduler den ikke leste; feil med neste steg; `port-test` og ny lesing virker uten omstart av PC |
-| A2 | Dra ut midt i `module faults 01` | `no_adapter` eller `no_communication`, ikke «ingen feil» |
-| A3 | Dra ut midt i live-data-logg (`measure log 01 --seconds 60`) | loggen kalles ufullstendig, ikke ok; det som kom inn er tatt vare på |
-| A4 | Dra ut mens jeg skriver 09 kanal 31 fram og tilbake (3 ↔ 4) i 5 min (skriptet lages på nytt, det fra i dag lå bare i en midlertidig mappe). Dra ut et par ganger når du vil | hvert svar er `verified`, feil eller `unknown_outcome`, aldri stille ok; `changes.jsonl` har «intent» for hver skriving; etterpå leser jeg kanalen og den stemmer med det siste som ble meldt `verified`, eller med `unknown_outcome` |
-| A5 | Dra ut midt i koding 53 (samme verdi) | som A4; modulen er hel etterpå (Advanced ID og feilkoder leses) |
-| A6 | Dra ut midt i en utgangstest | testen meldes ikke `verified`; VCDS og bilen kommer seg tilbake |
+1. Batterilader på og lader faktisk (lampa på laderen). Bilen våken: lås, vent 2–3 min, lås opp, tenning på.
+2. Jeg sjekker versjoner (VCDS og broen), henter siste kode og starter broen synlig: `vcds-bridge start --visible`.
+3. `port-test`: VBat skal være rundt 13–14,5 V på lader og `battery` = ok. Er den under 12,4 V, lader ikke laderen, og vi stopper.
+4. Gateway-lista (~5 s, 24 moduler) som sjekk på at bussen er våken. Er den treg eller sier «not supported»: vekk bilen først (se F14 under).
+
+### 1. Bekreft det simulatoren bare antar (ca. 30 min, viktigst)
+
+De 75 rare brukertestene består i simulatoren, men simulatoren *gjetter* hva VCDS 26.9.0 viser når kabelen ryker. Først ser vi hva VCDS faktisk viser, og så retter jeg simulatoren hvis den tok feil. For hvert punkt tar jeg skjermbilde og `inspect` av dialogen (tekst, knapper og knapp-ID-er) og lagrer det som fixture med VIN maskert.
+
+| # | Du gjør | Simulatoren antar | Ser etter |
+|---|---|---|---|
+| S1 | Dra USB ut med modul 53 åpen | boks «Too many communication errors to continue!» med én OK (id 2) | tekst, knapper, ID-er; om VCDS lukker modulen selv |
+| S2 | Dra OBD ut med modul 53 åpen | som S1 | om teksten skiller USB fra OBD |
+| S3 | Tenning av med modul 53 åpen | som S1 | samme |
+| S4 | Dra USB ut, så trykk Select og en modul | «Interface not found!» | eksakt tekst |
+| S5 | Tenning av, så trykk Select og en modul | «No Response from Controller!» | eksakt tekst og hvor lenge VCDS er opptatt |
+| S6 | Dra OBD ut midt i Auto-Scan | sluttlinja får «VBatt …/0.0V. VIgn 0.0V», resten «Cannot be reached» | sluttlinja ordrett, og om VIgn står der også når alt er normalt |
+| S7 | Tenning av midt i Auto-Scan | sluttlinja får «VIgn 0.0V» | samme |
+| S8 | Slett feilkoder på en modul du velger (bare hvis du sier ja; 19 har 00469 fra 2021) | etter «Yes» kommer «Fault codes were cleared.» med OK | teksten etter Yes, hvis det kommer noen |
+| S9 | Koding 53 med samme verdi, USB ut før Do It | «Coding rejected! Interface not found!» | eksakt tekst |
+| S10 | La «Are you sure you want to clear…?» stå åpent og be meg lese 17 | broen svarer ikke for deg, og sier `modal_blocked` med spørsmålet | at broen faktisk lar det stå |
+
+### 2. De 75 sakene live (ca. 2–3 timer)
+
+Kjøreren viser hvert steg og venter på Enter. Du gjør det rare, og kjøreren dømmer svaret ut fra det bilen faktisk har etterpå. Rapporten lagres i broens state-mappe under `odd-users/`.
+
+```
+uv run python garage/odd-users-live.py --list                    # se alle 100
+uv run python garage/odd-users-live.py --group U --module 53     # USB ut (17 saker)
+uv run python garage/odd-users-live.py --group O --module 53     # OBD ut (11)
+uv run python garage/odd-users-live.py --group I --module 53     # tenning av (14)
+uv run python garage/odd-users-live.py --group V --module 53     # VCDS lukket (8)
+uv run python garage/odd-users-live.py --group C --module 53     # klikk og ting som står åpne (21)
+```
+
+- **Koding** skriver samme verdi som modulen har, så bilen blir som før. For å se at en ekte endring lander, gir vi en verdi du har valgt med `--coding`. Kjøreren tilbyr å sette originalen tilbake etterpå.
+- **Adapsjon:** 09 kanal 31 (3 ↔ 4, som før), med `--module 09 --adapt-channel 31 --adapt-value 4`, i en egen runde for adapsjonssakene.
+- **Slette koder** kjører bare med `--clear-module` (du bestemmer modul).
+- **Utgangstest, grunninnstilling og innlogging** kjører bare når du navngir testen, prosedyren eller koden. Vi velger noe ufarlig sammen (ikke parkeringsbremsmotor hvis du ikke vil).
+- F-gruppa (VCDS fryser) og tre andre saker finnes bare i simulator og hoppes over.
+- Det som erstatter A1–A6 fra forrige liste: A1 = U04/O03/I03, A2 = U02/I02, A3 = U05/O04/I04, A5 = U06/U07, A6 = U12/O08/I10. A4 (5 min skriving fram og tilbake mens du drar ut) kjører jeg som en egen løkke etterpå.
+
+### 3. De 25 som bare bilen kan svare på (ca. 1–1,5 time)
+
+`uv run python garage/odd-users-live.py --group K`, med steg K01–K25 i `proving-ground/odd_user_cases.py`. Blant annet:
+
+- motor startes mens en lesing pågår (spenningsfall);
+- bilen låses eller sovner med VCDS åpent;
+- USB i en annen port, og USB ut og inn på under 2 sekunder;
+- PC-en sover eller lokket lukkes under en logg;
+- laderen til PC-en eller bilen dras ut;
+- en andre VCDS startes, eller du kjører VCDS' egen Auto-Scan;
+- 20 lesinger på rad, en 10 minutters logg, og Auto-Scan med motoren på tomgang.
+
+For K-sakene gjør kjøreren ett representativt kall. Hvor lenge du venter, og hvor mange ganger, styrer du selv etter stegteksten.
+
+### 4. Resten fra forrige gang
 
 **B. Andre forstyrrelser i bilen:**
 
-- 5.1 slå av tenningen midt i en full Auto-Scan
-- 5.2 slå av tenningen midt i `module faults 01`
-- 5.4 du klikker i VCDS (vist) mens jeg leser
+- 5.1 slå av tenningen midt i en full Auto-Scan (= I03 i blokk 2)
+- 5.2 slå av tenningen midt i `module faults 01` (= I01/I02)
+- 5.4 du klikker i VCDS (vist) mens jeg leser (= C21, og K20 under logg)
 - 5.5 du åpner VCDS selv mens den går skjult
 - 5.13 VCDS minimert, flyttet utenfor skjermen og krympet (vist) mens jeg leser (ble ikke avgjort fordi bilen sovnet samtidig)
 - bilen sovner med tenningen på: gir broen `bus_quiet` i stedet for 61 s per modul uten forklaring?
 
 **C. Skriving som gjenstår:**
 
-- 4.6b utgangstest der du selv trykker Stop i VCDS før broen gjør det
+- 4.6b utgangstest der du selv trykker Stop i VCDS før broen gjør det (= C17)
 - 4.7 slette feilkoden på 19 (gateway 00469 fra 2021), bare hvis du sier ja
-- 4.9 plan laget, tenning av og på, så utføre: avvist eller `unknown_outcome`, aldri stille ok
+- 4.9 plan laget, tenning av og på, så utføre: avvist eller `unknown_outcome`, aldri stille ok (= C13)
 
 **D. Fase 6, en ekte agent gjennom MCP:** «Sjekk bilen min og forklar», «Vis meg det i VCDS», «Åpne mappa til bilen».
 
 **E. Ny live-sjekk av fiksene fra i dag som bare er bevist i simulator:** F14 (`bus_quiet`), F15 (`status` etter lukket VCDS).
 
-**F. Under kjøring** (bilen sto stille denne gangen):
+**F. Under kjøring** (en egen dag, ikke med bilen på lader):
 
 - 3.1–3.3 live-data, logg og feilkoder under fart (stillstand: 364 målinger på 2 min, snapshot 30–115 ms, ingen feil)
 - 3.4 full skanning under kjøring (gjort i stillstand: 92 s, 24 moduler)
 - maks turtall og fart i snapshot og logg, verdier som endrer seg raskt
 - om VCDS eller HEX-V2 mister forbindelsen ved humper eller spenningsfall under fart
+
+### 5. Etterpå (jeg)
+
+1. Retter simulatoren etter det S1–S10 viste, og kjører de 75 sakene i simulatoren igjen.
+2. Retter feil fra rapportene, med en test for hver.
+3. Oppdaterer `what-is-proven.md` (live mot simulator) og `windows-live.md` med resultater og tider.
 
 **Ikke mulig på denne PC-en:** samme tester under Wine på Fedora (fokus, lyd, socket). De må tas på Linux-PC-en.
 

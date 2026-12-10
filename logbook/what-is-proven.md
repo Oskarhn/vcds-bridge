@@ -118,7 +118,8 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | An Auto-Scan running in VCDS that the bridge did not start is left alone (`scan_running`) | live (19 calls refused, scan ran 90 s) + simulated | `test_an_auto_scan_between_modules_or_on_fault_codes_is_not_backed_out_of` | – |
 | A lost first Select is clicked once more | live + simulated | `test_a_lost_select_click_is_clicked_once_more` | – |
 | A quiet bus (slow module list, then no answer) is named `bus_quiet` | seen live, simulated | `test_a_silent_module_after_a_slow_module_list_is_called_a_quiet_bus` | waking the car is the user's job |
-| HEX-V2 pulled during a read or a write | not verified | – | planned for the next car session |
+| HEX-V2 pulled (USB or OBD), ignition off, VCDS closed or frozen, the user clicking: 75 cases at exact points, each checked for honest answers, writes only as asked, and a way back to work | simulated (VCDS's dialogs and scan end line on a lost link are assumed) | `test_odd_users.py`, `odd_user_cases.py` | live: `garage/odd-users-live.py`, plan in `testplan-bil-2026-12.md` (S1–S10 first) |
+| 25 cases only a car can answer (cranking, sleep, lid, USB port, charger out) | not verified | `odd_user_cases.CAR_ONLY` | next car session |
 
 ## Cross-cutting behaviour
 

@@ -490,8 +490,10 @@ def test_a_gateway_list_the_gateway_does_not_answer_is_no_vehicle_not_unsupporte
     assert e.code == "no_vehicle" and "ignition" in e.to_dict()["next_step"]
     assert _gateway_list_failure("").code == "no_communication"
     # Live 2026-12-10: the same words with no HEX-V2 plugged in at all. Windows seeing none settles it.
-    e = _gateway_list_failure("Please Wait... Function not supported by the gateway.", no_interface=True)
+    e = _gateway_list_failure("Please Wait... Function not supported by the gateway.", "no_adapter")
     assert e.code == "no_adapter" and e.details["next_step"]
+    e = _gateway_list_failure("Gateway does not respond.", "no_vehicle")
+    assert e.code == "no_vehicle" and "no power" in e.message
     assert _gateway_list_failure("Function not supported by the gateway.").code == "no_vehicle"
 
 
@@ -560,3 +562,76 @@ def test_vcds_closing_while_it_starts_ends_the_wait_at_once(make_bridge, monkeyp
     else:
         raise AssertionError("waited on a VCDS that had closed")
     assert _time.monotonic() - t0 < 5
+
+
+def test_a_port_test_closed_under_the_bridge_is_named_at_once(make_bridge):
+    # Live 2026-12-10 (garage/pc-chaos.py): WM_CLOSE on Options during the port test; the wait ran its full 45 s.
+    import time as _time
+    b = make_bridge()
+    vcds = b.vcds
+    real = vcds.options_screen
+
+    def closing_options(main):
+        w = real(main)
+        test = next(c for c in w.controls if c.text == "&Test")
+        test.on_click = lambda: vcds.pop(w)  # someone closes Options as the test starts
+        return w
+    vcds.options_screen = closing_options
+    t0 = _time.monotonic()
+    r = b.handle("port_test", {})
+    assert not r["ok"] and r["error"] == "stale_view" and "closed before VCDS finished" in r["message"], r
+    assert _time.monotonic() - t0 < 10
+    vcds.options_screen = real
+    assert b.handle("port_test", {})["ok"]
+
+
+def test_a_stale_view_from_a_vcds_that_then_closes_says_vcds_exited(make_bridge, monkeypatch):
+    # Live 2026-12-10 (garage/pc-chaos.py, P0805): Alt+F4 twice during a gateway list (played
+    # here on the port test); VCDS's main window was still
+    # up when the answer went out as stale_view, and VCDS was gone a moment later.
+    from vcds_bridge import flows
+    from vcds_bridge.errors import BridgeError
+    b = make_bridge()
+
+    def closing(*a, **k):
+        b.vcds.windows.clear()
+        b.vcds.lingers = 0
+        raise BridgeError("stale_view", "control no longer exists")
+    monkeypatch.setattr(flows, "port_test", closing)
+    r = b.handle("port_test", {})
+    assert r["error"] == "vcds_exited", r
+
+
+def test_an_ordinary_stale_view_stands(make_bridge, monkeypatch):
+    from vcds_bridge import flows
+    from vcds_bridge.errors import BridgeError
+    b = make_bridge()
+
+    def stale(*a, **k):
+        raise BridgeError("stale_view", "control no longer exists")
+    monkeypatch.setattr(flows, "port_test", stale)
+    assert b.handle("port_test", {})["error"] == "stale_view"
+
+
+def test_no_answer_with_an_adapter_that_has_no_obd_power_is_no_vehicle(monkeypatch):
+    # Live 2026-12-10: HEX-V2 on USB, not in a car (VBat 0.01 V). Module 01 and the gateway list said
+    # no_communication ("the bus may be asleep"); the adapter's own port test says why.
+    import time as _time
+    from types import SimpleNamespace
+    from vcds_bridge import nav
+    calls = []
+
+    def fake_port_test(sess, found=True, power=False):
+        calls.append(1)
+        sess.adapter = {"interface_found": found, "obd_power": power if found else None, "checked_at": _time.time()}
+        return sess.adapter
+    monkeypatch.setattr(nav, "port_test", fake_port_test)
+    sess = SimpleNamespace(cfg=SimpleNamespace(backend="native"), adapter=None)
+    assert nav.link_state(sess) == "no_vehicle" and len(calls) == 1
+    assert nav.link_state(sess) == "no_vehicle" and len(calls) == 1  # a port test from the last minute is reused
+    sess.adapter = {"interface_found": True, "obd_power": True, "checked_at": _time.time()}
+    assert nav.link_state(sess) is None  # a powered car: the module itself did not answer
+    sess.adapter = {"interface_found": False, "obd_power": None, "checked_at": _time.time()}
+    assert nav.link_state(sess) == "no_adapter"
+    sess.adapter, sess.cfg.backend = None, "sim"
+    assert nav.link_state(sess) is None and len(calls) == 1

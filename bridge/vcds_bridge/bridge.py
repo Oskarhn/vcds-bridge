@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import cars, flows, notify, report
 from .approval import ApprovalBook, GuiApprover, ScriptedApprover
-from .config import Config, load_config
+from .config import Config, load_config, pause
 from .errors import BridgeError
 from .parsers import redact_vins
 from .screens import parse_ref, resolve
@@ -60,6 +60,7 @@ def _latest_vcds(detected: str | None, version: str) -> dict:
 READ_ONLY_OPS = {"status", "inspect", "read", "screenshot", "events", "artifact", "lease",
                  "accessibility", "check_update", "cars"}
 LEASE_TTL = 120.0
+STALE_RECHECK_S = 0.8  # before a stale_view goes out: time for a closing VCDS to take its last window down
 FULL_ACCESS_TEXT = (
     "Give the AI agent full access to VCDS for this session?\n\n"
     "It will be able to code modules, change adaptations, run Basic Settings and Output Tests, and clear fault "
@@ -193,6 +194,7 @@ class Bridge:
                 if op not in ("stop", "start") and mutating and stopped_mid and e.code != "unknown_outcome":
                     raise BridgeError("unknown_outcome", "session was stopped mid-operation",
                                       original_error=e.code) from None
+                self._unless_vcds_closed(op, e)
                 raise
             finally:
                 if op not in ("status", "events", "lease", "check_update"):  # the user's own checks do not count
@@ -457,6 +459,20 @@ class Bridge:
                 "Non-English VCDS UI detected: using language-independent Win32 Control ID matching. "
                 "Standard screens work across all VCDS languages; use vcds_inspect + vcds_act if a localized dialog differs.")
         return out
+
+    def _unless_vcds_closed(self, op: str, e: BridgeError) -> None:
+        """Live 2026-12-10 (garage/pc-chaos.py, P0805): Alt+F4 closed VCDS during a gateway list. The answer was
+        stale_view while VCDS's main window was still on screen as it closed. Before a stale_view goes out, look
+        once more a moment later: a VCDS that has closed is said plainly."""
+        s = self.session
+        if e.code != "stale_view" or op in ("act", "read") or not s or not s.pid:
+            return  # act/read: a stale ref is the agent's own, and VCDS is fine
+        pause(STALE_RECHECK_S)
+        try:
+            s.raise_if_closing()
+        except BridgeError as closed:
+            if closed.code == "vcds_exited":
+                raise closed from None
 
     def op_vin(self, mode: str) -> dict:
         """'show': include the real VIN in MCP replies for this session. 'hide': mask it again (default)."""

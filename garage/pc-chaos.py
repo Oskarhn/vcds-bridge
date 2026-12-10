@@ -61,6 +61,7 @@ OPS: dict[str, tuple[list[tuple[str, dict]], float]] = {
     "inspect_full": ([("inspect", {"include_static": True})], 30),
 }
 NO_CAR_MUST_FAIL = {"faults_01", "gateway_list"}
+ADAPTER = False  # set in main(): a HEX-V2 on USB (not in a car). Then the answers must say no_vehicle, not no_adapter
 VAGUE = {"not_found", "stale_view", "no_session"}
 # before: the disturbance, then the call. with / into_1.5: the disturbance starts, the call 0.3 / 1.5 s into it
 # (most calls take well under a second, so they run inside it). during_0.4: the call starts, the disturbance
@@ -227,8 +228,11 @@ def judge(c, answer, hung, took, limit, stolen, wrote, back, rec_why, left, vcds
         fails.append(f"start gave {code}: {str(answer.get('message'))[:100]}")
     if c["op"] in NO_CAR_MUST_FAIL and answer.get("ok"):
         fails.append("said ok without a car")
-    if c["op"] == "port_test" and answer.get("interface_found"):
-        fails.append("found an interface that is not plugged in")
+    if c["op"] == "port_test" and answer.get("ok") and bool(answer.get("interface_found")) != ADAPTER:
+        fails.append("found an interface that is not plugged in" if not ADAPTER else
+                     "missed the HEX-V2 that is plugged in")
+    if ADAPTER and c["op"] in NO_CAR_MUST_FAIL and code in ("no_adapter", "no_communication"):
+        fails.append(f"said {code} with the HEX-V2 on USB and no car (should be no_vehicle)")
     if wrote:
         fails.append("a change journal grew")
     if stolen:
@@ -264,6 +268,10 @@ def main() -> int:
         print("This kills, hangs and closes VCDS, uses the clipboard and moves the mouse. Close any VCDS you work "
               "in, then run again with --yes.")
         return 2
+    global ADAPTER
+    from vcds_bridge.usbprobe import adapter_on_usb
+    ADAPTER = adapter_on_usb() is True
+    print(f"HEX-V2 on USB: {ADAPTER}" + (" (not in a car: expecting no_vehicle)" if ADAPTER else ""))
     r = Runner()
     print(f"{len(todo)} cases; report {r.report}", flush=True)
     fails = 0

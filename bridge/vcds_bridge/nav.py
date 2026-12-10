@@ -131,10 +131,31 @@ def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False, abort: b
     raise BridgeError("timeout", "could not return to the main screen", path=path)
 
 
+def _closed_under_us(what: str) -> BridgeError:
+    return BridgeError("stale_view", f"{what} closed before VCDS finished (a key or another program closed it); "
+                       "VCDS is back on an earlier screen: try again")
+
+
 def _wait_screen(sess: Session, ids: set[str], timeout: float, what: str, *, check_current: bool = True) -> Screen:
+    # Live (garage/pc-chaos.py): the screen opened and was closed at once; this waited out its timeout. A screen
+    # that showed (a message box does not count: short ones come and go) and then left VCDS on main for a while
+    # was closed under the bridge.
+    seen, main_since = False, None
+
     def pred(s: Session):
+        nonlocal seen, main_since
         act = s.active()
-        return act if act and act.screen_id in ids else None
+        if act and act.screen_id in ids:
+            return act
+        if any(x.screen_id in ids and x.screen_id != "message" for x in s.screens):
+            seen, main_since = True, None
+        elif seen and act and act.screen_id == "main":
+            main_since = main_since or time.monotonic()
+            if time.monotonic() - main_since >= CLOSED_UNDER_US_S * config.PACE:
+                raise _closed_under_us(what)
+        else:
+            main_since = None
+        return None
     return sess.wait_for(pred, timeout, interval=0.25, what=what, check_current=check_current)
 
 
@@ -190,6 +211,7 @@ def _screen_text(sess: Session, s: Screen) -> str:
 
 
 POLL = 0.2  # s between reads while VCDS fills a screen
+CLOSED_UNDER_US_S = 1.5  # VCDS back on main this long after the awaited screen left: someone closed it
 
 
 def _quiet_text(read, timeout: float, what: str, *, complete=None, quiet: float = 2.0, sure: float = 0.4,
@@ -276,9 +298,18 @@ def port_test(sess: Session) -> dict:
     # Clicking its OK upset the test (a second Port Test window appeared behind our back), so
     # other boxes are only noted, never clicked: they close by themselves.
     other_messages: list[str] = []
+    gone_since = None  # neither Options nor a result, VCDS on main: someone closed the test (live, pc-chaos)
 
     def result(s: Session):
+        nonlocal gone_since
         boxes = [x for x in s.screens if x.screen_id in ("message", "port_test_result")]
+        act = s.active()
+        if not boxes and act and act.screen_id == "main" and not s.find("options"):
+            gone_since = gone_since or time.monotonic()
+            if time.monotonic() - gone_since >= CLOSED_UNDER_US_S * config.PACE:
+                raise _closed_under_us("the port test")
+        else:
+            gone_since = None
         for x in boxes:
             if x.screen_id == "port_test_result" or is_port_test_text(_message_text(x)):
                 return x
@@ -324,6 +355,33 @@ def port_test(sess: Session) -> dict:
             "interpretation": ("adapter found, car not powered/connected" if result["interface_found"] and
                                not result["obd_power"] else "adapter found and OBD power present"
                                if result["interface_found"] else "adapter not found")}
+
+
+LINK_FRESH_S = 60.0  # a port test this recent still says what the adapter sees
+
+
+def link_state(sess: Session) -> str | None:
+    """Why nothing answered, when the adapter can say: "no_adapter" (VCDS finds no interface) or "no_vehicle"
+    (the interface is there, but the OBD port gives it no power: not in the car, or the car is off). None when
+    the adapter sees a powered car, or nothing can be known. Live 2026-12-10: HEX-V2 on USB, not in a car; a
+    module read and the gateway list said no_communication ("the bus may be asleep") although VBat was 0.01 V.
+    Uses a port test from the last minute, or runs one (about 3 s)."""
+    if sess.cfg.backend == "sim":  # the simulator's adapter is part of its scenario; the PC's USB is not
+        return None
+    a = sess.adapter
+    if not (a and time.time() - a.get("checked_at", 0) < LINK_FRESH_S):
+        try:
+            a = port_test(sess)
+        except BridgeError:
+            return None
+    if a.get("interface_found") is False:
+        return "no_adapter"
+    if a.get("interface_found") and a.get("obd_power") is False:
+        return "no_vehicle"
+    return None
+
+
+NO_POWER_MSG = "the adapter is found, but the OBD port gives it no power: it is not in a car, or the car is off"
 
 
 # ----------------------------------------------------------------- modules
@@ -412,6 +470,11 @@ def _raise_for_message(sess: Session, msg: Screen, a: str) -> None:
         raise BridgeError("no_adapter", text, screenshot=shot["path"])
     if code == "no_communication":
         sess.vehicle = {**sess.vehicle, "last_no_response": a}
+        why = link_state(sess)
+        if why == "no_vehicle":
+            raise BridgeError("no_vehicle", f"{text.strip()} ({NO_POWER_MSG})", address=a, screenshot=shot["path"])
+        if why == "no_adapter":
+            raise BridgeError("no_adapter", text, address=a, screenshot=shot["path"], **_no_adapter_hint())
         raise BridgeError("no_communication", text, address=a, screenshot=shot["path"])
     if FUNCTION_NA.search(text):
         raise BridgeError("unsupported", text, address=a, screenshot=shot["path"])

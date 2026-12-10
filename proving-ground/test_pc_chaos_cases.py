@@ -40,3 +40,16 @@ def test_a_lie_or_a_hang_fails_the_case():
                                        True, "", left)
     assert "to the front" in r.judge(c, {"ok": False, "error": "no_adapter"}, False, 1, 120, ["0.3s"], False,
                                      True, "", left)
+
+
+def test_judge_with_the_hex_v2_on_usb_and_no_car(monkeypatch):
+    r = _runner()
+    monkeypatch.setattr(r, "ADAPTER", True)
+    left = {"vcds": 1, "helpers": 1}
+    pt = next(c for c in r.cases() if c["op"] == "port_test")
+    fa = next(c for c in r.cases() if c["op"] == "faults_01")
+    assert r.judge(pt, {"ok": True, "interface_found": True}, False, 1, 120, [], False, True, "", left) == "pass"
+    assert "missed" in r.judge(pt, {"ok": True, "interface_found": False}, False, 1, 120, [], False, True, "", left)
+    assert r.judge(fa, {"ok": False, "error": "no_vehicle"}, False, 1, 120, [], False, True, "", left) == "pass"
+    assert "no_vehicle" in r.judge(fa, {"ok": False, "error": "no_communication"}, False, 1, 120, [], False, True,
+                                   "", left)

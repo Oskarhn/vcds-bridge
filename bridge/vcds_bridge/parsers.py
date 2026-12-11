@@ -182,7 +182,9 @@ def parse_faults(text: str) -> dict:
             cur["status"].extend(p.strip() for p in s.split(" - ") if p.strip())
             continue
         cur["details"].append(s)
-    complete = declared is None or declared == len(faults)
+    # True: VCDS gave a count and all of it came through, or said in words there are none. False: it counted
+    # more than came through. None: it said neither, so nothing proves the list (empty or not) is all of them.
+    complete = (declared == len(faults)) if declared is not None else (True if no_faults and not faults else None)
     return {"declared_count": declared, "faults": faults, "parsed_count": len(faults),
             "no_faults_reported": no_faults and not faults, "complete": complete}
 
@@ -192,7 +194,7 @@ class FaultFields(TypedDict):
     faults: list[dict]
     fault_count: int  # how many came through
     declared_count: int | None  # how many VCDS said the module holds (None: it did not say)
-    complete: bool  # fault_count == declared_count, or VCDS gave no count
+    complete: bool | None  # True: count matches, or VCDS said none; False: cut short; None: VCDS said neither
     no_faults_reported: bool  # VCDS said in words that there are none
 
 

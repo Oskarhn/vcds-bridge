@@ -16,6 +16,7 @@ from .approval import ApprovalBook, GuiApprover, ScriptedApprover
 from .config import Config, load_config, pause
 from .errors import BridgeError
 from .parsers import redact_vins
+from .paths import state_dir
 from .screens import parse_ref, resolve
 from .session import Session, TESTED_VCDS_VERSION
 from .updates import check_update
@@ -66,7 +67,9 @@ class Bridge:
         self.helper_factory = helper_factory
         # Read-only outlives sessions: a stop/start, a hand-over to the user or a VCDS that died must not lift it.
         # Only a yes in the desktop dialog does (op_access).
-        self.read_only = bool(self.cfg.read_only)
+        # A file keeps it across a restart of the daemon itself (a crash, a reboot, `daemon stop`).
+        self._read_only_file = state_dir() / "read-only"  # not the runs folder: config can move that
+        self.read_only = bool(self.cfg.read_only) or self._read_only_file.is_file()
         self.sim = None
         if self.cfg.backend == "sim" and helper_factory is None:
             from .sim import FakeHelper, FakeVcds, load_scenario
@@ -425,6 +428,8 @@ class Bridge:
             info["vcds_exe_saved_to"] = saved_to
         if s.runs_fallback:
             info["runs_notice"] = s.runs_fallback
+        if left := flows.unfinished_changes(self.cfg):  # the bridge stopped mid-change: the car may hold it
+            info["unfinished_changes"] = {"changes": left, "next_step": flows.UNFINISHED_NEXT}
         out = {"started": not attach and not info.get("attached_existing"), "redact_vin": s.redact_vin, "vcds_version": s.vcds_version,
                "tested_vcds_version": TESTED_VCDS_VERSION, **info}
         if s.vcds_version and s.vcds_version != TESTED_VCDS_VERSION:
@@ -490,18 +495,38 @@ class Bridge:
         s = self._sess()
         if mode not in ("full", "ask", "read_only"):
             raise BridgeError("bad_request", "mode must be full, ask or read_only")
+        # Every yes comes before any state changes: a no at any step leaves the access exactly as it was.
         if self.read_only and mode != "read_only":
             if not self.book.approver.ask("VCDS bridge: allow changes", READ_ONLY_OFF_TEXT,
                                           ok="Allow changes", cancel="Stay read-only"):
                 raise BridgeError("approval_denied", "the user kept the session read-only")
-            s.log("access", mode=mode, from_mode="read_only")
-        self.read_only = mode == "read_only"
         if mode == "full" and s.access != "full":
             if not self.book.approver.ask("VCDS bridge: full access", FULL_ACCESS_TEXT + WATCH_TEXT[bool(s.visible)]):
-                raise BridgeError("approval_denied", "the user did not give full access; keep asking before writes")
-            s.log("access", mode="full")
+                raise BridgeError("approval_denied", "the user did not give full access; keep asking before writes"
+                                  if not self.read_only else "the user did not give full access; still read-only")
+        warning = self._keep_read_only(mode == "read_only")
+        s.log("access", mode=mode, from_mode=s.access)
         s.access = mode
-        return {"access": mode}
+        return {"access": mode, **({"warning": warning} if warning else {})}
+
+    def _keep_read_only(self, on: bool) -> str | None:
+        """Set read-only on the bridge and in its file. Turning it on holds even if the file cannot be written
+        (then only until the bridge stops: the warning says so); turning it off fails while the file stays."""
+        f = self._read_only_file
+        try:
+            if on:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(f"read-only since {time.strftime('%Y-%m-%d %H:%M:%S')}\n", encoding="utf-8")
+            else:
+                f.unlink(missing_ok=True)
+        except OSError as e:
+            if not on:
+                raise BridgeError("internal_error", f"read-only stays on: its file could not be removed "
+                                  f"({e.strerror or e}): {f}") from None
+            self.read_only = True
+            return f"read-only holds only until the bridge stops: {f} could not be written ({e.strerror or e})"
+        self.read_only = on
+        return None
 
     def _consent(self, user_confirmed: bool) -> bool:
         """A write may go ahead with full access, or when the agent asked the user in chat and passed bool True."""

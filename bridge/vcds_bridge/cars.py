@@ -193,11 +193,7 @@ def _read_in_full(m: dict) -> bool:
     """Faults that are known for sure: a list read whole, or VCDS saying in words (or with a count of 0) that
     there are none. An empty list for any other reason (a Malfunction status whose list did not parse, a scan
     that ended early) is not "no faults", and comparing it would report repairs that never happened."""
-    if m.get("reachable") is False or m.get("complete") is False:
-        return False
-    if m.get("faults"):
-        return True
-    return bool(m.get("no_faults_reported")) or m.get("declared_count") == 0
+    return m.get("reachable") is not False and m.get("complete") is True  # parsers.parse_faults decides
 
 
 def fault_codes(op: str, res: dict) -> dict[str, list[str]] | None:
@@ -212,27 +208,32 @@ def fault_codes(op: str, res: dict) -> dict[str, list[str]] | None:
 
 
 def since_last(data: dict, now: dict[str, list[str]]) -> dict | None:
-    """What changed since the last read of the same modules in this car's book: codes that are new, codes that
-    are gone. None when no earlier read covers any of these modules."""
+    """What changed since the last read of each module in this car's book: codes that are new, codes that are
+    gone. Each module is compared with its own latest read (a one-module read after an Auto-Scan must not hide
+    the others). None when no earlier read covers any of these modules."""
+    last: dict[str, tuple[str | None, list[str]]] = {}
     for e in reversed(data.get("entries") or []):
         before = e.get("faults")
-        if not isinstance(before, dict):
-            continue
-        both = [a for a in now if a in before]
-        if not both:
-            continue
-        new = {a: c for a in both if (c := sorted(set(now[a]) - set(before[a])))}
-        gone = {a: c for a in both if (c := sorted(set(before[a]) - set(now[a])))}
-        return {"since": e.get("t"), "new": new, "gone": gone, "modules_compared": len(both)}
-    return None
+        if isinstance(before, dict):
+            for a in now:
+                if a not in last and isinstance(before.get(a), list):
+                    last[a] = (e.get("t"), before[a])
+    if not last:
+        return None
+    new = {a: c for a, (_, b) in last.items() if (c := sorted(set(now[a]) - set(b)))}
+    gone = {a: c for a, (_, b) in last.items() if (c := sorted(set(b) - set(now[a])))}
+    return {"since": max((t for t, _ in last.values() if t), default=None), "earliest": min(
+        (t for t, _ in last.values() if t), default=None), "new": new, "gone": gone, "modules_compared": len(last)}
 
 
 def since_last_line(d: dict) -> str:
+    when = d["since"] if d.get("earliest") in (None, d["since"]) else f"{d['earliest']} to {d['since']}"
+    head = f"Since the last read ({when})"
     if not d["new"] and not d["gone"]:
-        return f"Since the last read ({d['since']}): no change in the fault codes."
+        return f"{head}: no change in the fault codes."
     part = lambda x: "; ".join(f"{a}: {', '.join(c)}" for a, c in x.items())  # noqa: E731
     bits = ([f"new {part(d['new'])}"] if d["new"] else []) + ([f"gone {part(d['gone'])}"] if d["gone"] else [])
-    return f"Since the last read ({d['since']}): " + " | ".join(bits) + "."
+    return f"{head}: " + " | ".join(bits) + "."
 
 
 def record_original(cfg, vehicle: dict, entry: dict) -> str:

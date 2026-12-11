@@ -65,7 +65,7 @@ def test_read_only_survives_a_stop_and_start(make_bridge):
 
 def test_a_module_whose_faults_were_not_read_is_not_compared():
     # Code review 2026-12-11: an empty list from a Malfunction module that did not parse looked like "no faults".
-    res = {"modules": {"01": {"faults": [], "complete": True, "declared_count": None, "no_faults_reported": False},
+    res = {"modules": {"01": {"faults": [], "complete": None, "declared_count": None, "no_faults_reported": False},
                        "17": {"faults": [], "complete": True, "declared_count": None, "no_faults_reported": True}}}
     assert cars.fault_codes("autoscan", res) == {"17": []}
 
@@ -148,3 +148,134 @@ def test_fallback_run_folder_never_changes_the_temp_folder(tmp_path, monkeypatch
     blocked.write_text("a file, so no folder can be made under it", encoding="utf-8")
     s = Session(Config(backend="sim", runs_dir=str(blocked)))
     assert s.runs_fallback and changed == [str(s.run_dir)]
+
+
+# ---- second review 2026-12-11 (ChatGPT findings, weighed one by one)
+
+def test_read_only_survives_a_restart_of_the_daemon_itself(make_bridge):
+    b = make_bridge()
+    b.handle("access", {"mode": "read_only"})
+    b.handle("stop", {})
+    again = make_bridge()  # a new Bridge on the same runs folder: what a daemon restart does
+    assert again.read_only and again.handle("status", {}).get("access", "read_only") == "read_only"
+    assert _prepare(again)["error"] == "read_only"  # not even the module is opened for a plan
+
+
+def test_a_no_to_full_access_after_a_yes_to_leave_read_only_changes_nothing(make_bridge):
+    b = make_bridge(answers=[True, False])  # yes: allow changes; no: full access
+    b.handle("access", {"mode": "read_only"})
+    assert b.handle("access", {"mode": "full"})["error"] == "approval_denied"
+    assert b.read_only and b.session.access == "read_only"
+    assert (b._read_only_file).is_file()
+
+
+def test_a_fault_list_with_no_count_and_no_words_is_not_complete():
+    from vcds_bridge.parsers import parse_faults
+    assert parse_faults("")["complete"] is None
+    assert parse_faults("garbled text")["complete"] is None
+    assert parse_faults("No fault code found.")["complete"] is True
+    assert parse_faults("0 Faults Found:")["complete"] is True
+
+
+def test_each_module_is_compared_with_its_own_latest_read():
+    data = {"entries": [{"t": "1", "faults": {"01": ["A"], "17": []}},  # an Auto-Scan
+                        {"t": "2", "faults": {"17": ["B"]}}]}             # then 17 alone
+    d = cars.since_last(data, {"01": ["A"], "17": ["B"]})
+    assert d["new"] == {} and d["gone"] == {} and d["modules_compared"] == 2
+    assert "1 to 2" in cars.since_last_line(d)
+
+
+def test_the_plan_digest_covers_what_the_user_was_told_it_does(make_bridge):
+    plan = _prepare(make_bridge())["plan"]
+    from vcds_bridge.approval import ChangePlan
+    keep = {k: plan[k] for k in ("kind", "module", "vcds_function", "params", "expected_effect", "preconditions",
+                                 "vehicle")}
+    assert ChangePlan(**keep).digest() != ChangePlan(**{**keep, "expected_effect": "else"}).digest()
+
+
+def test_a_write_waits_for_a_battery_that_reads_too_low(make_bridge):
+    b = make_bridge()
+    prep = _prepare(b)
+    b.session.vehicle["vbat_v"] = 11.2
+    r = _execute(b, prep)
+    assert r["error"] == "battery_low" and b.vcds.commits == []
+    b.session.vehicle["vbat_v"] = 12.5
+    assert _execute(b, prep)["ok"]
+
+
+def test_a_change_cut_off_mid_way_is_reported_at_the_next_start(make_bridge, monkeypatch):
+    b = make_bridge()
+    prep = _prepare(b)
+    monkeypatch.setattr(changes, "_run_change", lambda *a: (_ for _ in ()).throw(SystemExit("power cut")))
+    monkeypatch.setattr(type(b.session), "journal", lambda self, e: None if e["stage"] == "intent" else "gone")
+    with pytest.raises(SystemExit):
+        _execute(b, prep)
+    monkeypatch.undo()
+    b.handle("stop", {})
+    left = b.handle("start", {})["unfinished_changes"]["changes"]
+    assert [x["plan_id"] for x in left] == [prep["plan"]["plan_id"]] and left[0]["module"] == "53"
+    b.handle("stop", {})
+    assert "unfinished_changes" not in b.handle("start", {})  # reported once; the journal keeps the details
+
+
+def test_a_finished_change_leaves_nothing_unfinished(make_bridge):
+    b = make_bridge()
+    assert _execute(b, _prepare(b))["ok"]
+    b.handle("stop", {})
+    assert "unfinished_changes" not in b.handle("start", {})
+
+
+def test_a_change_with_no_car_or_module_identity_is_refused(monkeypatch):
+    from types import SimpleNamespace
+    from vcds_bridge.approval import ChangePlan
+    sess = SimpleNamespace(id="s", vehicle={}, current_module={})
+    plan = ChangePlan(kind="coding", module="53", vcds_function="x", params={}, expected_effect="t",
+                      preconditions=[], vehicle={"vin_hash": None, "part_no": None})
+    with pytest.raises(changes.BridgeError) as e:
+        changes._recheck_identity(sess, plan, {})
+    assert e.value.code == "identity_unknown"
+
+
+def _uds_adapt(b, value="on"):
+    prep = b.handle("change", {"action": "prepare", "kind": "adaptation", "module": "53",
+                               "params": {"channel": "Service mode", "new_value": value}, "expected_effect": "t"})
+    return b.handle("change", {"action": "execute", "plan_id": prep["plan"]["plan_id"], "user_confirmed": True})
+
+
+def test_a_uds_adaptation_is_read_back(make_bridge):
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["uds_adaptation"] = True
+    r = _uds_adapt(make_bridge(scenario=sc))
+    assert r["ok"] and r["outcome"] == "verified" and r["result"]["read_back"] == "on", r
+
+
+def test_a_uds_adaptation_that_did_not_hold_is_not_called_verified(make_bridge):
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["uds_adaptation"] = sc["adaptation_ignores_save"] = True
+    r = _uds_adapt(make_bridge(scenario=sc))
+    assert r["outcome"] == "unverified" and "read the channel" in r["result"]["read_back_error"], r
+
+
+def test_a_port_test_and_an_auto_scan_note_the_battery_for_the_write_check(make_bridge):
+    b = make_bridge()
+    b.handle("port_test", {})
+    assert isinstance(b.session.vehicle.get("vbat_v"), float)
+    b.session.vehicle.pop("vbat_v")
+    b.handle("autoscan", {})
+    assert isinstance(b.session.vehicle.get("vbat_v"), float)
+
+
+def test_an_unreadable_crash_marker_is_still_reported(make_bridge, tmp_path):
+    b = make_bridge()
+    d = tmp_path / "runs" / "open-changes"
+    d.mkdir(parents=True)
+    (d / "abc123.json").write_text('{"t": "2026', encoding="utf-8")  # cut off mid-write
+    b.handle("stop", {})
+    assert b.handle("start", {})["unfinished_changes"]["changes"] == [
+        {"plan_id": "abc123", "note": "its marker could not be read"}]
+
+
+def test_a_fault_list_without_a_count_does_not_claim_a_cut_short_list():
+    from vcds_bridge.report import faults_overview
+    text = faults_overview({"address": "01", "faults": [{"code": "P0300"}], "complete": None})
+    assert "VCDS listed" not in text

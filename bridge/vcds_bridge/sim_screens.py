@@ -217,6 +217,8 @@ class ModuleScreens:
 
     def adapt_screen(self, a):
         """Shaped like the live 26.9.0 window on 53 (see logbook/img/53-live-adaptation-53-channel-row.png)."""
+        if self.sc.get("uds_adaptation"):
+            return self.uds_adapt_screen(a)
         w = Win(f"VCDS Release 26.9.0: {a}-{self.sc['modules'][a]['name']},  Adaptation", [])
         names = list(self.adapt[a])
         by_no = {self.ADAPT_NUMBERS.get(n, 30 + i): n for i, n in enumerate(names)}
@@ -292,6 +294,37 @@ class ModuleScreens:
                       B("Up", rect=(151, 222, 194, 240), enabled=False), B("Dn", rect=(151, 243, 194, 261), enabled=False),
                       W("Button", "Test value", kind="groupbox", rect=(17, 265, 148, 300)), testv,
                       test, save, B("Done, Go Back", self.back(w, a), rect=(503, 310, 642, 337))]
+        return w
+
+    def uds_adapt_screen(self, a):
+        """UDS Adaptation: pick a channel, VCDS reads it; type a new value, Do It! writes it. Not drawn from a live
+        window yet (only its title and Do It! are known): enough to drive the bridge's UDS path."""
+        w = Win(f"VCDS Release 26.9.0: {a}-{self.sc['modules'][a]['name']},  UDS Adaptation", [])
+        names = list(self.adapt[a])
+        combo = W("ComboBox", "Please select a channel", rect=(23, 39, 691, 60), items=["Please select a channel", *names])
+        stored = W("Static", "Please select a channel", rect=(29, 105, 400, 122))
+        newv = W("Edit", "", rect=(29, 150, 400, 172))
+
+        def chosen():
+            if combo.selected > 0:
+                combo.text = names[combo.selected - 1]
+                stored.text = newv.text = self.adapt[a][combo.text]
+
+        def do_it():
+            n = combo.text
+            self._trip("adapt:before")
+            if self.link_error():
+                self.message(f"Adaptation failed! {self.link_error()}", w.hwnd)
+                return
+            self.commits.append({"op": "adaptation", "address": a, "channel": n, "value": newv.text})
+            if not self.sc.get("adaptation_ignores_save"):
+                self.adapt[a][n] = newv.text
+            self.message("Adaptation saved.", w.hwnd)
+        combo.on_select = chosen
+        w.controls = [W("Button", "Channel", kind="groupbox", rect=(17, 30, 700, 66)), combo,
+                      W("Button", "Stored value", kind="groupbox", rect=(17, 95, 410, 128)), stored,
+                      W("Button", "New value", kind="groupbox", rect=(17, 140, 410, 178)), newv,
+                      B("Do It!", do_it, rect=(71, 310, 210, 337)), B("Done, Go Back", self.back(w, a), rect=(503, 310, 642, 337))]
         return w
 
     def adv_id_screen(self, a):

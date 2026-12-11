@@ -45,7 +45,7 @@ class ChangePlan:
 
     def digest(self) -> str:
         body = {"kind": self.kind, "module": self.module, "fn": self.vcds_function, "params": self.params,
-                "pre": self.preconditions, "vehicle": self.vehicle}
+                "pre": self.preconditions, "vehicle": self.vehicle, "effect": self.expected_effect}
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
 
     def describe(self) -> str:

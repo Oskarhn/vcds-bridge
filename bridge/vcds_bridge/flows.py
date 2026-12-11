@@ -99,5 +99,7 @@ from .changes import (  # noqa: F401
     clear_codes,
     execute_plan,
     prepare_plan,
+    UNFINISHED_NEXT,
+    unfinished_changes,
     vehicle_identity,
 )

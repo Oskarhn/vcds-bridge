@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .config import pause
 from .errors import BridgeError
-from .parsers import (fault_fields, last_scan, parse_autoscan, redact_vin, scan_started_at)
+from .parsers import (NO_POWER_V, fault_fields, last_scan, parse_autoscan, redact_vin, scan_started_at)
 from .screens import link_error_code
 from .session import Session
 from .nav import (
@@ -231,8 +231,11 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
     go_main(sess, fresh=True, abort=True)  # our own finished scan
     # A finished scan says which car this is. One that shows no VIN must not keep the last car's: its results
     # would be filed (and changes checked) under another car.
-    sess.vehicle = {**sess.vehicle, "state": "connected", "vin": parsed["vin"] or None,
-                    "chassis": parsed["chassis"] if parsed["vin"] else None}
+    seen = [v for v in (parsed["end"].get("vbatt_start"), parsed["end"].get("vbatt_end")) if v and v >= NO_POWER_V]
+    keep = {k: v for k, v in sess.vehicle.items() if k != "vbat_v"}  # an older reading, maybe of another car
+    sess.vehicle = {**keep, "state": "connected", "vin": parsed["vin"] or None,
+                    "chassis": parsed["chassis"] if parsed["vin"] else None,
+                    **({"vbat_v": min(seen)} if seen else {})}  # changes.py stops writes on a sagging battery
     if not parsed["module_count"]:
         # The scan ran but no module answered: say what VCDS said instead of reporting an empty car.
         said = [ln for ln in body if not ln.startswith(("VIN:", "Scan:", "-"))]

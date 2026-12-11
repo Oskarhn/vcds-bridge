@@ -11,7 +11,7 @@ from pathlib import Path
 from . import config
 from .config import pause
 from .errors import NEXT_STEPS, BridgeError
-from .parsers import (is_port_test_text, parse_faults, parse_port_test,
+from .parsers import (NO_POWER_V, is_port_test_text, parse_faults, parse_port_test,
                       redact_vins)
 from .screens import BUTTON_IDS, CLOUD_BUSY, Screen, link_error_code, norm
 from .session import Session
@@ -381,6 +381,8 @@ def port_test(sess: Session) -> dict:
         # Without a car, CAN stays "Testing": then the text holding still is the end.
         text = _quiet_text(read, 20, "port test", complete=_port_test_whole, quiet=1.5, partial_ok=True)
     result = parse_port_test(text)
+    if result["vbat_v"] is not None and result["vbat_v"] >= NO_POWER_V:  # changes.py stops writes on a sagging battery
+        sess.vehicle = {**sess.vehicle, "vbat_v": result["vbat_v"]}
     # A picture only when something is wrong: the text says it all otherwise, and a capture costs time.
     shot = sess.capture(msg.hwnd, name="port-test") if not (result["interface_found"] and result["obd_power"]) else {}
     _dismiss(sess, msg, fresh=True)

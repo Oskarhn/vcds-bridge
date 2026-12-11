@@ -31,6 +31,8 @@ NEXT_STEPS = {
     "vcds_exited": "VCDS is no longer running (closed by the user, crashed or killed). Call vcds_session(action='start'); it opens VCDS again or attaches to one the user opened. Anything that was in progress has an unknown outcome: read before you change.",
     "internal_error":"Unexpected error inside vcds-bridge. Inspect the current screen before retrying.",
     "bad_request": "Check the arguments.",
+    "identity_unknown": "Nothing on screen names the car or the module. Run an Auto-Scan (it shows the VIN), then prepare the plan again and show it to the user.",
+    "battery_low": "Tell the user the battery is too low for a write. Connect a charger that is actually charging (or start the engine), run vcds_port_test to read the battery again, then retry.",
     "journal_failed": "The bridge could not save its record of this change (full disk, or a folder it cannot write), so nothing was sent to the car. Tell the user; free space or fix the folder, then try again.",
     "read_only": "This session is read-only: nothing that can change the car is sent. Only the user can lift it, by a yes in the desktop dialog that vcds_session(action='ask') opens.",
     "window_hidden": "VCDS still runs, but another program hid its window from the user's screen. Ask the user which tool hides windows and to close it; vcds_session(action='show') opens VCDS on screen again.",

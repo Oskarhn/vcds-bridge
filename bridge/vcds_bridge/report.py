@@ -145,7 +145,7 @@ def autoscan_overview(res: dict) -> str:
         head.append(f"{n_unr} not reachable")
     head += [x for x in (_mileage(res), _battery(res.get("end"))) if x]
     lines = [f"**Auto-Scan:** {', '.join(head)}."]
-    if not res.get("complete", True):
+    if res.get("complete") is False:
         lines.append("⚠ The scan did not finish; modules after the last one listed are missing.")
     if res.get("export_matches_screen") is False:
         lines.append("⚠ VCDS's saved file differed from its screen; this overview is built from the screen.")
@@ -175,7 +175,7 @@ def faults_overview(res: dict) -> str:
         listed = f"VCDS listed {res['declared_count']}, " if res.get("declared_count") else ""
         return f"**{title}:** the fault list could not be read ({listed}none came through). Read it again."
     lines = [f"**{title}:** {_plural(len(faults), 'fault')}."]
-    if not res.get("complete", True):
+    if res.get("complete") is False:  # None: VCDS gave no count, so nothing says more were listed
         lines.append(f"⚠ VCDS listed {res.get('declared_count')} but only {len(faults)} could be read.")
     return "\n".join(lines + [f"- {fault_line(f)}" for f in faults])
 

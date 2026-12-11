@@ -26,3 +26,14 @@ def state_dir() -> Path:
         except OSError:
             pass
     return base
+
+
+def page_file(p: Path, name: str, offset: int, limit: int) -> dict:
+    """Lines offset..offset+limit of a text file, read line by line: a long measuring log is never held whole."""
+    page, total = [], 0
+    with open(p, encoding="utf-8", errors="replace") as f:
+        for total, line in enumerate(f, 1):
+            if offset < total <= offset + limit:
+                page.append(line.rstrip("\r\n"))
+    return {"path": name, "total_lines": total, "offset": offset, "lines": page,
+            "next_offset": offset + len(page) if offset + len(page) < total else None}

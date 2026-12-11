@@ -11,7 +11,7 @@ from pathlib import Path
 from . import config
 from .config import pause
 from .errors import NEXT_STEPS, BridgeError
-from .parsers import (NO_POWER_V, is_port_test_text, parse_faults, parse_port_test,
+from .parsers import (is_port_test_text, parse_faults, parse_port_test,
                       redact_vins)
 from .screens import BUTTON_IDS, CLOUD_BUSY, Screen, link_error_code, norm
 from .session import Session
@@ -231,9 +231,9 @@ def _quiet_text(read, timeout: float, what: str, *, complete=None, quiet: float 
 
     VCDS fills these screens while it talks to the car, so the car sets the pace; the bridge only adds
     the short confirmation that nothing more is coming."""
-    last, since, deadline = None, time.time(), time.time() + timeout
+    last, since, deadline = None, time.monotonic(), time.monotonic() + timeout
     while True:
-        txt, now = read(), time.time()
+        txt, now = read(), time.monotonic()
         if txt != last or not txt:
             last, since = txt, now
         elif now - since >= (sure if complete and complete(txt) else quiet) * config.PACE:
@@ -381,8 +381,7 @@ def port_test(sess: Session) -> dict:
         # Without a car, CAN stays "Testing": then the text holding still is the end.
         text = _quiet_text(read, 20, "port test", complete=_port_test_whole, quiet=1.5, partial_ok=True)
     result = parse_port_test(text)
-    if result["vbat_v"] is not None and result["vbat_v"] >= NO_POWER_V:  # changes.py stops writes on a sagging battery
-        sess.vehicle = {**sess.vehicle, "vbat_v": result["vbat_v"]}
+    sess.note_battery(result["vbat_v"])  # writes are checked against it (Session.guard, changes.py)
     # A picture only when something is wrong: the text says it all otherwise, and a capture costs time.
     shot = sess.capture(msg.hwnd, name="port-test") if not (result["interface_found"] and result["obd_power"]) else {}
     _dismiss(sess, msg, fresh=True)
@@ -399,7 +398,7 @@ def port_test(sess: Session) -> dict:
         if btn:
             sess.act("click", btn.ref, fresh=True)
     go_main(sess, fresh=True)
-    sess.adapter = {**result, "checked_at": time.time()}
+    sess.adapter = {**result, "checked_at": time.time(), "checked_mono": time.monotonic()}
     if result["obd_power"] is False:
         sess.vehicle = {"state": "no_vehicle", "reason": "adapter reports no OBD power (VBat)"}
     return {"ok": True, "raw_text": text, **result, "selected_port": selected_port,
@@ -424,7 +423,7 @@ def link_state(sess: Session) -> str | None:
     if sess.cfg.backend == "sim":  # the simulator's adapter is part of its scenario; the PC's USB is not
         return None
     a = sess.adapter
-    if not (a and time.time() - a.get("checked_at", 0) < LINK_FRESH_S):
+    if not (a and time.monotonic() - a.get("checked_mono", float("-inf")) < LINK_FRESH_S):
         try:
             a = port_test(sess)
         except BridgeError as e:
@@ -444,7 +443,7 @@ UNPOWERED_FRESH_S = 15.0  # review: a car plugged in after an older port test mu
 def _known_unpowered(sess: Session) -> bool:
     """A port test from the last few seconds found the adapter without OBD power: no car will answer."""
     a = sess.adapter
-    return bool(a and time.time() - a.get("checked_at", 0) < UNPOWERED_FRESH_S and a.get("interface_found")
+    return bool(a and time.monotonic() - a.get("checked_mono", float("-inf")) < UNPOWERED_FRESH_S and a.get("interface_found")
                 and a.get("obd_power") is False)
 
 

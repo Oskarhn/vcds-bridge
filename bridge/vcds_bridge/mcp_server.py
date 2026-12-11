@@ -86,7 +86,7 @@ ModuleAction = Annotated[Literal["open", "close", "faults", "read"], BeforeValid
 ModuleFunction = Annotated[Literal["advanced_id", "readiness", "supported_codes", "adaptation"],
                            BeforeValidator(_word)]
 MeasureAction = Annotated[Literal["channels", "select", "snapshot", "log", "blocks"], BeforeValidator(_word)]
-ChangeAction = Annotated[Literal["prepare", "execute"], BeforeValidator(_word)]
+ChangeAction = Annotated[Literal["prepare", "execute", "resolve"], BeforeValidator(_word)]
 ChangeKind = Annotated[Literal["basic_settings", "coding", "adaptation", "output_test", "security_access"],
                        BeforeValidator(_word)]
 
@@ -317,7 +317,7 @@ def vcds_clear_codes(address: Text, user_confirmed: bool = False) -> dict[str, A
 def vcds_change(action: ChangeAction, kind: ChangeKind | None = None, module: Text | None = None, params: dict[str, Any] | None = None, expected_effect: str = "",
                 preconditions: list[str] | None = None, plan_id: str | None = None,
                 user_confirmed: bool = False) -> dict[str, Any]:
-    """Guided writes with before/after read-back: prepare then execute (user_confirmed=true or full access). params: coding {new_coding}, adaptation {channel,new_value}, basic_settings {procedure}, output_test {test,run_seconds}, security_access {code}."""
+    """Guided writes with before/after read-back: prepare then execute (user_confirmed=true or full access); resolve plan_id after reading an unsettled change. params: coding {new_coding}, adaptation {channel,new_value}, basic_settings {procedure}, output_test {test,run_seconds}, security_access {code}."""
     return call("change", action=action, kind=kind, module=module, params=params,
                 expected_effect=expected_effect, preconditions=preconditions, plan_id=plan_id,
                 user_confirmed=user_confirmed)

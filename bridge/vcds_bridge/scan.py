@@ -232,10 +232,10 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
     # A finished scan says which car this is. One that shows no VIN must not keep the last car's: its results
     # would be filed (and changes checked) under another car.
     seen = [v for v in (parsed["end"].get("vbatt_start"), parsed["end"].get("vbatt_end")) if v and v >= NO_POWER_V]
-    keep = {k: v for k, v in sess.vehicle.items() if k != "vbat_v"}  # an older reading, maybe of another car
+    keep = {k: v for k, v in sess.vehicle.items() if k not in ("vbat_v", "vbat_at")}  # maybe another car's
     sess.vehicle = {**keep, "state": "connected", "vin": parsed["vin"] or None,
-                    "chassis": parsed["chassis"] if parsed["vin"] else None,
-                    **({"vbat_v": min(seen)} if seen else {})}  # changes.py stops writes on a sagging battery
+                    "chassis": parsed["chassis"] if parsed["vin"] else None}
+    sess.note_battery(min(seen) if seen else None)
     if not parsed["module_count"]:
         # The scan ran but no module answered: say what VCDS said instead of reporting an empty car.
         said = [ln for ln in body if not ln.startswith(("VIN:", "Scan:", "-"))]

@@ -24,6 +24,7 @@ import re
 import shutil
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -32,6 +33,45 @@ DETAILS = "Technical details"
 UNKNOWN = "Car not identified yet"
 MAX_ENTRIES = 2000
 NL = "\n"
+LOCK_WAIT_S = 10.0   # another bridge filing into the same book (a second PC on a synced folder, a second install)
+LOCK_STALE_S = 60.0  # filing takes well under a second: an older lock is left by a crash
+
+
+@contextmanager
+def book_lock(root: Path):
+    """One writer at a time for the whole book: reading, changing and writing a car's list back is not safe
+    against another bridge doing the same in between, however atomic each file write is. The lock holds a token,
+    so a bridge only ever removes its own; a lock left by a crash is taken over by renaming it (one winner)."""
+    root.mkdir(parents=True, exist_ok=True)
+    lock, token = root / ".vcds-book.lock", uuid.uuid4().hex
+    deadline = time.monotonic() + LOCK_WAIT_S
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            with os.fdopen(fd, "w") as f:
+                f.write(token)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > LOCK_STALE_S:
+                    grabbed = lock.with_name(f".vcds-book.lock.{token}")
+                    lock.rename(grabbed)  # only one waiter's rename succeeds
+                    grabbed.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() > deadline:
+                raise OSError(f"the car book is in use by another bridge: {lock}") from None
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        try:
+            if lock.read_text(encoding="utf-8") == token:
+                lock.unlink()
+        except OSError:
+            pass
+
 
 WMI_MAKE = {"WVW": "VW", "WVG": "VW", "WV1": "VW", "WV2": "VW", "WV3": "VW", "3VW": "VW", "9BW": "VW",
             "1VW": "VW", "LFV": "VW", "LSV": "VW", "WAU": "Audi", "WUA": "Audi", "TRU": "Audi", "WA1": "Audi",
@@ -239,6 +279,11 @@ def since_last_line(d: dict) -> str:
 def record_original(cfg, vehicle: dict, entry: dict) -> str:
     """Keep a value the car had before a change, in the car's own folder: the runs folder is a work area, the
     car book is the user's record. Flushed to disk before the change goes out. Returns its document id."""
+    with book_lock(library_root(cfg)):
+        return _record_original(cfg, vehicle, entry)
+
+
+def _record_original(cfg, vehicle: dict, entry: dict) -> str:
     folder = car_folder(library_root(cfg), vehicle)
     (folder / DETAILS).mkdir(exist_ok=True)
     line = json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), **entry}, ensure_ascii=False, default=str)
@@ -323,6 +368,11 @@ def _what(op: str, args: dict, res: dict) -> tuple[str, str] | None:
 
 
 def file_result(cfg, op: str, args: dict, res: dict, vehicle: dict, meta: dict | None = None) -> dict:
+    with book_lock(library_root(cfg)):
+        return _file_result(cfg, op, args, res, vehicle, meta)
+
+
+def _file_result(cfg, op: str, args: dict, res: dict, vehicle: dict, meta: dict | None = None) -> dict:
     """Put what this result produced into the car's folder and list it in index.html. Returns the keys to add to
     the result: report_file (the page in the car folder) and car_folder. {} when there is nothing to keep.
     The book is the user's own record on their PC, so it keeps the VIN in full; masking is for what an agent
@@ -407,7 +457,13 @@ def _move_entry(unknown: Path, folder: Path, e: dict) -> tuple[dict | None, dict
         src = inside(unknown, rel)  # the marker is a file on disk: a "../" in it must not move other files
         if src is None or not src.is_file():
             continue
-        dest = _unique(folder / rel) if kind == "report" else _unique(folder / DETAILS / Path(rel).name)
+        dest = _unique(folder / Path(rel).name) if kind == "report" else _unique(folder / DETAILS / Path(rel).name)
+        if src.is_symlink() or inside(folder, str(dest.relative_to(folder))) is None:
+            if kind == "report":  # a link, or a name that would land outside the car's folder: left where it is
+                left["report"] = rel
+            else:
+                left["files"].append(rel)
+            continue
         try:
             dest.parent.mkdir(exist_ok=True)
             src.replace(dest)

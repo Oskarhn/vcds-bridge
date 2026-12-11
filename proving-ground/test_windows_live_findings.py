@@ -624,15 +624,15 @@ def test_no_answer_with_an_adapter_that_has_no_obd_power_is_no_vehicle(monkeypat
 
     def fake_port_test(sess, found=True, power=False):
         calls.append(1)
-        sess.adapter = {"interface_found": found, "obd_power": power if found else None, "checked_at": _time.time()}
+        sess.adapter = {"interface_found": found, "obd_power": power if found else None, "checked_at": _time.time(), "checked_mono": _time.monotonic()}
         return sess.adapter
     monkeypatch.setattr(nav, "port_test", fake_port_test)
     sess = SimpleNamespace(cfg=SimpleNamespace(backend="native"), adapter=None)
     assert nav.link_state(sess) == "no_vehicle" and len(calls) == 1
     assert nav.link_state(sess) == "no_vehicle" and len(calls) == 1  # a port test from the last minute is reused
-    sess.adapter = {"interface_found": True, "obd_power": True, "checked_at": _time.time()}
+    sess.adapter = {"interface_found": True, "obd_power": True, "checked_at": _time.time(), "checked_mono": _time.monotonic()}
     assert nav.link_state(sess) is None  # a powered car: the module itself did not answer
-    sess.adapter = {"interface_found": False, "obd_power": None, "checked_at": _time.time()}
+    sess.adapter = {"interface_found": False, "obd_power": None, "checked_at": _time.time(), "checked_mono": _time.monotonic()}
     assert nav.link_state(sess) == "no_adapter"
     sess.adapter, sess.cfg.backend = None, "sim"
     assert nav.link_state(sess) is None and len(calls) == 1
@@ -703,7 +703,7 @@ def test_a_busy_box_on_an_adapter_without_obd_power_is_no_vehicle():
                _btn("OK", 1))
     clicks = []
     sess = SimpleNamespace(act=lambda *a, **k: clicks.append(a),
-                           adapter={"interface_found": True, "obd_power": False, "checked_at": _time.time()})
+                           adapter={"interface_found": True, "obd_power": False, "checked_at": _time.time(), "checked_mono": _time.monotonic()})
     with pytest.raises(BridgeError) as e:
         nav._raise_for_message(sess, box, "01")
     assert e.value.code == "no_vehicle" and clicks

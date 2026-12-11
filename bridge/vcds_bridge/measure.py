@@ -228,32 +228,53 @@ def adaptation_read(sess: Session, address: str, channel: str | None = None) -> 
             _set_field(sess, "adaptation", number, context_hint="channel", settle=0)
             sess.press("Read", screen="adaptation", settle=0, fresh=True)
         else:
-            q = channel.strip().lower()
-            name = (next((n for n in names if n.lower() == q), None)
-                    or next((n for n in names if q in n.lower()), None))
-            if name is None:
+            try:
+                name = names[_match_row(names, channel, "the adaptation channels")]  # never a guess
+            except BridgeError as e:
+                if e.code != "not_found":
+                    raise
                 raise BridgeError("not_found", f"no documented adaptation channel named {channel!r}",
-                                  channels=names[:60])
+                                  channels=names[:60]) from None
             sess.act("select", combo.ref, index=rows.index(name), settle=0, fresh=True)
-        values = wait_adaptation_values(sess, uds, number)
+        values = wait_adaptation_values(sess, uds, number, name=name)
         return {"ok": True, "address": a, "name": name, **values, "source": "control_text",
                 "note": "values and Min./Max. Value exactly as VCDS shows them; their meaning comes from the channel name"}
     finally:
         _leave_adaptation(sess)
 
 
+def _match_row(rows: list[str], wanted: str, what: str) -> int:
+    """Exact case-insensitive match first; else require a unique substring match (never guess on ambiguity)."""
+    q = wanted.strip().lower()
+    exact = [i for i, r in enumerate(rows) if r.strip().lower() == q]
+    if len(exact) == 1:
+        return exact[0]
+    subs = [i for i, r in enumerate(rows) if q in r.lower()]
+    if len(subs) == 1:
+        return subs[0]
+    if len(subs) > 1:
+        raise BridgeError("ambiguous_control", f"multiple items match {wanted!r} in {what}; give an exact name",
+                          candidates=[rows[i] for i in subs[:20]])
+    raise BridgeError("not_found", f"no item matches {wanted!r} in {what}", options=rows[:40])
+
+
 def wait_adaptation_values(sess: Session, uds: bool, number: str | None = None,
-                           what: str = "the adaptation channel's values") -> dict:
+                           what: str = "the adaptation channel's values", *, name: str | None = None) -> dict:
     """The values VCDS shows for the picked channel, once filled in and holding still: VCDS fills them in a moment
     after the pick (UDS) or after Read (classic, channel `number`)."""
     last = [None]
 
     def shown(s: Session):
         v = _adaptation_values(s.find("adaptation"))
+        # Only the channel asked for counts: values still showing for another one (a slow refresh, or the user
+        # picking another channel meanwhile) must never be read, kept as the original or taken as a read-back.
         if uds:
-            ready = bool(v.get("stored_value"))
+            ready = bool(v.get("stored_value")) and (name is None or (v.get("channel") or "").strip() == name.strip())
+        elif number is not None:
+            ok = (v["channel"] or "").strip().isdigit() and int(v["channel"]) == int(number)
+            ready = ok and (v.get("message") or v.get("stored_value") or v.get("min")) is not None
         else:
-            ok = v["channel"] not in (None, "", "00") or number == "00"
+            ok = v["channel"] not in (None, "", "00")
             ready = ok and (v.get("message") or v.get("stored_value") or v.get("min")) is not None
         same, last[0] = ready and v == last[0], v
         return v if same else None

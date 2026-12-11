@@ -159,7 +159,7 @@ def test_a_failure_after_adaptation_test_says_the_change_is_temporary(make_bridg
 
     def press(text, *a, **k):
         r = orig_press(text, *a, **k)
-        if text == "Test":
+        if text == "Test" and k.get("screen") == "adaptation":  # not the Port Test's Test
             raise BridgeError("timeout", "VCDS stopped answering after Test")
         return r
     monkeypatch.setattr(b.session, "press", press)

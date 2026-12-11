@@ -15,7 +15,7 @@ from .config import Config, pause
 from .errors import BridgeError
 from .imaging import bmp_to_png
 from .lifecycle import IGNORED_CLASSES, MIN_HELPER_VERSION, Lifecycle  # noqa: F401 - re-exported
-from .parsers import VIN_RE
+from .parsers import NO_POWER_V, VERY_LOW_BATTERY_V, VIN_RE
 from .procs import Display
 from .screens import (
     Control,
@@ -58,6 +58,8 @@ NON_ENGLISH_VCDS_RE = re.compile(
 def _worst_risk(risks) -> str:
     return max(risks, key=RISK_ORDER.index, default="write")
 
+BATTERY_FRESH_S = 3600  # a reading older than this is not taken as the battery now
+
 
 class Session(Lifecycle):
     def __init__(self, cfg: Config, helper=None):
@@ -87,6 +89,7 @@ class Session(Lifecycle):
         self.events: deque[dict] = deque(maxlen=500)
         self.adapter: dict | None = None
         self.vehicle: dict = {"state": "unknown"}
+        self.secrets: set[str] = set()  # Security Access codes typed this session: never written to disk
         self.current_module: dict = {}
         self.helper_calls = 0
         self.adopted: dict[str, int] = {}  # pidfds of an orphaned VCDS + Xvfb we took over
@@ -163,7 +166,7 @@ class Session(Lifecycle):
         self.events.append(entry)
         try:
             with (self.run_dir / "events.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+                f.write(self.scrub(json.dumps(entry, ensure_ascii=False, default=str)) + "\n")
         except OSError:
             pass
 
@@ -209,8 +212,10 @@ class Session(Lifecycle):
             vin = m.group().upper()
             if vin != (self.vehicle.get("vin") or "").upper():
                 # another car (or the first VIN): nothing known about a previous car may carry over
+                first = not self.vehicle.get("vin")  # the first VIN of this car: what was read of it still holds
+                keep = {k: self.vehicle[k] for k in ("vbat_v", "vbat_at") if first and k in self.vehicle}
                 self.vehicle = {"state": self.vehicle.get("state", "unknown"), "vin": vin, "chassis": None,
-                                "vin_source": "select_module_title"}
+                                "vin_source": "select_module_title", **keep}
                 self.current_module = {}
             return
 
@@ -433,6 +438,10 @@ class Session(Lifecycle):
         if risk in ("write", "clear_codes") and getattr(self, "access", None) == "read_only":
             raise BridgeError("read_only", f"'{c.label or c.cls}' on '{s.title}' can change the car, and this "
                               "session is read-only", ref=c.ref, screen=s.screen_id, risk=risk)
+        vb = self.battery() if hasattr(self, "vehicle") else None
+        if risk == "write" and vb is not None and vb < VERY_LOW_BATTERY_V:  # flows and vcds_act alike
+            raise BridgeError("battery_low", f"the battery read {vb:.1f} V; a write now can leave the module "
+                              "half-written, so nothing was sent", vbat_v=vb, ref=c.ref)
         if risk in ("write", "clear_codes") and not approved:
             msg = ("Clearing fault codes goes through vcds_clear_codes" if risk == "clear_codes"
                    else f"'{c.label or c.cls}' on '{s.title}' can change the car")
@@ -471,6 +480,23 @@ class Session(Lifecycle):
                 "risk": risk, "delivery": r.get("delivery", "sent"), **({"readback": r["readback"]} if "readback" in r else {}),
                 "now_active": act.summary() if act else None, "snapshot_id": self.generation}
 
+    def scrub(self, text: str) -> str:
+        """Text on its way to disk, with every Security Access code of this session masked."""
+        for code in getattr(self, "secrets", ()):
+            text = re.sub(rf"(?<![0-9A-Za-z]){re.escape(code)}(?![0-9A-Za-z])", "***", text)
+        return text
+
+    def note_battery(self, vbat: float | None) -> None:
+        """A battery reading of this car (Port Test, Auto-Scan), with when it was taken. Below 9 V the interface
+        lost the car rather than read its battery, so that says nothing about it."""
+        if isinstance(vbat, (int, float)) and vbat >= NO_POWER_V:
+            self.vehicle = {**self.vehicle, "vbat_v": float(vbat), "vbat_at": time.monotonic()}
+
+    def battery(self) -> float | None:
+        """The last battery reading of this car, if it is recent enough to go by; else None."""
+        v, at = self.vehicle.get("vbat_v"), self.vehicle.get("vbat_at")
+        return v if at is not None and time.monotonic() - at <= BATTERY_FRESH_S else None
+
     def raise_if_read_only(self) -> None:
         if self.access == "read_only":
             raise BridgeError("read_only", "this session is read-only: nothing that can change the car is sent")
@@ -487,7 +513,8 @@ class Session(Lifecycle):
     def journal(self, entry: dict) -> str | None:
         """Append one line to changes.jsonl and force it to disk. Returns the error instead of raising, so each
         caller decides; a write to the car never goes ahead without its record."""
-        line = json.dumps({"t": round(time.time(), 3), "session": self.id, **entry}, default=str, ensure_ascii=False)
+        line = self.scrub(json.dumps({"t": round(time.time(), 3), "session": self.id, **entry}, default=str,
+                                     ensure_ascii=False))
         try:
             with open(self.run_dir / "changes.jsonl", "a", encoding="utf-8") as f:
                 f.write(line + "\n")
@@ -504,6 +531,8 @@ class Session(Lifecycle):
                 raise BridgeError("unsupported", f"click is for buttons; {c.ref} is {c.kind}")
             return self.call("click", hwnd=c.hwnd)
         if action == "set_text":
+            if s.screen_id == "security_access" and str(args.get("text", "")).strip():
+                self.secrets.add(str(args["text"]).strip())
             return self.call("set_text", hwnd=c.hwnd, text=str(args.get("text", "")))
         if action == "check":  # tick/untick one row of a checkbox list view (AMV channel selector)
             if c.kind != "listview":

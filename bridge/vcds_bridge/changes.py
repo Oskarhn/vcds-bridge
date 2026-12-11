@@ -7,13 +7,13 @@ import hashlib
 import json
 import re
 import time
-from pathlib import Path
 
 from . import cars, config
 from .approval import CHANGE_KINDS, ApprovalBook, ChangePlan
 from .config import pause
 from .errors import BridgeError
-from .parsers import NO_POWER_V, VERY_LOW_BATTERY_V, redact_vin
+from .parsers import VERY_LOW_BATTERY_V, redact_vin
+from .unsettled import _mark_open, _module_settled, _safe_params
 from .screens import Screen, link_error_code, norm
 from .session import Session
 from .nav import (
@@ -33,8 +33,10 @@ from .nav import (
     controller_info,
     go_main,
     open_module,
+    port_test,
 )
 from .measure import (
+    _match_row,
     _is_uds_adaptation,
     wait_adaptation_values,
     _leave_adaptation,
@@ -121,8 +123,13 @@ def clear_codes(sess: Session, address: str, consent: bool) -> dict:
     if not confirmed:
         raise BridgeError("unknown_outcome", "VCDS asked nothing the bridge could answer, so nothing was confirmed: "
                           "read the codes again", committed=False)
-    return {"ok": True, "address": a, "before": before["parsed_count"], "after": after["parsed_count"],
-            "remaining": after["faults"], "note": "codes that return immediately are still active faults"}
+    out = {"ok": True, "address": a, "before": before["parsed_count"], "after": after["parsed_count"],
+           "remaining": after["faults"], "after_complete": after["complete"],
+           "after_declared": after["declared_count"], "note": "codes that return immediately are still active faults"}
+    if after["complete"] is not True:  # 0 parsed is not 0 stored unless VCDS said so
+        out["warning"] = ("the list after clearing was not read in full; read the codes again before telling the "
+                          "user they are gone")
+    return out
 
 
 # ------------------------------------------------------------ change plans
@@ -145,6 +152,14 @@ def vehicle_identity(sess: Session, module: str | None = None) -> dict:
             "part_no": fields.get("VAG Number") or fields.get("Part No")}
 
 
+# Ross-Tech: some adaptation channels reset or relearn several values at once. Only the picked channel's value is
+# kept for undoing, so the user must hear that before saying yes.
+WIDE_EFFECT_RE = re.compile(r"reset|all|zur.cksetz|alle|initiali[sz]|teach|anlern|relearn|delete|l.sch|clear|"
+                            r"r.initiali|effacer|restablec|borrar", re.I)
+WIDE_EFFECT_NOTE = ("This channel's name says it may reset or relearn several values at once; only this channel's "
+                    "own value is kept for undoing, so the others cannot be put back by the bridge.")
+
+
 def build_plan(sess: Session, kind: str, module: str | None, params: dict, expected_effect: str,
                preconditions: list[str]) -> ChangePlan:
     if kind not in CHANGE_KINDS:
@@ -155,8 +170,10 @@ def build_plan(sess: Session, kind: str, module: str | None, params: dict, expec
     if not module:
         raise BridgeError("bad_request", f"{kind} requires a module address")
     a = addr(module)
+    if kind == "adaptation" and WIDE_EFFECT_RE.search(str(params.get("channel", ""))):
+        preconditions = [*preconditions, WIDE_EFFECT_NOTE]  # shown to the user with the plan, and in its digest
     return ChangePlan(kind=kind, module=a, vcds_function=CHANGE_KINDS[kind],
-                      params=params, expected_effect=expected_effect, preconditions=sorted(preconditions),
+                      params=params, expected_effect=expected_effect, preconditions=sorted(set(preconditions)),
                       vehicle=vehicle_identity(sess, a))
 
 
@@ -165,8 +182,21 @@ def prepare_plan(sess: Session, kind: str, module: str | None, params: dict, exp
     """A plan carries the module's part number, so execute can check it is still the same module. When that
     module is not open, it is opened (a read) to learn it."""
     plan = build_plan(sess, kind, module, params, expected_effect, preconditions)  # bad requests open nothing
-    if not _module_open(sess, plan.module):
+    # A write needs a recent battery reading. Port Test runs from the main screen, so it is taken on the way in,
+    # before the module (and any Security Access, which is planned the same way) is opened for this change.
+    # Security Access too: once logged in, a reading would close the module, so it is taken before the login.
+    needs_battery = plan.kind in (*WRITES_TO_MODULE, "security_access") and sess.battery() is None
+    if needs_battery and plan.module in getattr(sess, "logged_in", {}) and _module_open(sess, plan.module):
+        raise BridgeError("battery_unknown", "no battery reading in the last hour, and taking one now would close "
+                          f"module {plan.module} and its Security Access login; nothing was opened or sent")
+    if needs_battery or not _module_open(sess, plan.module):
         sess.raise_if_read_only()
+        if needs_battery:
+            try:
+                port_test(sess)
+            except BridgeError:
+                if plan.kind != "security_access":  # a login needs no reading itself; a write is checked later
+                    raise
         open_module(sess, plan.module)
         plan = build_plan(sess, kind, module, params, expected_effect, preconditions)
     return plan
@@ -192,22 +222,28 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
         raise BridgeError("approval_required", "ask the user in chat before running this change",
                           plan_id=plan.plan_id, summary=plan.describe())
     _battery_ok_for(sess, plan)
+    _module_settled(plan.module, (plan.vehicle or {}).get("vin_hash"))
+    if plan.kind == "security_access" and str(plan.params.get("code", "")).strip():
+        sess.secrets.add(str(plan.params["code"]).strip())
     # Write-ahead: the intent is on disk (flushed) before anything reaches the car, so a crash, a lost power or a
     # full disk later still leaves a record that this change may have happened. No record, no change.
-    if err := sess.journal({"stage": "intent", "plan": plan.public()}):
+    marker = _mark_open(sess, plan)
+    if err := sess.journal({"stage": "intent", "plan": {**plan.public(), "params": _safe_params(plan)}}):
+        marker.unlink(missing_ok=True)
         raise BridgeError("journal_failed", f"{err}; nothing was sent to the car", committed=False,
                           plan_id=plan.plan_id)
-    marker = _mark_open(sess, plan)
     plan.state = "approved"
-    before, result, err_info, journal_error = {}, None, None, None
+    before, result, err_info, journal_error, failure = {}, None, None, None, None
     try:
         result = _run_change(sess, plan, before)
         plan.state = "executed"
+        if plan.kind == "security_access":  # prepare must not close this module behind the user's back
+            sess.logged_in = {**getattr(sess, "logged_in", {}), plan.module: time.time()}
     except BridgeError as e:
         plan.state = "failed"
         e.details["plan_id"] = plan.plan_id
         e.details["before"] = before
-        err_info = {"code": e.code, "message": e.message}
+        err_info, failure = {"code": e.code, "message": e.message}, e
         raise
     except Exception as e:
         plan.state = "failed"
@@ -219,14 +255,16 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
             rec["error"] = err_info
         journal_error = sess.journal({"stage": plan.state, "plan_id": plan.plan_id, "outcome": change_outcome(result),
                                       "error": err_info, "before": before, "result": result})
-        if marker and not journal_error:  # the outcome is on record: no longer unfinished
+        settled = _settled(plan, None, failure) if failure is not None else (
+            err_info is None and _settled(plan, result, None))
+        if settled and not journal_error:  # the outcome is on record and the car's state is known
             try:
                 marker.unlink(missing_ok=True)
             except OSError as e:  # a marker left over is only reported once more; never hide the outcome for it
                 sess.log("open_change_unmark_failed", plan_id=plan.plan_id, error=str(e))
         try:  # a record that cannot be written must not hide what happened to the car
             (sess.run_dir / f"change-{plan.plan_id}.json").write_text(
-                json.dumps(rec, indent=2, default=str), encoding="utf-8")
+                sess.scrub(json.dumps(rec, indent=2, default=str)), encoding="utf-8")
         except OSError as e:
             sess.log("change_record_failed", plan_id=plan.plan_id, error=str(e))
     out = {"ok": True, "plan_id": plan.plan_id, "state": plan.state, "outcome": change_outcome(result),
@@ -235,8 +273,9 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
         out["record_file"] = str(sess.run_dir / f"change-{plan.plan_id}.json")
     if journal_error:
         out["journal_error"] = journal_error
-    if marker is None:
-        out["warning"] = "the crash marker for this change could not be written; the journal still holds it"
+    if marker.is_file():
+        out["unsettled"] = ("not read back: the change stays listed, and this module takes no other change, until "
+                            "you read it and call vcds_change(action='resolve', plan_id=...)")
     if out["outcome"] == "unverified" and plan.kind != "output_test":  # a test's own note says what to do
         out["note"] = ("VCDS took the change, but the bridge could not read it back. Read the value yourself "
                        "before telling the user it worked.")
@@ -268,61 +307,42 @@ WRITES_TO_MODULE = ("coding", "adaptation", "basic_settings")
 
 
 def _battery_ok_for(sess: Session, plan: ChangePlan) -> None:
-    """A module written while the battery sags can be left half-written. The last battery reading of this car
-    (Port Test or Auto-Scan) stops a write below the level where live modules stopped answering."""
-    vb = (sess.vehicle or {}).get("vbat_v")
-    if plan.kind in WRITES_TO_MODULE and isinstance(vb, (int, float)) and NO_POWER_V <= vb < VERY_LOW_BATTERY_V:
-        raise BridgeError("battery_low", f"the battery last read {vb:.1f} V; a write now can leave the module "
+    """A module written while the battery sags can be left half-written. A write to a module needs a recent
+    battery reading of this car (prepare takes one when it has to open the module anyway), at a level where
+    live modules still answered. Session.guard holds every other write press to the same level."""
+    if plan.kind not in WRITES_TO_MODULE:
+        return
+    vb = sess.battery()
+    if vb is None:
+        raise BridgeError("battery_unknown", "no battery reading of this car in the last hour, so nothing was sent",
+                          plan_id=plan.plan_id)
+    if vb < VERY_LOW_BATTERY_V:
+        raise BridgeError("battery_low", f"the battery read {vb:.1f} V; a write now can leave the module "
                           "half-written, so nothing was sent", vbat_v=vb, plan_id=plan.plan_id)
 
 
-def _open_dir(cfg) -> Path:
-    return Path(cfg.runs_dir) / "open-changes"
-
-
-def _mark_open(sess: Session, plan: ChangePlan) -> Path | None:
-    """A change that has started and not yet got its outcome on record. If the bridge dies before that, the next
-    start reports it. Best effort: the journal is the record; this only points to it."""
-    f = _open_dir(sess.cfg) / f"{plan.plan_id}.json"
-    try:
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "plan_id": plan.plan_id,
-                                 "kind": plan.kind, "module": plan.module, "params": plan.params,
-                                 "journal": str(sess.run_dir / "changes.jsonl")}), encoding="utf-8")
-        return f
-    except OSError as e:
-        sess.log("open_change_mark_failed", plan_id=plan.plan_id, error=str(e))
-        return None
-
-
-UNFINISHED_NEXT = ("The bridge stopped during these changes, so the car may or may not hold them. Tell the user, "
-                   "read each module's value (coding, or the adaptation channel) and compare it with the "
-                   "plan's params and the journal's original value before changing anything else.")
-
-
-def unfinished_changes(cfg) -> list[dict]:
-    """Changes that started before the bridge last stopped without their outcome on record (a crash, a power
-    cut, a killed process). Reported once, at start; their journal keeps the details."""
-    out = []
-    for f in sorted(_open_dir(cfg).glob("*.json")) if _open_dir(cfg).is_dir() else []:
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = None  # cut off while it was written: the crash came right at the start of the change
-        out.append(data if isinstance(data, dict) else {"plan_id": f.stem, "note": "its marker could not be read"})
-        try:
-            f.unlink()
-        except OSError:
-            pass  # reported again next start, which is the safe side
-    return out
+def _settled(plan: ChangePlan, result: dict | None, err: BridgeError | None) -> bool:
+    """The car's state after the change is known: read back as asked, refused, or nothing was sent. A coding or
+    adaptation that could not be read back, a read-back that differed, or a lost answer stays unsettled."""
+    if err is not None:
+        return err.code == "rejected" or err.details.get("committed") is False
+    if result is None:  # cut off (a killed process, Ctrl+C): nothing says how it ended
+        return False
+    if plan.kind in ("coding", "adaptation"):
+        return change_outcome(result) == "verified"
+    return True  # tests, basic settings, Security Access: their result says how they ended
 
 
 def _keep_original(sess: Session, plan: ChangePlan, before: dict) -> None:
     """The value the car had, on disk in two places before anything is sent: the session's change journal and
     the car's folder in the car book, which outlives the runs folder. Either failing stops the change."""
     entry = {"stage": "original", "plan_id": plan.plan_id, "kind": plan.kind, "module": plan.module,
-             "params": plan.params, "before": {k: v for k, v in before.items() if k != "original_id"}}
-    err = sess.journal(entry)
+             "params": _safe_params(plan), "before": {k: v for k, v in before.items() if k != "original_id"}}
+    code, err = "journal_failed", None
+    if not _original_value(plan, before):  # a record of nothing is no way back
+        code, err = "original_unknown", "VCDS showed no value for it before the change, so there is no way back"
+    if err is None:
+        err = sess.journal(entry)
     if err is None:
         try:
             before["original_id"] = cars.record_original(sess.cfg, sess.vehicle or {}, entry)
@@ -333,7 +353,20 @@ def _keep_original(sess: Session, plan: ChangePlan, before: dict) -> None:
             go_main(sess, fresh=True)
         except BridgeError:
             pass
-        raise BridgeError("journal_failed", f"{err}; nothing was sent to the car", committed=False)
+        raise BridgeError(code, f"{err}; nothing was sent to the car", committed=False)
+
+
+def _original_value(plan: ChangePlan, before: dict) -> str | None:
+    """The value a change would be undone with, as VCDS showed it before: the coding in the controller fields
+    or the Coding screen, the channel's stored value. Long Coding keeps it in the Coding screen's edits."""
+    if plan.kind == "coding":
+        fields = (before.get("controller") or {}).get("controller_fields") or {}
+        shown = fields.get("Soft. Coding") or fields.get("Coding")
+        if shown and shown.strip().lower() != "long coding":
+            return shown.strip()
+        return next((t.strip() for t in before.get("coding_screen_text") or [] if t and t.strip()), None)
+    v = before.get("stored_value")
+    return str(v).strip() or None if v is not None else None
 
 
 def change_outcome(result: dict | None) -> str:
@@ -357,28 +390,15 @@ def same_value(shown: str, wanted: str) -> bool:
                 and b[2].lower() in ("", a[2].lower()))
 
 
-def _match_row(rows: list[str], wanted: str, what: str) -> int:
-    """Exact case-insensitive match first; else require a unique substring match (never guess on ambiguity)."""
-    q = wanted.strip().lower()
-    exact = [i for i, r in enumerate(rows) if r.strip().lower() == q]
-    if len(exact) == 1:
-        return exact[0]
-    subs = [i for i, r in enumerate(rows) if q in r.lower()]
-    if len(subs) == 1:
-        return subs[0]
-    if len(subs) > 1:
-        raise BridgeError("ambiguous_control", f"multiple items match {wanted!r} in {what}; give an exact name",
-                          candidates=[rows[i] for i in subs[:20]])
-    raise BridgeError("not_found", f"no item matches {wanted!r} in {what}", options=rows[:40])
-
-
-def _uds_read_back(sess: Session, channel: str, new_val: str, result: dict) -> None:
-    """UDS Adaptation keeps the screen after Do It!; picking the channel again makes VCDS read it from the module.
-    Only a match is proof. Not proven on a car yet whether VCDS always reads anew on the same pick, so a value
-    that still shows the old one is reported, not called a failed change."""
+def _uds_read_back(sess: Session, module: str, channel: str, new_val: str, result: dict) -> None:
+    """A fresh read, not what the screen kept: Adaptation is closed and opened again (the controller, and any
+    Security Access, stays open), and the channel is picked anew, so VCDS asks the module for its value."""
     try:
+        _leave_adaptation(sess)
+        _press_function(sess, "Adaptation - 10", module, settle=1.0)
+        _wait_screen(sess, {"adaptation"}, 20, "Adaptation screen")
         _select_item(sess, "adaptation", channel)
-        rb = wait_adaptation_values(sess, True, what="adaptation read-back")
+        rb = wait_adaptation_values(sess, True, what="adaptation read-back", name=channel)
     except BridgeError as e:
         if link_error_code(e.message):
             raise BridgeError("unknown_outcome", f"the adaptation was sent, but the module did not answer the "
@@ -387,11 +407,7 @@ def _uds_read_back(sess: Session, channel: str, new_val: str, result: dict) -> N
         result["read_back_error"] = f"{e.code}: {e.message}"
         return
     result["read_back"] = rb.get("stored_value")
-    if same_value(str(rb.get("stored_value") or ""), new_val):
-        result["read_back_matches"] = True
-    else:
-        result["read_back_error"] = (f"VCDS still shows {rb.get('stored_value')!r} for the channel; it may not have "
-                                     "read it again: read the channel before telling the user it worked")
+    result["read_back_matches"] = same_value(str(rb.get("stored_value") or ""), new_val)
 
 
 def _select_item(sess: Session, screen_id: str, wanted: str, *, fresh: bool = True) -> str:
@@ -504,8 +520,9 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
                 before["channel"] = _select_item(sess, "adaptation", ch)
             # Review 2026-12-11: VCDS fills the values in after the pick; read them only then, so the value the
             # agent keeps for reverting is the stored one, not "Please select a channel".
-            before["stored_value"] = wait_adaptation_values(sess, uds, before["channel"] if numbered else None
-                                                            ).get("stored_value")
+            before["stored_value"] = wait_adaptation_values(
+                sess, uds, before["channel"] if numbered else None, name=before["channel"] if uds else None
+            ).get("stored_value")
             adapt = sess.find("adaptation")
             before["values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else []
             new_val = str(p["new_value"])
@@ -554,7 +571,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
                         raise
                     result["read_back_error"] = f"{e.code}: {e.message}"
             elif adapt and uds:
-                _uds_read_back(sess, before["channel"], new_val, result)
+                _uds_read_back(sess, plan.module, before["channel"], new_val, result)
             if result.get("read_back_matches") is False:  # as for coding: a change that did not hold is an error
                 raise BridgeError("incomplete_data",
                                   f"adaptation read-back mismatch: expected {new_val!r}, got {result['read_back']!r}",

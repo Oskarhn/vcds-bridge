@@ -78,6 +78,7 @@ from .measure import (  # noqa: F401
     measuring_blocks,
     module_read,
 )
+from .unsettled import UNFINISHED_NEXT, resolve_change, unfinished_changes  # noqa: F401
 from .changes import (  # noqa: F401
     BS_DONE_RE,
     CLEAR_DIALOG_BUTTONS,
@@ -99,7 +100,5 @@ from .changes import (  # noqa: F401
     clear_codes,
     execute_plan,
     prepare_plan,
-    UNFINISHED_NEXT,
-    unfinished_changes,
     vehicle_identity,
 )

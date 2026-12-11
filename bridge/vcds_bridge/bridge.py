@@ -16,7 +16,7 @@ from .approval import ApprovalBook, GuiApprover, ScriptedApprover
 from .config import Config, load_config, pause
 from .errors import BridgeError
 from .parsers import redact_vins
-from .paths import state_dir
+from .paths import page_file as _page, state_dir
 from .screens import parse_ref, resolve
 from .session import Session, TESTED_VCDS_VERSION
 from .updates import check_update
@@ -733,6 +733,8 @@ class Bridge:
     def op_change(self, action: str, kind: str | None = None, module: str | None = None,
                   params: dict | None = None, expected_effect: str = "", preconditions: list[str] | None = None,
                   plan_id: str | None = None, user_confirmed: bool = False) -> dict:
+        if action == "resolve":  # bookkeeping only: needs no VCDS
+            return flows.resolve_change(plan_id)
         s = self._sess()
         if action == "prepare":
             plan = self.book.add(flows.prepare_plan(s, kind, module, params or {}, expected_effect,
@@ -746,7 +748,7 @@ class Bridge:
             if not plan_id:
                 raise BridgeError("bad_request", "plan_id is required for action='execute'")
             return flows.execute_plan(s, self.book, self.book.get(plan_id), self._consent(user_confirmed))
-        raise BridgeError("bad_request", "action must be prepare|execute")
+        raise BridgeError("bad_request", "action must be prepare|execute|resolve")
 
     def op_artifact(self, path: str, offset: int = 0, limit: int = 200) -> dict:
         if (not isinstance(path, str) or not path.strip()
@@ -765,13 +767,6 @@ class Bridge:
         if not p.is_file():
             raise BridgeError("not_found", f"artifact not found: {p}")
         return _page(p, str(p), offset, limit)
-
-
-def _page(p: Path, name: str, offset: int, limit: int) -> dict:
-    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-    page = lines[offset: offset + limit]
-    return {"path": name, "total_lines": len(lines), "offset": offset, "lines": page,
-            "next_offset": offset + len(page) if offset + len(page) < len(lines) else None}
 
 
 def dumps(obj) -> str:

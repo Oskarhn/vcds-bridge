@@ -6,6 +6,10 @@ import os
 import pytest
 
 from vcds_bridge import cars, changes
+from vcds_bridge.session import Session
+
+ORIGINAL_RUN_CHANGE = changes._run_change
+ORIGINAL_JOURNAL = Session.journal
 from vcds_bridge.sim import DEFAULT_SCENARIO
 
 
@@ -210,12 +214,19 @@ def test_a_change_cut_off_mid_way_is_reported_at_the_next_start(make_bridge, mon
     monkeypatch.setattr(type(b.session), "journal", lambda self, e: None if e["stage"] == "intent" else "gone")
     with pytest.raises(SystemExit):
         _execute(b, prep)
-    monkeypatch.undo()
+    monkeypatch.setattr(changes, "_run_change", ORIGINAL_RUN_CHANGE)
+    monkeypatch.setattr(type(b.session), "journal", ORIGINAL_JOURNAL)
     b.handle("stop", {})
-    left = b.handle("start", {})["unfinished_changes"]["changes"]
-    assert [x["plan_id"] for x in left] == [prep["plan"]["plan_id"]] and left[0]["module"] == "53"
+    for _ in range(2):  # every start, until resolved
+        left = b.handle("start", {})["unfinished_changes"]["changes"]
+        assert [x["plan_id"] for x in left] == [prep["plan"]["plan_id"]] and left[0]["module"] == "53"
+        b.handle("stop", {})
+    b.handle("start", {})
+    assert _execute(b, _prepare(b))["error"] == "unsettled_change"  # that module takes no other change
+    assert b.handle("change", {"action": "resolve", "plan_id": prep["plan"]["plan_id"]})["ok"]
+    assert _execute(b, _prepare(b))["ok"]
     b.handle("stop", {})
-    assert "unfinished_changes" not in b.handle("start", {})  # reported once; the journal keeps the details
+    assert "unfinished_changes" not in b.handle("start", {})
 
 
 def test_a_finished_change_leaves_nothing_unfinished(make_bridge):
@@ -252,8 +263,11 @@ def test_a_uds_adaptation_is_read_back(make_bridge):
 def test_a_uds_adaptation_that_did_not_hold_is_not_called_verified(make_bridge):
     sc = copy.deepcopy(DEFAULT_SCENARIO)
     sc["uds_adaptation"] = sc["adaptation_ignores_save"] = True
-    r = _uds_adapt(make_bridge(scenario=sc))
-    assert r["outcome"] == "unverified" and "read the channel" in r["result"]["read_back_error"], r
+    b = make_bridge(scenario=sc)
+    r = _uds_adapt(b)
+    assert r["error"] == "incomplete_data" and r["committed"] is True, r  # a fresh read showed the old value
+    b.handle("stop", {})
+    assert b.handle("start", {})["unfinished_changes"]["changes"][0]["plan_id"] == r["plan_id"]
 
 
 def test_a_port_test_and_an_auto_scan_note_the_battery_for_the_write_check(make_bridge):
@@ -267,8 +281,9 @@ def test_a_port_test_and_an_auto_scan_note_the_battery_for_the_write_check(make_
 
 def test_an_unreadable_crash_marker_is_still_reported(make_bridge, tmp_path):
     b = make_bridge()
-    d = tmp_path / "runs" / "open-changes"
-    d.mkdir(parents=True)
+    from vcds_bridge.unsettled import _open_dir
+    d = _open_dir()
+    d.mkdir(parents=True, exist_ok=True)
     (d / "abc123.json").write_text('{"t": "2026', encoding="utf-8")  # cut off mid-write
     b.handle("stop", {})
     assert b.handle("start", {})["unfinished_changes"]["changes"] == [
@@ -279,3 +294,111 @@ def test_a_fault_list_without_a_count_does_not_claim_a_cut_short_list():
     from vcds_bridge.report import faults_overview
     text = faults_overview({"address": "01", "faults": [{"code": "P0300"}], "complete": None})
     assert "VCDS listed" not in text
+
+
+# ---- third review 2026-12-11
+
+def test_a_stale_battery_reading_is_taken_again_before_a_write(make_bridge):
+    b = make_bridge()
+    b.handle("module", {"action": "open", "address": "53"})
+    b.session.vehicle.update(vbat_v=12.6, vbat_at=-10_000.0)  # long ago
+    assert b.session.battery() is None
+    assert _execute(b, _prepare(b))["ok"]  # prepare took a new reading on the way in
+    assert b.session.battery() is not None
+
+
+def test_an_agent_write_press_is_held_back_by_a_low_battery(make_bridge):
+    b = make_bridge()
+    b.handle("port_test", {})
+    b.handle("module", {"action": "open", "address": "53"})
+    b.handle("act", {"action": "click", "selector": {"text": "Coding - 07"}})
+    b.session.vehicle["vbat_v"] = 11.0
+    r = b.handle("act", {"action": "click", "selector": {"text": "Do It!"}, "user_confirmed": True})
+    assert r["error"] == "battery_low" and b.vcds.commits == []
+
+
+def test_no_change_without_the_value_to_undo_it_with(make_bridge, monkeypatch):
+    b = make_bridge()
+    prep = _prepare(b)
+    monkeypatch.setattr(changes, "_original_value", lambda plan, before: None)
+    r = _execute(b, prep)
+    assert r["error"] == "original_unknown" and r["committed"] is False and b.vcds.commits == []
+
+
+def test_a_channel_that_may_reset_several_values_is_flagged_in_the_plan():
+    assert changes.WIDE_EFFECT_RE.search("Reset of all adaptations")
+    assert changes.WIDE_EFFECT_RE.search("Zurücksetzen aller Anlernwerte")
+    assert not changes.WIDE_EFFECT_RE.search("Service mode")
+
+
+def test_an_ambiguous_channel_name_is_never_guessed_when_reading(make_bridge):
+    r = make_bridge().handle("module", {"action": "adaptation", "address": "53", "channel": "a"})
+    assert r.get("error") in ("ambiguous_control", "bad_request"), r
+
+
+def test_clear_codes_says_whether_the_list_after_it_was_read_in_full(make_bridge):
+    r = make_bridge().handle("clear_codes", {"address": "53", "user_confirmed": True})
+    assert r["ok"] and r["after_complete"] is True and "warning" not in r
+
+
+def test_a_security_access_code_never_reaches_the_disk(make_bridge):
+    b = make_bridge()
+    prep = b.handle("change", {"action": "prepare", "kind": "security_access", "module": "53",
+                               "params": {"code": "25194"}, "expected_effect": "t"})
+    _execute(b, prep)
+    assert "25194" not in (b.session.run_dir / "changes.jsonl").read_text(encoding="utf-8")
+
+
+def test_a_second_bridge_waits_for_the_car_book(tmp_path, monkeypatch):
+    monkeypatch.setattr(cars, "LOCK_WAIT_S", 0.2)
+    with cars.book_lock(tmp_path):
+        with pytest.raises(OSError):
+            with cars.book_lock(tmp_path):
+                pass
+    with cars.book_lock(tmp_path):  # released again
+        pass
+
+
+def test_a_long_file_is_paged_without_reading_it_whole(tmp_path):
+    from vcds_bridge.paths import page_file
+    f = tmp_path / "log.csv"
+    f.write_text("\n".join(str(i) for i in range(1000)), encoding="utf-8")
+    r = page_file(f, "log.csv", 10, 3)
+    assert r["lines"] == ["10", "11", "12"] and r["total_lines"] == 1000 and r["next_offset"] == 13
+
+
+def test_a_car_book_move_never_follows_a_link(tmp_path):
+    unknown, folder = tmp_path / "u", tmp_path / "car"
+    unknown.mkdir()
+    folder.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("x", encoding="utf-8")
+    try:
+        (unknown / "r.html").symlink_to(outside)
+    except OSError:
+        pytest.skip("this system does not allow links here")
+    cars._move_entry(unknown, folder, {"report": "r.html", "files": []})
+    assert outside.is_file() and not (folder / "r.html").exists()
+
+
+def test_a_change_of_any_kind_cut_off_before_its_result_stays_unsettled():
+    from vcds_bridge.approval import ChangePlan
+    for kind in ("basic_settings", "output_test", "security_access", "coding"):
+        plan = ChangePlan(kind=kind, module="53", vcds_function="x", params={}, expected_effect="t",
+                          preconditions=[], vehicle={})
+        assert changes._settled(plan, None, None) is False
+
+
+def test_resolve_needs_no_running_vcds(make_bridge):
+    from vcds_bridge.unsettled import _open_dir
+    b = make_bridge()
+    _open_dir().mkdir(parents=True, exist_ok=True)
+    (_open_dir() / "abc123.json").write_text('{"plan_id": "abc123", "module": "53"}', encoding="utf-8")
+    b.handle("stop", {})
+    assert b.handle("change", {"action": "resolve", "plan_id": "abc123"})["resolved"] == "abc123"
+
+
+def test_a_bridge_only_removes_its_own_car_book_lock(tmp_path):
+    with cars.book_lock(tmp_path):
+        (tmp_path / ".vcds-book.lock").write_text("someone else", encoding="utf-8")  # taken over meanwhile
+    assert (tmp_path / ".vcds-book.lock").read_text(encoding="utf-8") == "someone else"

@@ -296,3 +296,14 @@ def test_endpoint_can_be_set_by_the_user(monkeypatch):
     monkeypatch.setenv("VCDS_BRIDGE_ENDPOINT", "my-bridge")
     addr = daemon.address()
     assert addr.endswith("my-bridge") and (not daemon.IS_WINDOWS or addr.startswith("\\\\.\\pipe\\"))
+
+
+def test_an_empty_or_repeated_next_step_is_left_out(monkeypatch):
+    from vcds_bridge import mcp_server
+    monkeypatch.setattr(mcp_server, "_last_next_step", None)
+    err = {"ok": False, "error": "adapter_busy", "next_step": "Wait a minute, then call again."}
+    assert "next_step" in mcp_server._lean(dict(err))
+    assert "next_step" not in mcp_server._lean(dict(err))  # the agent has just read it
+    assert "next_step" not in mcp_server._lean({"ok": False, "error": "x", "next_step": ""})
+    assert "next_step" not in mcp_server._lean(dict(err))  # still the last one said
+    assert "next_step" in mcp_server._lean({**err, "next_step": "Something else."})

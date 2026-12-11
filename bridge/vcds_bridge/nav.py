@@ -376,8 +376,9 @@ def port_test(sess: Session) -> dict:
             return _message_text(msg)
         # Without a car, CAN stays "Testing": then the text holding still is the end.
         text = _quiet_text(read, 20, "port test", complete=_port_test_whole, quiet=1.5, partial_ok=True)
-    shot = sess.capture(msg.hwnd, name="port-test")
     result = parse_port_test(text)
+    # A picture only when something is wrong: the text says it all otherwise, and a capture costs time.
+    shot = sess.capture(msg.hwnd, name="port-test") if not (result["interface_found"] and result["obd_power"]) else {}
     _dismiss(sess, msg, fresh=True)
     # Live 26.9.0: the first test after VCDS starts opens two Port Test windows; close every one.
     for _ in range(3):
@@ -397,7 +398,7 @@ def port_test(sess: Session) -> dict:
         sess.vehicle = {"state": "no_vehicle", "reason": "adapter reports no OBD power (VBat)"}
     return {"ok": True, "raw_text": text, **result, "selected_port": selected_port,
             "usb_option_present": usb is not None, "usb_checked": bool(usb and usb.checked == 1),
-            "screenshot": shot["path"],
+            **({"screenshot": shot["path"]} if shot else {}),
             **({"other_messages": other_messages} if other_messages else {}),
             **({} if result["interface_found"] else _no_adapter_hint()),
             "interpretation": ("adapter found, car not powered/connected" if result["interface_found"] and

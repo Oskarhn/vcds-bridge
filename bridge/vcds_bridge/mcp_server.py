@@ -163,7 +163,24 @@ def _call_locked(op: str, clean: dict[str, Any]) -> dict[str, Any]:
         return e.to_dict()
 
 
+_last_next_step: str | None = None
+
+
+def _lean(res: dict[str, Any]) -> dict[str, Any]:
+    """Tokens: an empty next_step says nothing, and the same one as on the last error the agent has just read."""
+    global _last_next_step
+    if not isinstance(res, dict) or "next_step" not in res:
+        return res
+    step, said = res["next_step"], _last_next_step
+    _last_next_step = step or said
+    return res if step and step != said else {k: v for k, v in res.items() if k != "next_step"}
+
+
 def call(op: str, **args) -> dict[str, Any]:
+    return _lean(_call(op, **args))
+
+
+def _call(op: str, **args) -> dict[str, Any]:
     clean = {k: v for k, v in args.items() if v is not None}
     # Allow stop and status to bypass a blocked _lock on an out-of-band connection so emergency stop works from MCP.
     if op in ("stop", "status"):
@@ -227,7 +244,7 @@ def vcds_session(
 
 @tool
 def vcds_inspect(screen: Text | None = None, include_static: bool = True) -> dict[str, Any]:
-    """Current VCDS windows and controls (ref, kind, text, enabled, risk) plus snapshot_id for vcds_act."""
+    """Current VCDS windows and controls (ref, kind, text; enabled and risk only when not true and "read") plus snapshot_id for vcds_act."""
     return call("inspect", screen=screen, include_static=include_static)
 
 

@@ -54,6 +54,7 @@ TRANSITION_S = 2.0
 MAIN_OPENS_S = 4.0
 MODELESS = ("session_log", "amv_selector", "channel_help")
 CLICKABLE = ("push", "checkbox", "checkbox3", "radio")
+KNOWN_KINDS = CLICKABLE + ("static", "edit", "listbox", "combobox", "listview", "tab", "groupbox", "page")
 TESTED_VCDS_VERSION = "26.9.0"
 MIN_HELPER_VERSION = (0, 7, 0)  # 0.7.0: runs on the bridge's hidden desktop (VCDS_BRIDGE_DESKTOP)
 VCDS_RELEASE_RE = re.compile(r"\b(?:Release|DRV|FRM|EST|AKP|NEZ|PRI|HGJ|PCI|MFT|RKS)\s+(\d+\.\d+(?:\.\d+)?)\b", re.I)
@@ -646,8 +647,16 @@ class Session:
             for c in s.controls:
                 if not c.visible or (not include_static and c.kind == "static"):
                     continue
-                d = {"ref": c.ref, "kind": c.kind, "class": c.cls, "text": c.label, "id": c.id,
-                     "enabled": c.enabled, "risk": control_risk(s, c)}
+                # Tokens: only what is not the usual (enabled, read-only); id only where act command uses it.
+                d = {"ref": c.ref, "kind": c.kind, "text": c.label}
+                if c.kind not in KNOWN_KINDS:
+                    d["class"] = c.cls
+                if c.kind in CLICKABLE:
+                    d["id"] = c.id
+                if not c.enabled:
+                    d["enabled"] = False
+                if (risk := control_risk(s, c)) != "read":
+                    d["risk"] = risk
                 if c.context:
                     d["context"] = c.context
                 if c.checked is not None:

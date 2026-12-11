@@ -4,7 +4,7 @@ Local CLI + MCP bridge that lets AI agents drive Ross-Tech VCDS (Windows / Linux
 
 ## Layout
 
-- `bridge/vcds_bridge/` — Python package (`mcp_server.py`, `cli.py`, `daemon.py`, `bridge.py`, `session.py`, `flows.py` (facade over `nav.py`, `scan.py`, `measure.py`, `changes.py`), `report.py`, `screens.py`, `parsers.py`, `approval.py`, `sim.py`).
+- `bridge/vcds_bridge/` — Python package (`mcp_server.py`, `cli.py`, `daemon.py`, `bridge.py`, `session.py` (with `lifecycle.py` for start/stop and `procs.py` for processes), `flows.py` (facade over `nav.py`, `scan.py`, `measure.py`, `changes.py`), `report.py`, `screens.py`, `parsers.py`, `approval.py`, `sim.py`).
 - `hands/` — `vcdshelper.c` (Win32 helper compiled with `./hands/build.sh` to `bridge/vcds_bridge/bin/vcdshelper.exe`).
 - `proving-ground/` — `pytest` suite (`uv run pytest -q`) against the built-in VCDS simulator (`sim.py`).
 - `garage/` — Runnable scripts (`car-check.py`, CLI/MCP examples, simulated car scenarios).

@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from vcds_bridge import session as sess_mod
+from vcds_bridge import lifecycle as sess_mod
 from vcds_bridge.config import Config
 from vcds_bridge.session import Session
 

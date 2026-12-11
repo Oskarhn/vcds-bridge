@@ -355,7 +355,7 @@ def test_windows_uac_input_indicator_overlay_windows_are_ignored(monkeypatch, tm
 
 def test_windows_elevation_mismatch_reports_clear_error(monkeypatch):
     import ctypes
-    from vcds_bridge import session as sess_mod
+    from vcds_bridge import procs as sess_mod
 
     class _FakeK32:
         def OpenProcess(self, access, inherit, pid):

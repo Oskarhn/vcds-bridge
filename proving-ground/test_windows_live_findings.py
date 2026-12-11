@@ -194,7 +194,7 @@ def test_check_update_survives_ross_tech_being_offline(monkeypatch):
 def test_elevated_vcds_tells_the_agent_what_the_user_must_do(monkeypatch):
     # The installer started VCDS as Administrator; the bridge could neither drive nor close it.
     import ctypes
-    from vcds_bridge import session
+    from vcds_bridge import procs as session
     from vcds_bridge.errors import BridgeError
     k32 = type("K", (), {"OpenProcess": staticmethod(lambda *a: 0), "CloseHandle": staticmethod(lambda h: 1)})()
     monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: k32)

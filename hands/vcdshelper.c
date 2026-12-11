@@ -22,7 +22,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define HELPER_VERSION "0.7.2"  /* 0.7.2: unused scroll and msaa ops removed */
+#define HELPER_VERSION "0.7.3"  /* 0.7.3: key, mouse and close report a message Windows did not queue */
 #define MSG_TIMEOUT_MS 1500
 
 static DWORD g_pid = 0;
@@ -911,8 +911,9 @@ static void op_key(const char *line) {
         reply_error("not_actionable", "control or its window is hidden or disabled"); return;
     }
     UINT vk = (UINT)jint(line, "vk", 0);
-    PostMessageW(h, WM_KEYDOWN, vk, 1);
-    PostMessageW(h, WM_KEYUP, vk, (LPARAM)0xC0000001);
+    if (!PostMessageW(h, WM_KEYDOWN, vk, 1) || !PostMessageW(h, WM_KEYUP, vk, (LPARAM)0xC0000001)) {
+        reply_error("unknown_outcome", "Windows did not queue the key"); return;
+    }
     ok_simple(",\"delivery\":\"posted\"");
 }
 
@@ -926,19 +927,17 @@ static void op_mouse(const char *line) {
     int x = (int)jint(line, "x", 0), y = (int)jint(line, "y", 0);
     int dbl = (int)jint(line, "double", 0);
     LPARAM pos = MAKELPARAM(x, y);
-    PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, pos);
-    PostMessageW(h, WM_LBUTTONUP, 0, pos);
-    if (dbl) {
-        PostMessageW(h, WM_LBUTTONDBLCLK, MK_LBUTTON, pos);
-        PostMessageW(h, WM_LBUTTONUP, 0, pos);
-    }
+    BOOL queued = PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, pos) && PostMessageW(h, WM_LBUTTONUP, 0, pos);
+    if (queued && dbl)
+        queued = PostMessageW(h, WM_LBUTTONDBLCLK, MK_LBUTTON, pos) && PostMessageW(h, WM_LBUTTONUP, 0, pos);
+    if (!queued) { reply_error("unknown_outcome", "Windows did not queue the click"); return; }
     ok_simple(",\"delivery\":\"posted\"");
 }
 
 static void op_close(const char *line) {
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "window no longer exists"); return; }
-    PostMessageW(h, WM_CLOSE, 0, 0);
+    if (!PostMessageW(h, WM_CLOSE, 0, 0)) { reply_error("unknown_outcome", "Windows did not queue the close"); return; }
     ok_simple(",\"delivery\":\"posted\"");
 }
 

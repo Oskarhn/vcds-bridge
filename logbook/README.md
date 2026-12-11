@@ -6,6 +6,7 @@ How the bridge came to be, and how far it can be trusted. Written down in order,
 - **[in-the-car.md](in-the-car.md)**: the read-only session in the A6, problem by problem. A gateway that stopped answering, a VIN that slipped through to the agent, a button the bridge pressed before VCDS had enabled it. Each one is listed with its evidence, its cause and the test written before the fix. Other files cite its sections as *a3 §N*.
 - **[windows-live.md](windows-live.md)**: Windows 11 with VCDS 26.3.0 and 26.9.0 in the Passat. What ran and how long it took, why the car first did not answer (battery, interface firmware against VCDS version, a stuck bus), the eleven Windows-only bugs it turned up, and what the bridge says when the daemon, VCDS or the HEX-V2 goes away.
 - **[what-is-proven.md](what-is-proven.md)**: every function, and whether it has run against the car, against real VCDS with no car, or only on the simulator. Nothing in it claims more than its evidence.
+- **[todo.md](todo.md)**: what is left, beginner-friendliness first (no "are you a beginner?" question; the user always decides).
 
 Alongside them:
 

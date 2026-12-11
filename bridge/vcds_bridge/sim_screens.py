@@ -20,7 +20,7 @@ class W:
         self.on_select = None  # real VCDS acts on CBN_SELCHANGE (Adaptation reads the chosen channel)
         self.checked, self.items, self.on_click = checked, items, on_click
         self.selected = 0 if items else -1
-        self.id = ctrl_id or self.hwnd % 5000
+        self.id = ctrl_id or 30000 + self.hwnd % 5000  # never one of the real IDs the bridge knows (1114 = Clear all DTCs)
 
     def raw(self, parent):
         d = {"hwnd": self.hwnd, "parent": parent, "depth": 1, "class": self.cls, "text": self.text, "id": self.id,

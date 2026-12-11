@@ -35,7 +35,7 @@ Reading never changes the car, so read freely:
    Write replies and reports the Humanizer way (github.com/oskarhn/humanizer): keep every code, number, unit and doubt exact; lead with what matters; plain words, no filler or hype; never invent causes or certainty.
 
 Showing results (you steer this; the user should not need VCDS's screens):
-- Default: answer in chat, in the user's language, built on the result's `overview`: the verdict first, then each fault with its exact code, what the part does, what VCDS's status words mean, and what to do. Mention `report_file` once: the full report, tidy, to open in a browser or print. It is filed in `car_folder` (one folder per car, named by model; index.html lists everything done to it): tell the user once where it is; vcds_session(action="cars", address=<folder name>) opens it for them. Its paths show the VIN masked: read a filed page with vcds_artifact(path=report_id). `since_last` / the overview's last line say which codes are new or gone since the last read of this car.
+- Default: answer in chat, in the user's language, built on the result's `overview`: the verdict first, then each fault with its exact code, what the part does, what VCDS's status words mean, and what to do. Mention `report_file` once: the full report, tidy, to open in a browser or print. It is filed in `car_folder` (one folder per car, named by model; index.html lists everything done to it): tell the user once where it is; vcds_session(action="cars", address=<folder name>) opens it for them. Its paths show the VIN masked: read a filed page with vcds_read(path=report_id). `since_last` / the overview's last line say which codes are new or gone since the last read of this car.
 - To let them see a module's fault codes in VCDS itself: vcds_session(action="show", address=<module>).
 - Errors: say in one plain sentence what happened and what the user must do (user_action), if anything. Never only the error code.
 
@@ -77,7 +77,7 @@ def _selector(v: Any) -> Any:
 Text = Annotated[str, BeforeValidator(_text)]
 Texts = Annotated[list[str], BeforeValidator(_listed)]
 Snapshot = Annotated[int | None, BeforeValidator(_snapshot)]
-Selector = Annotated[dict[str, str], BeforeValidator(_selector)]
+Selector = Annotated[dict[str, str | int | bool], BeforeValidator(_selector)]  # id is a number, include_hidden a bool
 SessionAction = Annotated[Literal["start", "attach", "stop", "back", "show", "hide", "full_access", "ask", "read_only", "show_vin",
                                   "hide_vin", "check_update", "cars"], BeforeValidator(_word)]
 ActAction = Annotated[Literal["click", "set_text", "select", "check", "key", "mouse", "close", "command"],

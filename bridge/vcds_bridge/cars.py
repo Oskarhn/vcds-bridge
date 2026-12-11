@@ -31,7 +31,6 @@ from pathlib import Path
 MARKER = ".vcds-car.json"
 DETAILS = "Technical details"
 UNKNOWN = "Car not identified yet"
-MAX_ENTRIES = 2000
 NL = "\n"
 LOCK_WAIT_S = 10.0   # another bridge filing into the same book (a second PC on a synced folder, a second install)
 LOCK_STALE_S = 60.0  # filing takes well under a second: an older lock is left by a crash
@@ -348,8 +347,13 @@ def _what(op: str, args: dict, res: dict) -> tuple[str, str] | None:
     a = str(res.get("address") or args.get("address") or args.get("module") or "")
     first = (res.get("overview") or "").splitlines()[0] if res.get("overview") else ""
     verdict = re.sub(r"^\*\*[^*]*:\*\*\s*", "", first).replace("**", "")
-    if res.get("ok") is False:
-        return None
+    if res.get("ok") is False:  # of failures, only writes are kept: what was tried on the car, and how it ended
+        if op not in ("change", "clear_codes") or (op == "change" and args.get("action") != "execute"):
+            return None
+        how = ("the module refused it" if res.get("error_code") == "rejected" else "nothing was sent"
+               if res.get("committed") is False else "may have reached the car, not confirmed")
+        title = f"Change {a}".strip() if op == "change" else f"Fault codes not cleared {a}"
+        return title, f"{res.get('error_code', 'error')}: {how}"
     if op == "autoscan" and not args.get("gateway_only"):
         return "Auto-Scan", verdict
     if op == "module" and args.get("action") == "faults":
@@ -368,6 +372,8 @@ def _what(op: str, args: dict, res: dict) -> tuple[str, str] | None:
 
 
 def file_result(cfg, op: str, args: dict, res: dict, vehicle: dict, meta: dict | None = None) -> dict:
+    if _what(op, args, res) is None:  # most calls (inspect, measuring) file nothing: never wait on the lock for them
+        return {}
     with book_lock(library_root(cfg)):
         return _file_result(cfg, op, args, res, vehicle, meta)
 
@@ -437,7 +443,7 @@ def _adopt(root: Path, folder: Path, session: str) -> None:
         if left:
             stuck.append(left)  # a file in use (open in a viewer) stays, and so does its line in that index
     data = _read_marker(folder) or {"name": folder.name, "entries": []}
-    data["entries"] = sorted([*(data.get("entries") or []), *moved], key=lambda e: e.get("t", ""))[-MAX_ENTRIES:]
+    data["entries"] = sorted([*(data.get("entries") or []), *moved], key=lambda e: e.get("t", ""))
     _write_marker(folder, data)
     (folder / "index.html").write_text(index_html(folder.name, data), encoding="utf-8")
     src["entries"] = sorted([*(e for e in src.get("entries") or [] if e.get("session") != session), *stuck],
@@ -494,7 +500,7 @@ def _add_entry(folder: Path, entry: dict, vehicle: dict, res: dict) -> None:
         data["chassis"] = vehicle["chassis"]
     if isinstance(res.get("mileage"), str):
         data["mileage"] = res["mileage"]
-    data["entries"] = [*(data.get("entries") or []), entry][-MAX_ENTRIES:]
+    data["entries"] = [*(data.get("entries") or []), entry]
     _write_marker(folder, data)
     page = index_html(folder.name, data)
     (folder / "index.html").write_text(page, encoding="utf-8")

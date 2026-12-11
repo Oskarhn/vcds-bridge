@@ -166,7 +166,7 @@ class Session(Lifecycle):
         self.events.append(entry)
         try:
             with (self.run_dir / "events.jsonl").open("a", encoding="utf-8") as f:
-                f.write(self.scrub(json.dumps(entry, ensure_ascii=False, default=str)) + "\n")
+                f.write(json.dumps(self.scrub(entry), ensure_ascii=False, default=str) + "\n")
         except OSError:
             pass
 
@@ -480,11 +480,18 @@ class Session(Lifecycle):
                 "risk": risk, "delivery": r.get("delivery", "sent"), **({"readback": r["readback"]} if "readback" in r else {}),
                 "now_active": act.summary() if act else None, "snapshot_id": self.generation}
 
-    def scrub(self, text: str) -> str:
-        """Text on its way to disk, with every Security Access code of this session masked."""
-        for code in getattr(self, "secrets", ()):
-            text = re.sub(rf"(?<![0-9A-Za-z]){re.escape(code)}(?![0-9A-Za-z])", "***", text)
-        return text
+    def scrub(self, obj):
+        """A record on its way to disk, with every Security Access code of this session masked in its text. Done
+        before serializing, so numbers (a mileage that happens to equal a code) and the JSON itself stay intact."""
+        if isinstance(obj, str):
+            for code in getattr(self, "secrets", ()):
+                obj = re.sub(rf"(?<![0-9A-Za-z]){re.escape(code)}(?![0-9A-Za-z])", "***", obj)
+            return obj
+        if isinstance(obj, dict):
+            return {k: self.scrub(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [self.scrub(v) for v in obj]
+        return obj
 
     def note_battery(self, vbat: float | None) -> None:
         """A battery reading of this car (Port Test, Auto-Scan), with when it was taken. Below 9 V the interface
@@ -513,8 +520,8 @@ class Session(Lifecycle):
     def journal(self, entry: dict) -> str | None:
         """Append one line to changes.jsonl and force it to disk. Returns the error instead of raising, so each
         caller decides; a write to the car never goes ahead without its record."""
-        line = self.scrub(json.dumps({"t": round(time.time(), 3), "session": self.id, **entry}, default=str,
-                                     ensure_ascii=False))
+        line = json.dumps(self.scrub({"t": round(time.time(), 3), "session": self.id, **entry}), default=str,
+                          ensure_ascii=False)
         try:
             with open(self.run_dir / "changes.jsonl", "a", encoding="utf-8") as f:
                 f.write(line + "\n")
@@ -543,7 +550,14 @@ class Session(Lifecycle):
                 raise BridgeError("unknown_outcome", "the row's checkbox did not take the new state", readback=r)
             return r
         if action == "select":
-            return self.call("select", hwnd=c.hwnd, index=int(args.get("index", 0)))
+            want = int(args.get("index", 0))
+            r = self.call("select", hwnd=c.hwnd, index=want)
+            got = r.get("selected")
+            # The helper reads the selection back. A list or combo box has one; a list view may hold others
+            # too, so there only "nothing selected" says the pick did not take.
+            if isinstance(got, int) and (got != want if c.kind in ("combobox", "listbox") else got < 0):
+                raise BridgeError("unknown_outcome", f"VCDS shows item {got} selected, not {want}", readback=r)
+            return {**r, "readback": {"selected": got}} if isinstance(got, int) else r
         if action == "key":
             return self.call("key", hwnd=c.hwnd, vk=int(args.get("vk", 13)))
         if action == "mouse":

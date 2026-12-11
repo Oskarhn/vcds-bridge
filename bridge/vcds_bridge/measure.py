@@ -449,8 +449,13 @@ def amv_select(sess: Session, channels: list[str]) -> dict:
     want = set()
     for key in channels:
         k = key.strip().lower()
-        hit = next((c for c in chans if c["loc"].lower() == k), None) or \
-            next((c for c in chans if c["name"].lower() == k), None)
+        hit = next((c for c in chans if c["loc"].lower() == k), None)
+        if hit is None:
+            named = [c for c in chans if c["name"].lower() == k]
+            if len(named) > 1:  # two channels with one name: picking the first would measure the wrong one
+                raise BridgeError("ambiguous_control", f"{len(named)} channels are named {key!r}; give the loc",
+                                  options=[f"{c['loc']} {c['name']}" for c in named])
+            hit = named[0] if named else None
         if hit is None:
             raise BridgeError("not_found", f"no channel {key!r}", options=[f"{c['loc']} {c['name']}" for c in chans][:60])
         want.add(hit["index"])
@@ -529,7 +534,9 @@ def measure_log(sess: Session, seconds: float = 10.0) -> dict:
         offset = 0
     whole = f.read_bytes()
     text = whole[offset:].decode("cp1252", errors="replace")  # VCDS writes ANSI
-    copy = sess.run_dir / f.name
+    copy, n = sess.run_dir / f.name, 2
+    while copy.exists():  # VCDS reuses a log's name when it appends: keep each read of it, not the last one only
+        copy, n = sess.run_dir / f"{f.stem}-{n}{f.suffix}", n + 1
     copy.write_text(text, encoding="utf-8")
     parsed = parse_measure_csv(text)
     if not parsed.get("ok", True) and offset:

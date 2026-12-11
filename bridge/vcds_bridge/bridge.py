@@ -152,6 +152,8 @@ class Bridge:
                                                     {"vcds_version": sess.vcds_version, "session": sess.id}))
                     except Exception as e:  # noqa: BLE001 - the car book is a courtesy; it must never cost the read
                         sess.log("car_book_failed", op=op, error=f"{type(e).__name__}: {e}")
+                        res["car_book_error"] = (f"not filed in the car book ({type(e).__name__}); the run "
+                                                 "folder still has it")  # the user must hear history was not kept
                     res = report.for_agent(op, res)
                 if mutating and sess and isinstance(res, dict):
                     if seen := sess.user_activity():
@@ -182,8 +184,17 @@ class Bridge:
             if isinstance(res, dict) and "ok" not in res:
                 res = {"ok": True, **res}
         except BridgeError as e:
-            if self.session:
-                self.session.log("error", op=op, code=e.code, message=e.message)
+            if sess := self.session:
+                sess.log("error", op=op, code=e.code, message=e.message)
+                if op == "clear_codes" or (op == "change" and args.get("action") == "execute"):
+                    try:  # a write that failed is part of the car's history too
+                        plan = self.book.plans.get(str(args.get("plan_id")))
+                        failed = {"ok": False, "error_code": e.code, "committed": e.details.get("committed"),
+                                  "address": args.get("address") or (plan.module if plan else None)}
+                        cars.file_result(self.cfg, op, args, failed, sess.vehicle,
+                                         {"vcds_version": sess.vcds_version, "session": sess.id})
+                    except Exception as fe:  # noqa: BLE001 - never hide the write's own error behind this one
+                        sess.log("car_book_failed", op=op, error=f"{type(fe).__name__}: {fe}")
             res = e.to_dict()
         except ValueError as e:
             res = BridgeError("bad_request", str(e)).to_dict()

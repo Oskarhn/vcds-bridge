@@ -154,7 +154,7 @@ def vehicle_identity(sess: Session, module: str | None = None) -> dict:
 
 # Ross-Tech: some adaptation channels reset or relearn several values at once. Only the picked channel's value is
 # kept for undoing, so the user must hear that before saying yes.
-WIDE_EFFECT_RE = re.compile(r"reset|all|zur.cksetz|alle|initiali[sz]|teach|anlern|relearn|delete|l.sch|clear|"
+WIDE_EFFECT_RE = re.compile(r"reset|\ball\b|zur.cksetz|\balle\b|initiali[sz]|teach|anlern|relearn|delete|l.sch|clear|"
                             r"r.initiali|effacer|restablec|borrar", re.I)
 WIDE_EFFECT_NOTE = ("This channel's name says it may reset or relearn several values at once; only this channel's "
                     "own value is kept for undoing, so the others cannot be put back by the bridge.")
@@ -170,6 +170,8 @@ def build_plan(sess: Session, kind: str, module: str | None, params: dict, expec
     if not module:
         raise BridgeError("bad_request", f"{kind} requires a module address")
     a = addr(module)
+    if kind == "security_access":  # a code sent as a number is still a code: text, so masking finds it on disk
+        params = {**params, "code": str(params["code"]).strip()}
     if kind == "adaptation" and WIDE_EFFECT_RE.search(str(params.get("channel", ""))):
         preconditions = [*preconditions, WIDE_EFFECT_NOTE]  # shown to the user with the plan, and in its digest
     return ChangePlan(kind=kind, module=a, vcds_function=CHANGE_KINDS[kind],
@@ -264,7 +266,7 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
                 sess.log("open_change_unmark_failed", plan_id=plan.plan_id, error=str(e))
         try:  # a record that cannot be written must not hide what happened to the car
             (sess.run_dir / f"change-{plan.plan_id}.json").write_text(
-                sess.scrub(json.dumps(rec, indent=2, default=str)), encoding="utf-8")
+                json.dumps(sess.scrub(rec), indent=2, default=str), encoding="utf-8")
         except OSError as e:
             sess.log("change_record_failed", plan_id=plan.plan_id, error=str(e))
     out = {"ok": True, "plan_id": plan.plan_id, "state": plan.state, "outcome": change_outcome(result),
@@ -330,7 +332,11 @@ def _settled(plan: ChangePlan, result: dict | None, err: BridgeError | None) -> 
         return False
     if plan.kind in ("coding", "adaptation"):
         return change_outcome(result) == "verified"
-    return True  # tests, basic settings, Security Access: their result says how they ended
+    if plan.kind == "output_test":  # a test VCDS does not show stopped may still be driving the part
+        return result.get("test_state") == "stopped"
+    if plan.kind == "basic_settings":  # only VCDS's own words say it ended (a closed screen or a timeout does not)
+        return not result.get("still_running") and bool(BS_DONE_RE.search(result.get("status_text") or ""))
+    return True  # Security Access: its result says how it ended
 
 
 def _keep_original(sess: Session, plan: ChangePlan, before: dict) -> None:

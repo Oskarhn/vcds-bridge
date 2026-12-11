@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import time
+import uuid
 from pathlib import Path
 
 
@@ -30,6 +31,7 @@ MARKER = ".vcds-car.json"
 DETAILS = "Technical details"
 UNKNOWN = "Car not identified yet"
 MAX_ENTRIES = 2000
+NL = "\n"
 
 WMI_MAKE = {"WVW": "VW", "WVG": "VW", "WV1": "VW", "WV2": "VW", "WV3": "VW", "3VW": "VW", "9BW": "VW",
             "1VW": "VW", "LFV": "VW", "LSV": "VW", "WAU": "Audi", "WUA": "Audi", "TRU": "Audi", "WA1": "Audi",
@@ -135,6 +137,117 @@ def _write_marker(folder: Path, data: dict) -> None:
     os.replace(tmp, folder / MARKER)
 
 
+def _id_of(data: dict) -> str | None:
+    i = str(data.get("id") or "")
+    return i if re.fullmatch(r"[0-9a-f]{10}", i) else None
+
+
+def car_id(folder: Path) -> str:
+    """A short random id for a car folder, kept in its marker, that an agent can name the folder by without
+    seeing the VIN. Not a hash of the VIN: a VIN's serial is short enough to find again by trying them all.
+    Called only while a result is filed (one op at a time). A marker that exists but cannot be read (locked by a
+    sync tool, half written) is never written over: that would lose the car's fingerprint and its list."""
+    data = _read_marker(folder)
+    if (i := _id_of(data)) is not None:
+        return i
+    if not data and (folder / MARKER).exists():
+        raise OSError(f"{folder / MARKER} cannot be read right now")
+    data = {**data, "id": uuid.uuid4().hex[:10]}
+    _write_marker(folder, data)
+    return data["id"]
+
+
+def inside(folder: Path, rel) -> Path | None:
+    """folder/rel when rel is a plain relative path that stays in folder, else None. Paths read from a marker
+    or sent by an agent are never trusted to stay put on their own ("../", an absolute path, a link)."""
+    if not isinstance(rel, str) or not rel.strip() or chr(0) in rel or Path(rel).is_absolute() \
+            or ".." in Path(rel).parts:
+        return None
+    try:
+        p = (folder / rel).resolve()
+    except (OSError, ValueError):
+        return None
+    return p if p.is_relative_to(folder.resolve()) else None
+
+
+DOC_RE = re.compile(r"book:([0-9a-f]{10})/(.+)")
+
+
+def doc_path(cfg, doc: str) -> Path | None:
+    """The local file behind a car-book document id ("book:<car id>/<file in that folder>"); None when the id
+    is not one. Raises not_found for an id that names no file."""
+    from .errors import BridgeError
+    m = DOC_RE.fullmatch(doc.strip())
+    if not m:
+        return None
+    root = library_root(cfg)
+    folder = next((mk.parent for mk in (_markers(root) if root.is_dir() else [])
+                   if _read_marker(mk.parent).get("id") == m.group(1)), None)
+    p = inside(folder, m.group(2)) if folder else None
+    if p is None or not p.is_file():
+        raise BridgeError("not_found", f"no car-book document {doc!r}")
+    return p
+
+
+def _read_in_full(m: dict) -> bool:
+    """Faults that are known for sure: a list read whole, or VCDS saying in words (or with a count of 0) that
+    there are none. An empty list for any other reason (a Malfunction status whose list did not parse, a scan
+    that ended early) is not "no faults", and comparing it would report repairs that never happened."""
+    if m.get("reachable") is False or m.get("complete") is False:
+        return False
+    if m.get("faults"):
+        return True
+    return bool(m.get("no_faults_reported")) or m.get("declared_count") == 0
+
+
+def fault_codes(op: str, res: dict) -> dict[str, list[str]] | None:
+    """{address: sorted fault codes} that a result read in full, for comparing with the next read of this car.
+    A module whose list was cut short or not read is left out: its absence would look like a repair."""
+    if op == "autoscan":
+        return {a: sorted(f.get("code", "") for f in m.get("faults") or [])
+                for a, m in (res.get("modules") or {}).items() if isinstance(m, dict) and _read_in_full(m)}
+    if op == "module" and isinstance(res.get("faults"), list) and res.get("address") and _read_in_full(res):
+        return {str(res["address"]): sorted(f.get("code", "") for f in res["faults"])}
+    return None
+
+
+def since_last(data: dict, now: dict[str, list[str]]) -> dict | None:
+    """What changed since the last read of the same modules in this car's book: codes that are new, codes that
+    are gone. None when no earlier read covers any of these modules."""
+    for e in reversed(data.get("entries") or []):
+        before = e.get("faults")
+        if not isinstance(before, dict):
+            continue
+        both = [a for a in now if a in before]
+        if not both:
+            continue
+        new = {a: c for a in both if (c := sorted(set(now[a]) - set(before[a])))}
+        gone = {a: c for a in both if (c := sorted(set(before[a]) - set(now[a])))}
+        return {"since": e.get("t"), "new": new, "gone": gone, "modules_compared": len(both)}
+    return None
+
+
+def since_last_line(d: dict) -> str:
+    if not d["new"] and not d["gone"]:
+        return f"Since the last read ({d['since']}): no change in the fault codes."
+    part = lambda x: "; ".join(f"{a}: {', '.join(c)}" for a, c in x.items())  # noqa: E731
+    bits = ([f"new {part(d['new'])}"] if d["new"] else []) + ([f"gone {part(d['gone'])}"] if d["gone"] else [])
+    return f"Since the last read ({d['since']}): " + " | ".join(bits) + "."
+
+
+def record_original(cfg, vehicle: dict, entry: dict) -> str:
+    """Keep a value the car had before a change, in the car's own folder: the runs folder is a work area, the
+    car book is the user's record. Flushed to disk before the change goes out. Returns its document id."""
+    folder = car_folder(library_root(cfg), vehicle)
+    (folder / DETAILS).mkdir(exist_ok=True)
+    line = json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), **entry}, ensure_ascii=False, default=str)
+    with open(folder / DETAILS / "original values.jsonl", "a", encoding="utf-8") as f:
+        f.write(line + NL)
+        f.flush()
+        os.fsync(f.fileno())
+    return f"book:{car_id(folder)}/{DETAILS}/original values.jsonl"
+
+
 def folder_name(vin: str, chassis: str | None) -> str:
     """'VW Passat 2012 - <VIN>': the model to find it by eye, the VIN to tell two of the same model apart."""
     return _safe(f"{car_name(vin, chassis)} - {vin.strip().upper()}")
@@ -220,7 +333,8 @@ def file_result(cfg, op: str, args: dict, res: dict, vehicle: dict, meta: dict |
     root = library_root(cfg)
     folder = car_folder(root, vehicle)
     stamp = time.strftime("%Y-%m-%d %H.%M")
-    out: dict = {"car_folder": str(folder)}
+    cid = car_id(folder)
+    out: dict = {"car_folder": str(folder), "car_id": cid}
     entry = {"t": time.strftime("%Y-%m-%d %H:%M"), "title": title, "result": verdict, "files": [],
              **({"session": meta["session"]} if meta and meta.get("session") else {})}
     if folder.name != UNKNOWN and entry.get("session"):
@@ -229,12 +343,20 @@ def file_result(cfg, op: str, args: dict, res: dict, vehicle: dict, meta: dict |
         except OSError as e:  # what could not move stays where it was; this result is still filed below
             out["car_book_notice"] = (f"Earlier files of this session could not all move from {UNKNOWN!r} into "
                                       f"the car's folder ({type(e).__name__}); they are still there.")
+    codes = fault_codes(op, res)
+    if codes is not None and folder.name != UNKNOWN:  # an unidentified folder mixes cars: nothing to compare
+        entry["faults"] = codes
+        if (d := since_last(_read_marker(folder), codes)) is not None:
+            res["since_last"] = out["since_last"] = d
+            if res.get("overview"):
+                res["overview"] = out["overview"] = res["overview"] + NL + NL + since_last_line(d)
     src = res.get("report_file")
     if isinstance(src, str) and Path(src).is_file():
         from . import report  # the page again, with the VIN, as the run folder's copy may be masked
         dest = _unique(folder / _safe(f"{stamp} {title}.html"))
         dest.write_text(report.html_report(op, args, res, dict(meta or {})), encoding="utf-8")
         out["report_file"] = str(dest)
+        out["report_id"] = f"book:{cid}/{dest.name}"
         entry["report"] = dest.name
     keys = ("raw_file", "screenshot", "record_file") + (("path",) if op == "screenshot" else ())
     for key in keys:
@@ -281,12 +403,13 @@ def _move_entry(unknown: Path, folder: Path, e: dict) -> tuple[dict | None, dict
     left.pop("report", None)
     names = ([("report", e["report"])] if e.get("report") else []) + [("file", f) for f in e.get("files") or []]
     for kind, rel in names:
-        if not (unknown / rel).is_file():
+        src = inside(unknown, rel)  # the marker is a file on disk: a "../" in it must not move other files
+        if src is None or not src.is_file():
             continue
         dest = _unique(folder / rel) if kind == "report" else _unique(folder / DETAILS / Path(rel).name)
         try:
             dest.parent.mkdir(exist_ok=True)
-            (unknown / rel).replace(dest)
+            src.replace(dest)
         except OSError:
             if kind == "report":
                 left["report"] = rel
@@ -363,6 +486,7 @@ def list_cars(cfg) -> list[dict]:
     for marker in _markers(root) if root.is_dir() else []:
         d = _read_marker(marker.parent)
         last = (d.get("entries") or [{}])[-1]
-        cars.append({"name": marker.parent.name, "folder": str(marker.parent), "chassis": d.get("chassis"),
+        cars.append({"name": marker.parent.name, "id": _id_of(d), "folder": str(marker.parent),
+                     "chassis": d.get("chassis"),
                      "entries": len(d.get("entries") or []), "last": last.get("t"), "last_what": last.get("title")})
     return cars

@@ -109,9 +109,14 @@ def test_the_change_is_journaled_before_it_reaches_the_car(make_bridge):
             super().append(x)
     b.vcds.commits = Watch()
     r = _code(b)
-    assert r["ok"] and '"stage": "intent"' in seen[0]
+    # Review 2026-12-11: the intent, the original value and the press itself are all on disk before VCDS commits.
+    assert r["ok"] and all(f'"stage": "{st}"' in seen[0] for st in ("intent", "original", "press"))
     lines = [json.loads(x) for x in (b.session.run_dir / "changes.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert [x["stage"] for x in lines] == ["intent", "executed"] and lines[1]["outcome"] == "verified"
+    assert [x["stage"] for x in lines] == ["intent", "original", "press", "executed"]
+    assert lines[1]["before"]["coding_screen_text"] and lines[-1]["outcome"] == "verified"
+    assert r["before"]["original_id"].startswith("book:")
+    kept = b.handle("artifact", {"path": r["before"]["original_id"]})  # the car book keeps it, by id
+    assert '"stage": "original"' in kept["lines"][0]
 
 
 def _output_test(b):

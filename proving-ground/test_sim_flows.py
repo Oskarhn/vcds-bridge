@@ -67,6 +67,19 @@ def test_autoscan_saves_verifies_and_parses(make_bridge):
     assert "screen_lines" not in r  # bookkeeping stays out of a good answer
 
 
+def test_autoscan_keeps_a_cut_short_fault_list_visible(make_bridge):
+    # Review 2026-12-11: scan.py dropped the declared count, so 3 of 5 read faults looked like 3 faults.
+    from vcds_bridge.report import autoscan_overview, module_state
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["modules"]["01"]["faults"] = "5 Faults Found:\n" + "".join(
+        f"0{n}123 - Sensor {n}\n            008 - Implausible Signal - Intermittent\n" for n in range(3))
+    r = make_bridge(sc).handle("autoscan", {})
+    m = r["modules"]["01"]
+    assert (m["fault_count"], m["declared_count"], m["complete"]) == (3, 5, False)
+    assert module_state(m) == "partial"
+    assert "3 of 5 (list cut short)" in autoscan_overview(r)
+
+
 def test_read_faults_with_freeze_frame(make_bridge):
     b = make_bridge()
     r = b.handle("module", {"action": "faults", "address": "53"})

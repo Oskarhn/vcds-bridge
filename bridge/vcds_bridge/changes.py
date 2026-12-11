@@ -5,11 +5,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import time
 
-from . import config
+from . import cars, config
 from .approval import CHANGE_KINDS, ApprovalBook, ChangePlan
 from .config import pause
 from .errors import BridgeError
@@ -160,18 +159,44 @@ def build_plan(sess: Session, kind: str, module: str | None, params: dict, expec
                       vehicle=vehicle_identity(sess, a))
 
 
+def prepare_plan(sess: Session, kind: str, module: str | None, params: dict, expected_effect: str,
+                 preconditions: list[str]) -> ChangePlan:
+    """A plan carries the module's part number, so execute can check it is still the same module. When that
+    module is not open, it is opened (a read) to learn it."""
+    plan = build_plan(sess, kind, module, params, expected_effect, preconditions)  # bad requests open nothing
+    if not _module_open(sess, plan.module):
+        sess.raise_if_read_only()
+        open_module(sess, plan.module)
+        plan = build_plan(sess, kind, module, params, expected_effect, preconditions)
+    return plan
+
+
+def _module_open(sess: Session, module: str) -> bool:
+    """Its controller screen is on show now. current_module alone is what was read last, which may be from
+    before a Back, another module or another car."""
+    sess.snapshot()
+    return sess.find("controller") is not None and (sess.current_module or {}).get("address") == module
+
+
 def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: bool) -> dict:
+    sess.raise_if_read_only()
     current = build_plan(sess, plan.kind, plan.module, plan.params, plan.expected_effect, plan.preconditions)
     current.plan_id = plan.plan_id
+    if not _module_open(sess, plan.module):
+        # The module is not open now, so its part number cannot be read here; it is checked once it is open
+        # (_recheck_identity), together with the VIN.
+        current.vehicle = {**current.vehicle, "part_no": (plan.vehicle or {}).get("part_no")}
     book.check(plan, current)
     if not consent:
         raise BridgeError("approval_required", "ask the user in chat before running this change",
                           plan_id=plan.plan_id, summary=plan.describe())
-    plan.state = "approved"
-    before, result, err_info = {}, None, None
     # Write-ahead: the intent is on disk (flushed) before anything reaches the car, so a crash, a lost power or a
-    # full disk later still leaves a record that this change may have happened.
-    journal_error = _journal(sess, {"stage": "intent", "plan": plan.public()})
+    # full disk later still leaves a record that this change may have happened. No record, no change.
+    if err := sess.journal({"stage": "intent", "plan": plan.public()}):
+        raise BridgeError("journal_failed", f"{err}; nothing was sent to the car", committed=False,
+                          plan_id=plan.plan_id)
+    plan.state = "approved"
+    before, result, err_info, journal_error = {}, None, None, None
     try:
         result = _run_change(sess, plan, before)
         plan.state = "executed"
@@ -189,8 +214,8 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
         rec = {"plan": plan.public(), "before": before, "result": result}
         if err_info:
             rec["error"] = err_info
-        _journal(sess, {"stage": plan.state, "plan_id": plan.plan_id, "outcome": change_outcome(result),
-                        "error": err_info, "before": before, "result": result})
+        journal_error = sess.journal({"stage": plan.state, "plan_id": plan.plan_id, "outcome": change_outcome(result),
+                                      "error": err_info, "before": before, "result": result})
         try:  # a record that cannot be written must not hide what happened to the car
             (sess.run_dir / f"change-{plan.plan_id}.json").write_text(
                 json.dumps(rec, indent=2, default=str), encoding="utf-8")
@@ -208,19 +233,41 @@ def execute_plan(sess: Session, book: ApprovalBook, plan: ChangePlan, consent: b
     return out
 
 
-def _journal(sess: Session, entry: dict) -> str | None:
-    """Append one line to changes.jsonl and force it to disk. Returns the error instead of raising: the user
-    decides about their car, so a disk that cannot take the record is reported, not a reason to refuse."""
-    line = json.dumps({"t": round(time.time(), 3), "session": sess.id, **entry}, default=str, ensure_ascii=False)
-    try:
-        with open(sess.run_dir / "changes.jsonl", "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-    except OSError as e:
-        sess.log("journal_failed", error=str(e))
-        return f"the change journal could not be written: {e.strerror or e}"
-    return None
+def _recheck_identity(sess: Session, plan: ChangePlan, live_fields: dict) -> None:
+    """After the walk to the module, the car and the module must still be the ones the user said yes to. VCDS can
+    show a VIN or a part number on the way that the plan did not have, or another one: the plan is then no longer
+    what was approved, and a new one is needed."""
+    planned = plan.vehicle or {}
+    now = {"vin_hash": vehicle_identity(sess)["vin_hash"],
+           "part_no": live_fields.get("VAG Number") or live_fields.get("Part No")}
+    same = lambda a, b: (str(a or "").strip().lower() or None) == (str(b or "").strip().lower() or None)  # noqa: E731
+    changed = {k: {"planned": planned.get(k), "now": now[k]} for k in now if not same(planned.get(k), now[k])}
+    if changed:
+        first_vin = "vin_hash" in changed and not planned.get("vin_hash")
+        raise BridgeError("approval_invalidated", "the car or the module is not the one in the plan; prepare a new "
+                          "plan", changed=changed, **({"next_step": (
+                              "VCDS showed the VIN only on the way to the module (it shows it from the second "
+                              "time its module list opens). Prepare the plan again: it now carries the VIN. Show "
+                              "the user the new plan.")} if first_vin else {}))
+
+
+def _keep_original(sess: Session, plan: ChangePlan, before: dict) -> None:
+    """The value the car had, on disk in two places before anything is sent: the session's change journal and
+    the car's folder in the car book, which outlives the runs folder. Either failing stops the change."""
+    entry = {"stage": "original", "plan_id": plan.plan_id, "kind": plan.kind, "module": plan.module,
+             "params": plan.params, "before": {k: v for k, v in before.items() if k != "original_id"}}
+    err = sess.journal(entry)
+    if err is None:
+        try:
+            before["original_id"] = cars.record_original(sess.cfg, sess.vehicle or {}, entry)
+        except Exception as e:  # noqa: BLE001 - any failure here means no record, so no change
+            err = f"the car book could not keep the original value: {getattr(e, 'strerror', None) or e}"
+    if err:
+        try:  # the new value is typed in but not sent: leave the screen, so no later press can send it
+            go_main(sess, fresh=True)
+        except BridgeError:
+            pass
+        raise BridgeError("journal_failed", f"{err}; nothing was sent to the car", committed=False)
 
 
 def change_outcome(result: dict | None) -> str:
@@ -321,11 +368,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
     _to_controller(sess, plan.module)
     ctl = sess.find("controller")
     live_fields = controller_info(ctl)["controller_fields"] if ctl else {}
-    expected_pn = (plan.vehicle or {}).get("part_no")
-    actual_pn = live_fields.get("VAG Number") or live_fields.get("Part No")
-    if expected_pn and (not actual_pn or actual_pn.strip().lower() != expected_pn.strip().lower()):
-        raise BridgeError("approval_invalidated",
-                          f"controller part number changed ({expected_pn!r} -> {actual_pn!r}); prepare a new plan")
+    _recheck_identity(sess, plan, live_fields)
     if plan.kind == "coding":
         before["controller"] = getattr(sess, "current_module", {})
         _press_function(sess, "Coding - 07", plan.module, settle=0)
@@ -336,6 +379,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
         hint = ("new coding" if any("new coding" in _field_hint_text(scr, e) for e in edits)
                 else ("coding" if len(edits) > 1 else None))
         _set_field(sess, scr.screen_id, str(p["new_coding"]), context_hint=hint)
+        _keep_original(sess, plan, before)
         committed[0] = True
         sess.press("Do It!", screen=scr.screen_id, approved=True, settle=2.0, fresh=True)
         result = _after_commit(sess)
@@ -388,6 +432,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
             commit_btn = str(p.get("commit_button", "Do It!" if uds else "Save"))
             if commit_btn.lower() not in COMMIT_ALLOWED:
                 raise BridgeError("bad_request", f"commit_button must be one of {sorted(COMMIT_ALLOWED)}")
+            _keep_original(sess, plan, before)
             if uds:
                 committed[0] = True
                 sess.press(commit_btn, screen="adaptation", approved=True, settle=2.0, fresh=True)

@@ -1,9 +1,42 @@
 import json
 from pathlib import Path
 
-from vcds_bridge.parsers import parse_autoscan, parse_faults, parse_measure_csv, parse_port_test
+import pytest
+
+from vcds_bridge.parsers import (_power_lost, battery_assessment, parse_autoscan, parse_faults, parse_measure_csv,
+                                 parse_port_test)
 
 FIX = Path(__file__).parent / "fixtures"
+
+
+# Mutation testing 2026-12-11 (mutmut on parsers.py): the battery and power-loss thresholds survived every
+# mutant (< vs <=, 9.0 vs 10.0). Each edge is pinned here, on both sides.
+@pytest.mark.parametrize("vbat,state", [(None, None), (8.99, None), (9.0, "very_low"), (11.49, "very_low"),
+                                        (11.5, "low"), (11.99, "low"), (12.0, "ok"), (14.4, "ok")])
+def test_battery_state_at_each_threshold(vbat, state):
+    r = battery_assessment(vbat)
+    assert r.get("battery") == state
+    if state in ("low", "very_low"):
+        assert f"{vbat:.1f} V" in r["battery_note"]
+    assert ("charger" in r.get("battery_note", "")) == (state in ("low", "very_low"))
+
+
+@pytest.mark.parametrize("start,end,line,cause", [
+    (13.8, 0.0, "VBatt start/end: 13.8V/0.0V. VIgn 0.0V", "lost the car"),
+    (13.8, 8.99, "VBatt start/end: 13.8V/8.99V", "lost the car"),
+    (13.8, 9.0, "VBatt start/end: 13.8V/9.0V", None),
+    (9.0, 0.0, "VBatt start/end: 9.0V/0.0V", "lost the car"),
+    (8.99, 0.0, "VBatt start/end: 8.99V/0.0V", None),
+    (13.8, 13.6, "VBatt start/end: 13.8V/13.6V. VIgn 8.9V", "ignition was off"),
+    (13.8, 13.6, "VBatt start/end: 13.8V/13.6V. VIgn: 9.0V", None),
+    (8.9, 13.6, "VBatt start/end: 8.9V/13.6V. VIgn 0.0V", None),
+    (None, 0.0, "VBatt start/end: ?/0.0V", None),
+])
+def test_power_lost_only_when_it_really_went(start, end, line, cause):
+    r = _power_lost(start, end, line)
+    assert bool(r) == bool(cause)
+    if cause:
+        assert r["power_lost"] is True and cause in r["power_note"] and "scan again" in r["power_note"]
 
 
 def test_port_test_real_dialog_without_car():

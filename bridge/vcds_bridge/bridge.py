@@ -32,6 +32,8 @@ FULL_ACCESS_TEXT = (
 WATCH_TEXT = {True: "\n\nVCDS stays on your screen, so you can watch every click it makes. Tell the agent to hide it "
                     "whenever you like.",
               False: "\n\nVCDS runs out of sight now. Tell the agent to show it if you want to watch every click."}
+READ_ONLY_OFF_TEXT = ("The agent asks to leave read-only mode. Yes lets it change your car again (it still asks "
+                      "you in chat before each change, unless you give it full access). No keeps it read-only.")
 RECENT_S = 20.0  # an agent that acted this recently is mid-task, even if it holds no lease (CLI agents)
 LONG_OP_S = 30.0  # a job this long, with VCDS out of sight, ends with a desktop notice
 LONG_OP_NAMES = {"autoscan": "Auto-Scan", "measure": "Measuring", "module": "Module read",
@@ -62,6 +64,9 @@ class Bridge:
         self.session: Session | None = None
         self.lease: dict | None = None
         self.helper_factory = helper_factory
+        # Read-only outlives sessions: a stop/start, a hand-over to the user or a VCDS that died must not lift it.
+        # Only a yes in the desktop dialog does (op_access).
+        self.read_only = bool(self.cfg.read_only)
         self.sim = None
         if self.cfg.backend == "sim" and helper_factory is None:
             from .sim import FakeHelper, FakeVcds, load_scenario
@@ -270,7 +275,7 @@ class Bridge:
         s.stop()
         self.session = None
         self.lease = None
-        new = Session(self.cfg, helper=self.helper_factory() if self.helper_factory else None)
+        new = self._make_session()
         new.focus_back = False  # they asked for VCDS: let it come to the front
         try:
             new.start(visible=True)
@@ -280,10 +285,16 @@ class Bridge:
         self.session = new
         return True
 
+    def _make_session(self) -> Session:
+        s = Session(self.cfg, helper=self.helper_factory() if self.helper_factory else None)
+        if self.read_only:
+            s.access = "read_only"
+        return s
+
     def _open_session(self, begin, *, focus_back: bool = True) -> tuple[Session, dict]:
         """Make a new session and run `begin(session)`. Registered while it starts, so an emergency stop in that
         time stops it too; it becomes self.session only if no stop came in between."""
-        s = Session(self.cfg, helper=self.helper_factory() if self.helper_factory else None)
+        s = self._make_session()
         s.focus_back = focus_back
         with self._lease_lock:
             epoch0 = self._stop_epoch
@@ -473,14 +484,22 @@ class Bridge:
 
     def op_access(self, mode: str) -> dict:
         """'full': the agent writes without asking, after one yes in a dialog on the user's desktop.
-        'ask': back to asking in chat before every write (no dialog needed to give rights back)."""
+        'ask': back to asking in chat before every write (no dialog needed to give rights back).
+        'read_only': nothing that can change the car is sent. The agent can turn it on; only the user, in the
+        desktop dialog, can turn it off again, so it holds even against an agent that passes user_confirmed."""
         s = self._sess()
+        if mode not in ("full", "ask", "read_only"):
+            raise BridgeError("bad_request", "mode must be full, ask or read_only")
+        if self.read_only and mode != "read_only":
+            if not self.book.approver.ask("VCDS bridge: allow changes", READ_ONLY_OFF_TEXT,
+                                          ok="Allow changes", cancel="Stay read-only"):
+                raise BridgeError("approval_denied", "the user kept the session read-only")
+            s.log("access", mode=mode, from_mode="read_only")
+        self.read_only = mode == "read_only"
         if mode == "full" and s.access != "full":
             if not self.book.approver.ask("VCDS bridge: full access", FULL_ACCESS_TEXT + WATCH_TEXT[bool(s.visible)]):
                 raise BridgeError("approval_denied", "the user did not give full access; keep asking before writes")
             s.log("access", mode="full")
-        elif mode not in ("full", "ask"):
-            raise BridgeError("bad_request", "mode must be full or ask")
         s.access = mode
         return {"access": mode}
 
@@ -683,6 +702,7 @@ class Bridge:
         raise BridgeError("bad_request", "action must be blocks|channels|select|snapshot|log")
 
     def op_clear_codes(self, address: str, user_confirmed: bool = False) -> dict:
+        self._sess().raise_if_read_only()
         return flows.clear_codes(self._sess(), address, self._consent(user_confirmed))
 
     def op_change(self, action: str, kind: str | None = None, module: str | None = None,
@@ -690,8 +710,8 @@ class Bridge:
                   plan_id: str | None = None, user_confirmed: bool = False) -> dict:
         s = self._sess()
         if action == "prepare":
-            plan = self.book.add(flows.build_plan(s, kind, module, params or {}, expected_effect,
-                                                  preconditions or []))
+            plan = self.book.add(flows.prepare_plan(s, kind, module, params or {}, expected_effect,
+                                                    preconditions or []))
             ask = s.access != "full"
             return {"plan": plan.public(), "access": s.access,
                     "next_step": ("Show this plan to the user in chat and ask; if they say yes, call execute with "
@@ -708,6 +728,8 @@ class Bridge:
                 or isinstance(offset, bool) or not isinstance(offset, int) or offset < 0
                 or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000):
             raise BridgeError("bad_request", "path must be a string, offset >= 0, and limit 1..1000")
+        if (book := cars.doc_path(self.cfg, path)) is not None:  # "book:<car id>/<file>": the car book
+            return _page(book, path, offset, limit)
         p = Path(path).resolve()
         roots = [Path(self.cfg.runs_dir).resolve()]
         if self.cfg.vcds_dir():
@@ -717,10 +739,14 @@ class Bridge:
             raise BridgeError("bad_request", "artifacts are limited to the runs folder and VCDS Logs/Scans")
         if not p.is_file():
             raise BridgeError("not_found", f"artifact not found: {p}")
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-        page = lines[offset: offset + limit]
-        return {"path": str(p), "total_lines": len(lines), "offset": offset, "lines": page,
-                "next_offset": offset + len(page) if offset + len(page) < len(lines) else None}
+        return _page(p, str(p), offset, limit)
+
+
+def _page(p: Path, name: str, offset: int, limit: int) -> dict:
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    page = lines[offset: offset + limit]
+    return {"path": name, "total_lines": len(lines), "offset": offset, "lines": page,
+            "next_offset": offset + len(page) if offset + len(page) < len(lines) else None}
 
 
 def dumps(obj) -> str:

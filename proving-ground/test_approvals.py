@@ -84,7 +84,8 @@ def test_full_access_ends_with_the_session(make_bridge):
 def test_changed_vehicle_state_invalidates(make_bridge, kind):
     b = make_bridge()
     plan = prepare(b, kind, CASES[kind][0])
-    b.handle("autoscan", {})  # VIN now known: vehicle identity differs from the plan
+    b.vcds.sc["vin"] = b.vcds.sc["vin"][:-1] + ("8" if b.vcds.sc["vin"][-1] != "8" else "9")  # another car
+    b.handle("autoscan", {})  # the scan learns the new VIN: vehicle identity differs from the plan
     r = execute(b, plan, user_confirmed=True)
     assert r["error"] == "approval_invalidated" and "vehicle" in r["changed"]
     assert b.vcds.commits == []

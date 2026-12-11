@@ -31,6 +31,8 @@ NEXT_STEPS = {
     "vcds_exited": "VCDS is no longer running (closed by the user, crashed or killed). Call vcds_session(action='start'); it opens VCDS again or attaches to one the user opened. Anything that was in progress has an unknown outcome: read before you change.",
     "internal_error":"Unexpected error inside vcds-bridge. Inspect the current screen before retrying.",
     "bad_request": "Check the arguments.",
+    "journal_failed": "The bridge could not save its record of this change (full disk, or a folder it cannot write), so nothing was sent to the car. Tell the user; free space or fix the folder, then try again.",
+    "read_only": "This session is read-only: nothing that can change the car is sent. Only the user can lift it, by a yes in the desktop dialog that vcds_session(action='ask') opens.",
     "window_hidden": "VCDS still runs, but another program hid its window from the user's screen. Ask the user which tool hides windows and to close it; vcds_session(action='show') opens VCDS on screen again.",
     "window_minimized": "The user minimised VCDS. Everything except the picture still works (vcds_inspect gives the screen's text). If they want a screenshot, ask them to restore the VCDS window; do not do it for them.",
     "helper_missing": "vcdshelper.exe, the bridge's own small program, is gone; antivirus often moves it to quarantine. Show the user user_action. Nothing was started.",

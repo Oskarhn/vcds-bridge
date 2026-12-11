@@ -98,5 +98,6 @@ from .changes import (  # noqa: F401
     change_outcome,
     clear_codes,
     execute_plan,
+    prepare_plan,
     vehicle_identity,
 )

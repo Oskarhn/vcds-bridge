@@ -5,6 +5,8 @@ guessing, and never invents values.
 """
 from __future__ import annotations
 
+from typing import TypedDict
+
 from collections import Counter
 import csv
 import io
@@ -183,6 +185,23 @@ def parse_faults(text: str) -> dict:
     complete = declared is None or declared == len(faults)
     return {"declared_count": declared, "faults": faults, "parsed_count": len(faults),
             "no_faults_reported": no_faults and not faults, "complete": complete}
+
+
+class FaultFields(TypedDict):
+    """A fault list as it travels from parser to scan, answer, report and car book."""
+    faults: list[dict]
+    fault_count: int  # how many came through
+    declared_count: int | None  # how many VCDS said the module holds (None: it did not say)
+    complete: bool  # fault_count == declared_count, or VCDS gave no count
+    no_faults_reported: bool  # VCDS said in words that there are none
+
+
+def fault_fields(parsed: dict) -> FaultFields:
+    """The one shape a fault list keeps from parser to report: the faults, how many VCDS said it holds, how many
+    came through, and whether that is all of them. A module that reads 3 of 5 must never pass as one with 3."""
+    return {"faults": parsed["faults"], "fault_count": parsed["parsed_count"],
+            "declared_count": parsed["declared_count"], "complete": parsed["complete"],
+            "no_faults_reported": parsed["no_faults_reported"]}
 
 # ---------------------------------------------------------------- auto-scan
 

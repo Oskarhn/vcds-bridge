@@ -110,8 +110,8 @@ def module_state(m: dict) -> str:
     not_reachable / no_status (the scan gave this module no status, e.g. it ended early) / ok (VCDS said OK)."""
     if not _reachable(m):
         return "not_reachable"
-    detail = m.get("faults") if isinstance(m.get("faults"), dict) else {}
-    declared = detail.get("declared_count") or m.get("fault_count_declared")
+    detail = m.get("faults") if isinstance(m.get("faults"), dict) else m  # parsed module, or parsers.fault_fields
+    declared = detail.get("declared_count")
     found = _faults_of(m)
     if found:
         return "partial" if (detail.get("complete") is False or (declared and declared > len(found))) else "faults"
@@ -119,6 +119,15 @@ def module_state(m: dict) -> str:
     if status.startswith("malfunction") or (declared or 0) > 0:
         return "faults_not_read"
     return "ok" if status.startswith("ok") else "no_status"
+
+
+def _fault_count_text(m: dict, state: str) -> str:
+    n = len(_faults_of(m))
+    if state != "partial":
+        return str(n)
+    detail = m.get("faults") if isinstance(m.get("faults"), dict) else m
+    declared = detail.get("declared_count")
+    return f"{n} of {declared} (list cut short)" if declared else f"{n} (list cut short)"
 
 
 def autoscan_overview(res: dict) -> str:
@@ -145,7 +154,7 @@ def autoscan_overview(res: dict) -> str:
         return f"{a} {_short(mods[a].get('name', ''))}" if a in mods else a
     if faulty:
         lines += ["", "| Module | Faults |", "| --- | --- |",
-                  *(f"| {name(a)} | {len(_faults_of(m))}{' (list cut short)' * (state[a] == 'partial')} |"
+                  *(f"| {name(a)} | {_fault_count_text(m, state[a])} |"
                     for a, m in faulty.items()), ""]
     for st in ("faults_not_read", "no_status", "not_reachable", "ok"):
         group = [a for a in mods if state[a] == st]
@@ -269,8 +278,8 @@ def _module_rows(mods: dict) -> str:
     out = []
     for a, m in mods.items():
         n, st = len(_faults_of(m)), module_state(m)
-        state = (f"<b>{_plural(n, 'fault')}</b>" + (" <span class=warn>(list cut short)</span>" if st == "partial" else "")
-                 if st in ("faults", "partial") else
+        state = (f"<b>{_plural(n, 'fault')}</b>" if st == "faults" else
+                 f"<b>{_e(_fault_count_text(m, st))}</b>" if st == "partial" else
                  f"<span class={'ok' if st == 'ok' else 'warn'}>{_e(STATE_TEXT[st])}</span>")
         ident = m.get("identification") or {}
         part = ident.get("Part No SW") or ident.get("Part No") or ""
@@ -288,6 +297,9 @@ def html_report(op: str, args: dict, res: dict, meta: dict) -> str:
     verdict = _e(re.sub(r"^\*\*[^*]*:\*\*\s*", "", first[0]).replace("**", "")) if first else ""
     bad = bool(_faults_of(res)) or any(_faults_of(m) for m in (res.get("modules") or {}).values())
     body = [head, f"<div class='verdict{' bad' if bad else ''}'>{verdict}</div>"]
+    if isinstance(res.get("since_last"), dict):  # set by the car book (cars.since_last) before this page is made
+        from .cars import since_last_line
+        body.append(f"<p class=warn>{_e(since_last_line(res['since_last']))}</p>")
     if op == "autoscan":
         mods = _all_modules(res)
         body += ["<h2>Modules</h2>", _module_rows(mods)]

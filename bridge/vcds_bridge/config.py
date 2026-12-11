@@ -69,6 +69,7 @@ class Config:
     backend: str = "wine"  # wine | native | sim
     library_dir: str | None = None  # the car book; None means <Documents>/VCDS Bridge
     visible: bool = True  # VCDS on the user's screen, so they can follow every click; False runs it out of sight
+    read_only: bool = False  # sessions start read-only: nothing that can change the car is sent
     wine_audio: bool = False  # VCDS needs no sound; Wine's audio drivers can grab or reconfigure the PC's sound
     warnings: list[str] = field(default_factory=list)  # settings that were wrong and what the bridge did instead
 
@@ -278,7 +279,7 @@ def _config_file() -> Path:
 
 _TRUE = ("1", "true", "yes", "on")
 _FALSE = ("0", "false", "no", "off", "")
-_BOOL_KEYS = ("visible", "wine_audio")
+_BOOL_KEYS = ("visible", "wine_audio", "read_only")
 _STR_KEYS = ("wine", "wineprefix", "wineserver", "winearch", "vcds_exe", "helper_exe", "xvfb", "runs_dir", "backend",
              "library_dir")
 
@@ -339,7 +340,8 @@ def load_config() -> Config:
     for env, attr in env_map.items():
         if os.environ.get(env):
             setattr(cfg, attr, os.environ[env])
-    for env, attr in (("VCDS_BRIDGE_VISIBLE", "visible"), ("VCDS_BRIDGE_WINE_AUDIO", "wine_audio")):
+    for env, attr in (("VCDS_BRIDGE_VISIBLE", "visible"), ("VCDS_BRIDGE_WINE_AUDIO", "wine_audio"),
+                      ("VCDS_BRIDGE_READ_ONLY", "read_only")):
         if os.environ.get(env):
             setattr(cfg, attr, os.environ[env].strip().lower() in _TRUE)
     if cfg.backend not in ("wine", "native", "sim"):

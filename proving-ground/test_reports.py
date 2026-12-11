@@ -60,7 +60,8 @@ def test_scans_and_fault_reads_come_with_overview_and_report(make_bridge):
     assert scan["overview"].startswith("**Auto-Scan:** 5 modules, 1 fault in 1 module")
     assert Path(scan["report_file"]).read_text(encoding="utf-8").startswith("<!doctype html>")
     faults = b.handle("module", {"action": "faults", "address": "01"})
-    assert faults["overview"] == "**01 Engine:** no fault codes stored." and faults["report_file"]
+    assert faults["overview"].startswith("**01 Engine:** no fault codes stored.") and faults["report_file"]
+    assert faults["since_last"]["new"] == {} and "no change" in faults["overview"]  # compared with the scan
     assert "overview" not in b.handle("inspect", {})
     assert "overview" not in b.handle("clear_codes", {"address": "53"})  # an error gets no overview
 

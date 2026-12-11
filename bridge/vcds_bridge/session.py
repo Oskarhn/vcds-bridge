@@ -63,7 +63,9 @@ class Session(Lifecycle):
     def __init__(self, cfg: Config, helper=None):
         self.cfg = cfg
         self.id = uuid.uuid4().hex[:12]
-        self.access = "ask"  # "full" only after the user said yes in the desktop dialog (Bridge.op_access)
+        # "full" only after the user said yes in the desktop dialog (Bridge.op_access); "read_only" sends nothing
+        # that can change the car, and only that dialog lifts it
+        self.access = "read_only" if cfg.read_only else "ask"
         self.redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"  # local files keep VIN; MCP masks by default
         self.vcds_version: str | None = None
         self.non_english_ui: bool = False
@@ -117,24 +119,31 @@ class Session(Lifecycle):
         stamp = time.strftime("%Y%m%d-%H%M%S")
         try:
             d = root / stamp / self.id
+            self._own_dirs = [x for x in (d.parent, d) if not x.exists()]  # only what this session makes
             d.mkdir(parents=True, exist_ok=True)
             probe = d / ".write-test"
             probe.write_bytes(b"")
             probe.unlink()
         except OSError as e:
             import tempfile
-            # mkdtemp: a fresh folder only this user can open (a shared /tmp cannot be pre-seeded with a link)
+            # mkdtemp: a fresh folder only this user can open (a shared /tmp cannot be pre-seeded with a link).
+            # Its parent is the system temp folder, which is never ours to change.
             d = Path(tempfile.mkdtemp(prefix=f"vcds-bridge-runs-{stamp}-"))
+            self._own_dirs = [d]
             self.runs_fallback = f"{root} cannot be written ({e.strerror or e}); this session saves to {d}"
         self._run_dir = d
         self._private_run_dir()
         return d
 
     def _private_run_dir(self) -> None:
-        if os.name != "nt":
+        """Owner-only rights, on folders this session made and this user owns: never on the runs folder the user
+        picked, and never on /tmp (as root, a chmod there would break every other user's programs)."""
+        if os.name == "nt":
+            return
+        for d in getattr(self, "_own_dirs", []):
             try:
-                os.chmod(self._run_dir.parent, 0o700)
-                os.chmod(self._run_dir, 0o700)
+                if d.stat().st_uid == os.getuid():
+                    os.chmod(d, 0o700)
             except OSError:
                 pass
 
@@ -202,6 +211,7 @@ class Session(Lifecycle):
                 # another car (or the first VIN): nothing known about a previous car may carry over
                 self.vehicle = {"state": self.vehicle.get("state", "unknown"), "vin": vin, "chassis": None,
                                 "vin_source": "select_module_title"}
+                self.current_module = {}
             return
 
     def snapshot(self, *, bump: bool = True) -> "Session":
@@ -420,6 +430,9 @@ class Session(Lifecycle):
                 risk = control_risk(s, buttons[0])
             else:
                 risk = "write" if s.risk in ("write", "unknown") else "navigate"
+        if risk in ("write", "clear_codes") and getattr(self, "access", None) == "read_only":
+            raise BridgeError("read_only", f"'{c.label or c.cls}' on '{s.title}' can change the car, and this "
+                              "session is read-only", ref=c.ref, screen=s.screen_id, risk=risk)
         if risk in ("write", "clear_codes") and not approved:
             msg = ("Clearing fault codes goes through vcds_clear_codes" if risk == "clear_codes"
                    else f"'{c.label or c.cls}' on '{s.title}' can change the car")
@@ -439,6 +452,8 @@ class Session(Lifecycle):
             raise BridgeError("unsupported", f"set_text is for text fields; {c.ref} is {c.kind}")  # fool the classifier
         cmd_id = int(args["id"]) if action == "command" and args.get("id") is not None else None
         risk = self.guard(s, c, action, approved, command_id=cmd_id, allow_clear_codes=allow_clear_codes)
+        if risk in ("write", "clear_codes"):
+            self._journal_write(action, s, c, args)
         settle = float(args.get("settle", 0.4))
         start = self._quick_window_signature() if settle > 0 else ()  # what changes is judged against before
         try:
@@ -455,6 +470,33 @@ class Session(Lifecycle):
         return {"ok": True, "action": action, "target": {"ref": c.ref, "text": c.label, "screen": before},
                 "risk": risk, "delivery": r.get("delivery", "sent"), **({"readback": r["readback"]} if "readback" in r else {}),
                 "now_active": act.summary() if act else None, "snapshot_id": self.generation}
+
+    def raise_if_read_only(self) -> None:
+        if self.access == "read_only":
+            raise BridgeError("read_only", "this session is read-only: nothing that can change the car is sent")
+
+    def _journal_write(self, action: str, s: Screen, c: Control, args: dict) -> None:
+        """Every press that can change the car, by a flow or by the agent through vcds_act, is on disk with what
+        the screen showed before it goes out. A record that cannot be written stops the press: nothing is sent."""
+        shown = [[f.label, f.text] for f in s.controls if f.kind in ("edit", "static", "combobox") and f.visible][:40]
+        err = self.journal({"stage": "press", "action": action, "screen": s.screen_id, "title": s.title,
+                            "control": c.label, "text": args.get("text"), "screen_before": shown})
+        if err:
+            raise BridgeError("journal_failed", f"{err}; nothing was sent to the car", committed=False)
+
+    def journal(self, entry: dict) -> str | None:
+        """Append one line to changes.jsonl and force it to disk. Returns the error instead of raising, so each
+        caller decides; a write to the car never goes ahead without its record."""
+        line = json.dumps({"t": round(time.time(), 3), "session": self.id, **entry}, default=str, ensure_ascii=False)
+        try:
+            with open(self.run_dir / "changes.jsonl", "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError as e:
+            self.log("journal_failed", error=str(e))
+            return f"the change journal could not be written: {e.strerror or e}"
+        return None
 
     def _send(self, action: str, s: Screen, c: Control, cmd_id: int | None, args: dict) -> dict:
         if action == "click":

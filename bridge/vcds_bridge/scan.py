@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .config import pause
 from .errors import BridgeError
-from .parsers import (last_scan, parse_autoscan, redact_vin, scan_started_at)
+from .parsers import (fault_fields, last_scan, parse_autoscan, redact_vin, scan_started_at)
 from .screens import link_error_code
 from .session import Session
 from .nav import (
@@ -249,7 +249,6 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
             "chassis": parsed["chassis"], "complete": parsed["complete"], "end": parsed["end"],
             "module_count": parsed["module_count"], "fault_total": parsed["fault_total"],
             "unreachable": reach,
-            "modules": {a: {"name": m["name"], "fault_count": m["faults"]["parsed_count"],
-                            "faults": m["faults"]["faults"], "reachable": m["reachable"],
+            "modules": {a: {"name": m["name"], **fault_fields(m["faults"]), "reachable": m["reachable"],
                             "identification": m["identification"]} for a, m in parsed["modules"].items()},
             "status_list": parsed["status_list"]}

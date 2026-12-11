@@ -96,7 +96,8 @@ class GuiApprover:
 
     name = "windows" if os.name == "nt" else "zenity"
 
-    def ask(self, title: str, text: str, timeout: int = 180) -> bool:
+    def ask(self, title: str, text: str, timeout: int = 180, ok: str = "Give full access",
+            cancel: str = "Keep asking") -> bool:
         if os.name == "nt":
             return _windows_yes_no(title, text, timeout)
         exe = shutil.which("zenity")
@@ -105,7 +106,7 @@ class GuiApprover:
         env = dict(os.environ)
         try:
             r = subprocess.run([exe, "--question", "--no-markup", "--default-cancel", f"--title={title}",
-                                f"--text={text}", "--ok-label=Give full access", "--cancel-label=Keep asking",
+                                f"--text={text}", f"--ok-label={ok}", f"--cancel-label={cancel}",
                                 "--width=640", f"--timeout={timeout}"], env=env, capture_output=True, text=True,
                                timeout=timeout + 10)
         except subprocess.TimeoutExpired:
@@ -128,7 +129,7 @@ class ScriptedApprover:
         self.answers = list(answers or [])
         self.asked: list[str] = []
 
-    def ask(self, title: str, text: str, timeout: int = 0) -> bool:
+    def ask(self, title: str, text: str, timeout: int = 0, **labels) -> bool:
         self.asked.append(text)
         return self.answers.pop(0) if self.answers else False
 

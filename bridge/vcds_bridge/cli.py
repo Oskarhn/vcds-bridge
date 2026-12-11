@@ -36,8 +36,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--pid", type=int)
     s.add_argument("--vcds-exe", help="full path of VCDS.EXE if it is not found by itself (remembered)")
     sub.add_parser("stop", help="close the session (and VCDS if the bridge started it)")
-    s = sub.add_parser("access", help="full: write without asking (one yes on the desktop) | ask: confirm each write")
-    s.add_argument("mode", choices=["full", "ask"])
+    s = sub.add_parser("access", help="full: write without asking (one yes on the desktop) | ask: confirm each write"
+                                      " | read_only: send nothing that changes the car (a yes on the desktop lifts it)")
+    s.add_argument("mode", choices=["full", "ask", "read_only"])
     s = sub.add_parser("inspect", help="windows and controls of the current view, with refs and risk")
     s.add_argument("--screen")
     s.add_argument("--no-static", action="store_true")

@@ -614,7 +614,8 @@ def controller_info(s: Screen) -> dict:
             if m:
                 fields[key] = m.group(1).strip()
     buttons = [c.label for c in s.controls if c.kind == "push" and c.visible]
-    return {"controller_fields": fields, "controller_texts": texts[:80], "functions": buttons}
+    # Tokens: the raw texts only when no field could be read from them (an unknown layout or language).
+    return {"controller_fields": fields, **({} if fields else {"controller_texts": texts[:80]}), "functions": buttons}
 
 
 def close_module(sess: Session) -> dict:

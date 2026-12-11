@@ -100,7 +100,7 @@ def tool(fn):
         res = fn(*args, **kwargs)
         text = json.dumps(res, ensure_ascii=False, separators=(",", ":"), default=str)
         return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=res)
-    mcp.tool()(run)
+    mcp.tool(structured_output=False)(run)  # tokens: no output schema; it only said "an object"
     try:  # the SDK has no public hook for this; if its insides change, the schema just stays as it was
         registered = mcp._tool_manager._tools[fn.__name__]  # noqa: SLF001
         registered.parameters = slim_schema(registered.parameters)

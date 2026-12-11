@@ -94,6 +94,8 @@ Alt her er bevist bare i simulator eller med HEX-V2 uten bil. Hvert punkt: komma
 | N14 | Port-test er ikke lenger påkrevd først | en agent gjennom MCP: «sjekk bilen min» | agenten går rett på Auto-Scan; med USB ut svarer Auto-Scan selv `no_adapter` |
 | N15 | Ny rapport | åpne rapporten etter N9 | fryseramme har overskrift, identifikasjon er foldet sammen, ordforklaring bare for ord som står der, lenken til VCDS' tekst virker |
 | N16 | Hjelper 0.7.2 | `status` | `helper_version` 0.7.2 |
+| N17 | Gateway-lista kan få en «ferdig»-test | gateway-lista 5 ganger, med `inspect` hvert 0,2 s mens den fylles | noter om lista kommer på én gang eller linje for linje, og hva som skiller ferdig fra ufullstendig (da kan ventetiden på at teksten står stille, ca. 1,5 s, kuttes) |
+| N18 | Klassisk (KWP) grunninnstilling og utgangstester | åpne 04 og 03 på en KWP-modul, `inspect` | lagre skjermene som fixture; broen støtter dem ikke ennå fordi skjermene ikke er kjent |
 
 ### Stresstest av broen i bilen (ca. 1 time, etter punkt 3)
 

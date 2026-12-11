@@ -101,11 +101,15 @@ def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False, abort: b
             sess.wait_for(lambda s: (a := s.active()) and a.screen_id != "busy" and a, 30, what="VCDS to answer")
             path.append("busy:waited")
             continue
-        if act.screen_id == "message" and CLOUD_BUSY.search(_message_text(act)) and (ok := _first_button(act, ["OK"])):
-            # Live pc-chaos P0850: this box only says "try again"; left open it held an Auto-Scan still for good.
-            sess.act("click", ok.ref, fresh=True)
-            sess.close_vciconfig()
-            path.append("cloud_busy:OK")
+        pushes = [c for c in act.controls if c.kind == "push" and c.visible] if act.screen_id == "message" else []
+        if len(pushes) == 1 and norm(pushes[0].label).upper() == "OK":
+            # Live pc-chaos P0850: a box with only OK ("busy talking to VCDS-Cloud", "Failure to communicate")
+            # over an Auto-Scan held the scan still for good. OK alone answers no question: press it, even
+            # while a scan runs; a box that asks (Yes/No/Cancel) is still left to the user below.
+            sess.act("click", pushes[0].ref, fresh=True)
+            if CLOUD_BUSY.search(_message_text(act)):
+                sess.close_vciconfig()
+            path.append("message:OK")
             continue
         if not abort and _autoscan_running(sess):
             raise BridgeError("scan_running", "An Auto-Scan is still running in VCDS", dialog=act.summary())

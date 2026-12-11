@@ -720,4 +720,24 @@ def test_the_vcds_cloud_busy_box_is_answered_ok_on_the_way_back(make_bridge):
     b.vcds.message("The HEX-NET interface is busy talking to VCDS-Cloud.\nPlease try again in a few seconds.",
                    b.vcds.windows[0].hwnd)
     r = b.handle("back", {})
-    assert r["ok"] and "cloud_busy:OK" in r.get("path", []), r
+    assert r["ok"] and "message:OK" in r.get("path", []), r
+
+
+def test_an_ok_only_box_over_a_running_autoscan_is_answered_but_the_scan_is_left_alone(make_bridge):
+    # Live pc-chaos P0850 rerun: "Failure to communicate (-1)" over an Auto-Scan the user's keys started.
+    import copy
+    from vcds_bridge.sim import DEFAULT_SCENARIO
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["autoscan_hangs"] = True
+    b = make_bridge(sc)
+
+    def press(label):
+        v = b.handle("inspect", {})
+        ref = next(c["ref"] for s in v["screens"] for c in s["controls"] if c["text"].replace("&", "") == label)
+        assert b.handle("act", {"action": "click", "ref": ref, "snapshot_id": v["snapshot_id"]})["ok"]
+    press("Auto-Scan")
+    press("Start")  # the scan the user's keys started: it hangs, Stop stays enabled
+    scan = next(w for w in b.vcds.windows if "Auto-Scan" in w.title)
+    b.vcds.message("Failure to communicate (-1). Please use [Options] > [Test] for further details.", scan.hwnd)
+    assert b.handle("back", {})["error"] == "scan_running"  # never cut short
+    assert not any(s["screen"] == "message" for s in b.handle("inspect", {})["screens"])  # but the box is answered

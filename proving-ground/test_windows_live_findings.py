@@ -164,7 +164,7 @@ def test_unknown_chassis_suggests_the_closest_entries_not_the_first_60():
 
 def test_check_update_reports_the_newest_vcds(monkeypatch):
     import urllib.request
-    from vcds_bridge import bridge
+    from vcds_bridge import updates as bridge
 
     class _Resp(io.BytesIO):
         def __enter__(self):
@@ -181,7 +181,7 @@ def test_check_update_reports_the_newest_vcds(monkeypatch):
 
 def test_check_update_survives_ross_tech_being_offline(monkeypatch):
     import urllib.request
-    from vcds_bridge import bridge
+    from vcds_bridge import updates as bridge
 
     def boom(*a, **k):
         raise OSError("offline")

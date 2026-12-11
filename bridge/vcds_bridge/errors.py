@@ -3,8 +3,8 @@ from __future__ import annotations
 
 NEXT_STEPS = {
     "no_session": "Start or attach a session first: vcds_session(action='start').",
-    "no_vehicle": "The adapter answers but no ECU does. Check that the ignition is on, the HEX-V2 is seated in the OBD port and the car battery is above ~11.5 V, then retry. Run vcds_port_test to see VBat/K1/CAN.",
-    "no_adapter": "VCDS cannot find the HEX-V2. Ask the user to check the USB cable and try another USB port (no hub), and that the adapter's LED lights in the OBD port. On Windows, Device Manager should list it once plugged in; on Linux check the udev rule. Then run vcds_port_test.",
+    "no_vehicle": "The interface answers but no control module does. Walk the user through, one step at a time: 1) ignition on (engine may stay off); 2) press the interface firmly into the OBD port under the dashboard; 3) battery above ~11.5 V (vcds_port_test shows VBat). Then retry. If it still fails: unplug the interface, ignition fully off for 10 s, then on again.",
+    "no_adapter": "VCDS cannot find the interface (HEX-V2). Walk the user through, one step at a time: 1) USB cable firmly in at both ends, straight into the PC (no hub), or another USB port; 2) the interface in the OBD port with the ignition on, so its light is on; 3) then run vcds_port_test (VCDS Options > Test). On Windows, Device Manager should list it once plugged in; on Linux check the udev rule.",
     "no_communication": "This control module did not answer. It may not be installed, or the bus may be asleep. Compare with the Auto-Scan module list before concluding.",
     "cooldown": "This module just failed to respond. Wait retry_after seconds before retrying so repeated CAN init attempts do not congest the gateway.",
     "stale_view": "The screen changed since your snapshot. Call vcds_inspect again and use the new refs.",
@@ -41,6 +41,7 @@ NEXT_STEPS = {
     "window_hidden": "VCDS still runs, but another program hid its window from the user's screen. Ask the user which tool hides windows and to close it; vcds_session(action='show') opens VCDS on screen again.",
     "window_minimized": "The user minimised VCDS. Everything except the picture still works (vcds_inspect gives the screen's text). If they want a screenshot, ask them to restore the VCDS window; do not do it for them.",
     "helper_missing": "vcdshelper.exe, the bridge's own small program, is gone; antivirus often moves it to quarantine. Show the user user_action. Nothing was started.",
+    "job_running": "An earlier call has not been handed over yet (job). Collect it with vcds_status(job=...) first; it may hold a change's outcome. vcds_session(action='stop') drops it; if that hangs, the user runs vcds-bridge daemon stop --force.",
     "daemon_failed":"The bridge's background process stopped while starting. log_tail says why; fix that (often a VCDS_BRIDGE_* variable or config.json) and try again. If it is not clear, show the user log_tail.",
 }
 

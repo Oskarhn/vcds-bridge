@@ -20,19 +20,21 @@ Første ekte nybegynner er en Audi A3 (8P, ca. 2010) på hans egen PC. Han gjør
 
   Gjort 11. des. Den finner også Claude Desktop fra Microsoft Store og Claude Code. Den sjekker ennå ikke grensesnittet; det gjør `port-test`.
 - [ ] **før A3**: installasjon uten å kunne Python eller uv: én installasjonsfil eller én kommando som også legger inn MCP-oppsettet i Claude Desktop. Den skal spørre før den endrer `claude_desktop_config.json`.
-- [ ] **før A3**: en kort «Kom i gang» på norsk og engelsk, adskilt fra den tekniske README-en:
+  Delvis gjort 11. des.: `vcds-bridge setup-claude` legger inn MCP-oppsettet etter et ja og tar kopi av fila. Det gjenstår én installasjonsfil; i dag er det to PowerShell-linjer (winget uv, uv tool install).
+- [x] **før A3**: Claude Desktop avbryter et verktøykall etter ca. 60 s og har ingen innstilling for det, mens en Auto-Scan tar 1–3 min. Gjort 11. des.: et kall som går over 50 s svarer med en jobb, og agenten henter resultatet med `vcds_status(job=...)`. Ikke prøvd i Claude Desktop ennå.
+- [x] **før A3**: en kort «Kom i gang» på norsk og engelsk, adskilt fra den tekniske README-en:
   - kabel i, tenning på og motor av;
   - start Claude og skriv «sjekk bilen min»;
   - hvor rapporten havner;
   - hvordan man stopper alt.
-- [ ] **før A3**: når grensesnitt eller bil ikke svarer ved start, skal svaret si hva man gjør, i rekkefølge: USB, tenning, VCDS Options → Test. «no_adapter» alene sier ingenting til en nybegynner.
+- [x] **før A3**: når grensesnitt eller bil ikke svarer ved start, skal svaret si hva man gjør, i rekkefølge: USB, tenning, VCDS Options → Test. «no_adapter» alene sier ingenting til en nybegynner.
 - [ ] Varsle om VIN-grensa på grensesnittet før første kontakt med en ny bil, hvis VCDS viser at det er en Enthusiast-versjon med begrenset antall VIN. Broen skal bare si fra, ikke stoppe.
 
 ### Når han står alene
 
 - [x] **før A3**: en supportpakke, `vcds-bridge support-bundle`. Den lager én zip med økt-logg, skjermtre og versjoner der VIN og koder er maskert, som han kan sende til deg. Vi får ikke se PC-en hans, så det er det eneste sporet vi får.
 - [x] **før A3**: hver feilkode i `errors.py` skal ha et `next_step` med vanlige ord. Lag en test som feiler når en kode mangler det.
-- [ ] **før A3**: en tydelig nødstopp i «Kom i gang»: skru av tenningen, eller skriv «stopp» til agenten (`vcds-bridge stop`). Si også hva som skjer med en endring som er i gang da: den blir stående som uavklart og vises ved neste start.
+- [x] **før A3**: en tydelig nødstopp i «Kom i gang»: skru av tenningen, eller skriv «stopp» til agenten (`vcds-bridge stop`). Si også hva som skjer med en endring som er i gang da: den blir stående som uavklart og vises ved neste start.
 - [ ] Skjermer broen ikke kjenner (ny bil, ny modul) skal gi et svar som forklarer seg selv. Eksempel: «denne skjermen kjenner ikke broen ennå; den er lagret slik at den kan læres».
 - [ ] Fremdrift på lange operasjoner (Auto-Scan tar 1–2 min): agenten bør kunne si «skanner, 7 av 20 moduler», ikke bare vente.
 

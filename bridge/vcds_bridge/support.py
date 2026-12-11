@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -50,16 +51,75 @@ def _running_vcds_pid() -> int | None:
     return int(m.group(1)) if m else None
 
 
-def _mcp_clients() -> list[str]:
-    """Agent apps on this PC whose settings start vcds-bridge's MCP server."""
+def _desktop_configs() -> list[Path]:
+    """Where Claude Desktop keeps its settings. The Store app reads its own copy under Packages, so it comes first."""
     home = Path.home()
     appdata = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
     local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
-    store = sorted(local.glob("Packages/Claude_*/LocalCache/Roaming/Claude*/claude_desktop_config.json"))  # Store app
-    places = {"Claude Desktop": [appdata / "Claude" / "claude_desktop_config.json", *store,
-                                 home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json",
-                                 home / ".config" / "Claude" / "claude_desktop_config.json"],
-              "Claude Code": [home / ".claude.json"]}
+    store = [d / "claude_desktop_config.json" for d in sorted(local.glob("Packages/Claude_*/LocalCache/Roaming/Claude*"))
+             if d.is_dir()]
+    return [*store, appdata / "Claude" / "claude_desktop_config.json",
+            home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json",
+            home / ".config" / "Claude" / "claude_desktop_config.json"]
+
+
+def _mcp_exe() -> Path:
+    name = "vcds-bridge-mcp" + (".exe" if os.name == "nt" else "")
+    found = shutil.which("vcds-bridge-mcp")
+    return Path(found) if found else Path(sys.argv[0]).resolve().with_name(name)
+
+
+def setup_claude(ask=input) -> dict:
+    """Add vcds-bridge to Claude Desktop's MCP servers, after a yes. Other settings stay; the old file is kept."""
+    exe = _mcp_exe()
+    if not exe.is_file():
+        return {"ok": False, "detail": f"{exe} not found", "fix": "Install the bridge first (README, Install)."}
+    files = _desktop_configs()
+    # The Store app's own folder wins when it exists: it never reads %APPDATA%\Claude, even if an old file is there.
+    target = next((f for f in files if f.parent.is_dir()), None)
+    if target is None:
+        return {"ok": False, "detail": "Claude Desktop's settings folder was not found",
+                "fix": "Install Claude Desktop, start it once, then run this again."}
+    try:
+        text = target.read_text(encoding="utf-8-sig").strip() if target.is_file() else ""  # Notepad adds a BOM
+        data = json.loads(text) if text else {}
+    except (OSError, ValueError) as e:
+        return {"ok": False, "detail": f"{target} could not be read: {e}",
+                "fix": "Fix or remove that file by hand; it was left as it is."}
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or not isinstance(servers, (dict, type(None))):
+        return {"ok": False, "detail": f"{target} is not laid out as expected", "fix": "It was left as it is."}
+    old = (servers or {}).get("vcds-bridge")
+    entry = {**(old if isinstance(old, dict) else {}), "command": str(exe)}  # a hand-set env or args stays
+    if old == entry:
+        return {"ok": True, "changed": False, "file": str(target), "detail": "already set up"}
+    try:
+        yes = ask(f"Add vcds-bridge to Claude Desktop ({target})? Quit Claude Desktop first; "
+                  f"a copy of the old file is kept. [y/N] ")
+    except EOFError:
+        yes = ""
+    if yes.strip().lower() not in ("y", "yes", "j", "ja"):
+        return {"ok": True, "changed": False, "file": str(target), "detail": "nothing changed (you said no)"}
+    backup = None
+    new = {**data, "mcpServers": {**(servers or {}), "vcds-bridge": entry}}
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        if target.is_file():
+            backup = target.with_name(f"{target.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+            shutil.copy2(target, backup)
+        tmp.write_text(json.dumps(new, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        return {"ok": False, "detail": f"{target} could not be written: {e}",
+                "fix": "Quit Claude Desktop completely and try again; the old file is unchanged."}
+    return {"ok": True, "changed": True, "file": str(target), "backup": str(backup) if backup else None,
+            "next_step": "Start Claude Desktop (quit it fully first if it was open, also from the taskbar tray)."}
+
+
+def _mcp_clients() -> list[str]:
+    """Agent apps on this PC whose settings start vcds-bridge's MCP server."""
+    places = {"Claude Desktop": _desktop_configs(), "Claude Code": [Path.home() / ".claude.json"]}
     found = []
     for app, files in places.items():
         for f in files:
@@ -111,7 +171,7 @@ def doctor(cfg: Config) -> dict:
                              "Antivirus may have quarantined vcdshelper.exe: restore it, or reinstall vcds-bridge."))
     clients = _mcp_clients()
     checks.append(_check("Agent app set up", bool(clients), ", ".join(clients) or "no Claude app starts vcds-bridge",
-                         "Add vcds-bridge to your agent app's MCP servers (README, 'Use it from an agent'). "
+                         "Claude Desktop: run vcds-bridge setup-claude. Other apps: README, 'Connect your agent'. "
                          "Ignore this if you use another app or only the command line."))
     for name, folder in (("Run folder writable", Path(cfg.runs_dir)),):
         try:

@@ -176,8 +176,77 @@ def _lean(res: dict[str, Any]) -> dict[str, Any]:
     return res if step and step != said else {k: v for k, v in res.items() if k != "next_step"}
 
 
+# Claude Desktop cancels a tool call after about 60 s and ignores any timeout setting, while an Auto-Scan takes
+# minutes. So a call that runs longer than REPLY_S answers with a job id and goes on in the background; the agent
+# collects it with vcds_status(job=...). Nothing else may start meanwhile: a call queued behind it would run
+# later, unseen by an agent whose own call was cancelled. 0 waits as long as the call takes.
+REPLY_S = float(os.environ.get("VCDS_BRIDGE_MCP_REPLY_S", "50"))
+_jobs: dict[str, tuple[threading.Thread, dict[str, Any]]] = {}
+_job_seq = 0
+_jobs_lock = threading.Lock()  # tool calls can arrive on several threads at once
+
+
+def _open_job() -> str | None:
+    """A job not yet handed to the agent, running or done: a write's outcome must be read before anything else."""
+    return next(iter(_jobs), None)
+
+
+def _job_list() -> dict[str, Any]:
+    return {j: {"op": b["op"], "done": not t.is_alive()} for j, (t, b) in _jobs.items()}
+
+
+def _await(job: str) -> dict[str, Any]:
+    with _jobs_lock:
+        entry = _jobs.get(job)
+    if entry is None:
+        return BridgeError("bad_request", f"no job {job}: its result was already returned").to_dict()
+    thread, box = entry
+    thread.join(REPLY_S if REPLY_S > 0 else None)
+    if thread.is_alive():
+        return {"still_running": box["op"], "job": job,
+                "next_step": f"Still working. Call vcds_status(job='{job}') again; do not start it anew."}
+    with _jobs_lock:
+        if _jobs.pop(job, None) is None:  # another poll took it first
+            return BridgeError("bad_request", f"no job {job}: its result was already returned").to_dict()
+    return box.get("res") or BridgeError("internal_error", f"{box['op']} ended without an answer").to_dict()
+
+
+def _gated(res: dict[str, Any]) -> dict[str, Any]:
+    """Job hints always reach the agent: they are not dropped as a repeat of the last next_step."""
+    return res if "still_running" in res or res.get("error") == "job_running" else _lean(res)
+
+
 def call(op: str, **args) -> dict[str, Any]:
-    return _lean(_call(op, **args))
+    global _job_seq
+    if op in ("stop", "status"):  # quick, and must answer even while a job runs
+        res = _call(op, **args)
+        with _jobs_lock:
+            if op == "status" and _jobs and isinstance(res, dict):
+                res = {**res, "jobs": _job_list()}
+            elif op == "stop" and isinstance(res, dict) and res.get("stopped"):
+                done = {j: b.get("res") for j, (t, b) in _jobs.items() if not t.is_alive()}
+                _jobs.clear()  # a call cut off by the stop ends on its own; it must not block the next session
+                res = {**res, **({"uncollected": done} if done else {})}
+        return _lean(res)
+    box: dict[str, Any] = {"op": op}
+
+    def work() -> None:
+        try:
+            box["res"] = _call(op, **args)
+        except Exception as e:  # noqa: BLE001 - the agent must hear of it, not a dead thread
+            box["res"] = BridgeError("internal_error", str(e)).to_dict()
+
+    with _jobs_lock:  # check and register as one step, or two calls could both pass the check
+        if busy := _open_job():
+            t, b = _jobs[busy]
+            return BridgeError("job_running", f"{b['op']} is {'still running' if t.is_alive() else 'done'}; "
+                               f"collect it with vcds_status(job='{busy}')", job=busy).to_dict()
+        _job_seq += 1
+        job = f"j{_job_seq}"
+        thread = threading.Thread(target=work, name=f"vcds-{op}", daemon=True)
+        _jobs[job] = (thread, box)
+        thread.start()
+    return _gated(_await(job))
 
 
 def _call(op: str, **args) -> dict[str, Any]:
@@ -207,9 +276,9 @@ def _call(op: str, **args) -> dict[str, Any]:
 
 
 @tool
-def vcds_status() -> dict[str, Any]:
-    """Session, adapter, vehicle, VIN mode, VCDS version and lease."""
-    return call("status")
+def vcds_status(job: str | None = None) -> dict[str, Any]:
+    """Session, adapter, vehicle, VIN mode, VCDS version and lease. job: wait for a call that answered still_running."""
+    return _gated(_await(job)) if job else call("status")
 
 
 @tool

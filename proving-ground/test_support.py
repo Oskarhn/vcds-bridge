@@ -3,6 +3,8 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from vcds_bridge import cli, support
 from vcds_bridge.config import Config
 
@@ -75,3 +77,54 @@ def test_every_error_code_in_the_code_has_a_plain_next_step():
     src = " ".join(p.read_text(encoding="utf-8") for p in Path(support.__file__).parent.glob("*.py"))
     codes = set(re.findall(r'BridgeError\(\s*"([a-z_]+)"', src))
     assert codes and not sorted(c for c in codes if not NEXT_STEPS.get(c))
+
+
+def _claude_home(tmp_path, monkeypatch, existing=None):
+    appdata = tmp_path / "Roaming"
+    (appdata / "Claude").mkdir(parents=True)
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    exe = tmp_path / "bin" / "vcds-bridge-mcp.exe"
+    exe.parent.mkdir()
+    exe.write_text("")
+    monkeypatch.setattr(support, "_mcp_exe", lambda: exe)
+    cfg = appdata / "Claude" / "claude_desktop_config.json"
+    if existing is not None:
+        cfg.write_text(existing, encoding="utf-8")
+    return cfg, exe
+
+
+def test_setup_claude_adds_the_server_keeps_other_settings_and_a_copy(tmp_path, monkeypatch):
+    cfg, exe = _claude_home(tmp_path, monkeypatch, '{"mcpServers": {"other": {"command": "x"}}, "theme": "dark"}')
+    asked = []
+    res = support.setup_claude(lambda q: asked.append(q) or "ja")
+    assert asked and res["changed"] and Path(res["backup"]).is_file()
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data == {"mcpServers": {"other": {"command": "x"}, "vcds-bridge": {"command": str(exe)}}, "theme": "dark"}
+    again = support.setup_claude(lambda q: pytest.fail("asked twice"))
+    assert again["ok"] and not again["changed"]
+
+
+def test_setup_claude_changes_nothing_on_no_or_on_a_broken_file(tmp_path, monkeypatch):
+    cfg, _ = _claude_home(tmp_path, monkeypatch, '{"mcpServers": {}}')
+    assert not support.setup_claude(lambda q: "")["changed"]
+    assert json.loads(cfg.read_text(encoding="utf-8")) == {"mcpServers": {}}
+    cfg.write_text("{broken", encoding="utf-8")
+    res = support.setup_claude(lambda q: "y")
+    assert not res["ok"] and cfg.read_text(encoding="utf-8") == "{broken"
+
+
+def test_setup_claude_creates_the_file_when_claude_has_none_yet(tmp_path, monkeypatch):
+    cfg, exe = _claude_home(tmp_path, monkeypatch)
+    res = support.setup_claude(lambda q: "y")
+    assert res["changed"] and res["backup"] is None
+    assert json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["vcds-bridge"]["command"] == str(exe)
+
+
+def test_setup_claude_keeps_a_hand_set_env_and_reads_a_bom_file(tmp_path, monkeypatch):
+    cfg, exe = _claude_home(tmp_path, monkeypatch)
+    cfg.write_text('﻿{"mcpServers": {"vcds-bridge": {"command": "old.exe", "env": {"A": "1"}}}}', encoding="utf-8")
+    res = support.setup_claude(lambda q: "y")
+    assert res["changed"]
+    entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["vcds-bridge"]
+    assert entry == {"command": str(exe), "env": {"A": "1"}}

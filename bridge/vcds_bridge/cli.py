@@ -119,6 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("support-bundle", help="one zip of versions and recent logs, VINs and serials masked, to send "
                                               "to whoever helps you")
     s.add_argument("--out", help="folder for the zip (default: the bridge's state folder)")
+    s = sub.add_parser("setup-claude", help="add vcds-bridge to Claude Desktop's MCP servers (asks first, keeps a copy)")
+    s.add_argument("--yes", action="store_true", help="do not ask")
     s = sub.add_parser("cars", help="list the car book (one folder per car with its reports)")
     s.add_argument("--open", action="store_true", help="open the folder in the file manager")
     s.add_argument("--name", help="with --open: the car folder to open")
@@ -256,12 +258,21 @@ def _kill_stale_daemon(daemon) -> dict:
     return {"ok": True, "stopped": True, "killed_pid": pid}
 
 
+def _ask_on_stderr(question: str) -> str:
+    sys.stderr.write(question)  # stdout carries only the JSON answer
+    sys.stderr.flush()
+    return input()
+
+
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
-    if a.cmd in ("doctor", "support-bundle"):  # for a user on their own: no daemon, no VCDS needed
+    if a.cmd in ("doctor", "support-bundle", "setup-claude"):  # for a user on their own: no daemon, no VCDS needed
         from . import support
         from .config import load_config
-        res = support.doctor(load_config()) if a.cmd == "doctor" else support.bundle(load_config(), a.out)
+        if a.cmd == "setup-claude":
+            res = support.setup_claude((lambda _q: "y") if a.yes else _ask_on_stderr)
+        else:
+            res = support.doctor(load_config()) if a.cmd == "doctor" else support.bundle(load_config(), a.out)
         _emit(res)
         return 0 if res.get("ok", True) else 2
     if a.cmd == "daemon":

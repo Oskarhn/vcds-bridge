@@ -2,6 +2,8 @@
 
 **Your VCDS, driven by an AI agent. It reads everything, and it changes the car when you say so.**
 
+New to VCDS? Start with [Getting started](GETTING-STARTED.md) ([Kom i gang](KOM-I-GANG.md) på norsk).
+
 You own VCDS and a Ross-Tech interface. You may not know every module in your car, or which of forty fault codes matters, or what _Basic Settings_ on channel 010 actually does. An AI agent can search that out far faster than you can click through it. vcds-bridge lets an AI agent operate VCDS for you: Claude Code, Codex, Antigravity, a local model, or anything else that speaks MCP or can run a command and read JSON. It uses every screen, button and field the same way you would, just faster.
 
 You plug in the interface, turn the ignition on, and write what you want in plain language: _"find out what's wrong with my parking brake"_. The agent runs the port test and an Auto-Scan, then digs into every module that matters: fault codes with freeze frames, live sensor values, adaptation channels. You can also take it for a drive and have it watch live readings in real time, swapping in new channels on the fly if something looks off. When a test would settle the question, it runs Output Tests or Basic Settings. Then it tells you what it found in plain language you can act on, not a raw wall of fault codes.
@@ -92,6 +94,14 @@ Ross-Tech supports VCDS on a Mac only with Windows installed through Boot Camp, 
 ## Connect your agent
 
 Raise the tool timeout in each, because an Auto-Scan takes minutes.
+
+**Claude Desktop**
+
+```powershell
+vcds-bridge setup-claude
+```
+
+Run it with Claude Desktop closed. It asks first, keeps a copy of `claude_desktop_config.json`, adds the server and leaves your other settings as they were; then start Claude Desktop. Claude Desktop cancels a tool call after about a minute and has no setting for it, so the MCP server answers any call still running after 50 seconds with a `job`; the agent collects it with `vcds_status(job=...)`, and nothing else starts in the meantime (`VCDS_BRIDGE_MCP_REPLY_S` sets the 50; `0` waits as long as the call takes).
 
 **Claude Code**
 

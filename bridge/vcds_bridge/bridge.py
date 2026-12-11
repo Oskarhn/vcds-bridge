@@ -65,7 +65,10 @@ FULL_ACCESS_TEXT = (
     "Give the AI agent full access to VCDS for this session?\n\n"
     "It will be able to code modules, change adaptations, run Basic Settings and Output Tests, and clear fault "
     "codes without asking you first. Reading is always allowed.\n\n"
-    "This lasts until the session stops. You can take it back by telling the agent to ask again.")
+    "This lasts until the session stops. You can take it back at any time by telling the agent to ask again.")
+WATCH_TEXT = {True: "\n\nVCDS stays on your screen, so you can watch every click it makes. Tell the agent to hide it "
+                    "whenever you like.",
+              False: "\n\nVCDS runs out of sight now. Tell the agent to show it if you want to watch every click."}
 RECENT_S = 20.0  # an agent that acted this recently is mid-task, even if it holds no lease (CLI agents)
 LONG_OP_S = 30.0  # a job this long, with VCDS out of sight, ends with a desktop notice
 LONG_OP_NAMES = {"autoscan": "Auto-Scan", "measure": "Measuring", "module": "Module read",
@@ -533,7 +536,7 @@ class Bridge:
         'ask': back to asking in chat before every write (no dialog needed to give rights back)."""
         s = self._sess()
         if mode == "full" and s.access != "full":
-            if not self.book.approver.ask("VCDS bridge: full access", FULL_ACCESS_TEXT):
+            if not self.book.approver.ask("VCDS bridge: full access", FULL_ACCESS_TEXT + WATCH_TEXT[bool(s.visible)]):
                 raise BridgeError("approval_denied", "the user did not give full access; keep asking before writes")
             s.log("access", mode="full")
         elif mode not in ("full", "ask"):

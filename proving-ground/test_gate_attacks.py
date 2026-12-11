@@ -104,3 +104,17 @@ def test_actions_on_a_window_behind_a_modal_are_blocked(make_bridge):
     for action in ("close", "key"):
         r = b.handle("act", {"action": action, "ref": f"c{opts['hwnd']}"})
         assert r["error"] == "modal_blocked", action
+
+
+def test_stop_on_a_running_output_test_or_basic_setting_needs_no_yes():
+    # Review 2026-12-11: changes.py tells the agent to press Stop itself when a test is still running, but the
+    # gate classed Stop as a write, so the agent could not stop an actuator without the user.
+    from vcds_bridge.screens import Control, Screen, control_risk
+    for sid in ("output_tests", "basic_settings"):
+        stop = Control(hwnd=5, window=1, cls="Button", text="Stop", id=900, visible=True, enabled=True,
+                       rect=[0, 0, 50, 20], kind="push")
+        start = Control(hwnd=6, window=1, cls="Button", text="Start", id=901, visible=True, enabled=True,
+                        rect=[0, 0, 50, 20], kind="push")
+        scr = Screen(hwnd=1, title=sid, screen_id=sid, risk="write", owner=0, enabled=True, modal_over=None,
+                     controls=[stop, start])
+        assert control_risk(scr, stop) == "navigate" and control_risk(scr, start) == "write"

@@ -22,6 +22,7 @@ NEXT_STEPS = {
     "scan_running": "VCDS is running an Auto-Scan this call did not start (one left by a stopped bridge, or started by the user). Wait 1-2 minutes, then call again; vcds_session(action='stop') aborts it instead.",
     "daemon_lost": "The bridge's background process stopped mid-call (closed, crashed or killed); VCDS may still be doing what was asked, an Auto-Scan for example. vcds_session(action='start') takes over that VCDS and refuses to break into a running Auto-Scan. The outcome is unknown: read before you change.",
     "helper_failed": "The Win32 helper stopped. The session will restart it on the next call; inspect before acting.",
+    "adapter_busy": "The HEX-V2 stayed busy talking to VCDS-Cloud (Ross-Tech's online service) for 20 s; the bridge already retried. Wait a minute, then call again. If 'VCDS Interface Config' is open on the screen, ask the user to close it.",
     "vcds_busy": "VCDS is busy talking to the car and its window does not answer. Wait a few seconds, then inspect again.",
     "vcds_unresponsive": "VCDS has not answered for minutes. If a scan or read is still running in it, wait. Otherwise it is hung: vcds_session(action='stop') closes it (nothing is committed), then start.",
     "timeout": "VCDS did not reach the expected screen in time. Inspect the screen to see where it stopped.",

@@ -24,6 +24,7 @@ from .nav import (
     _screen_text,
     _stable_text,
     _wait_screen,
+    cloud_retry,
     go_main,
     link_state,
 )
@@ -71,6 +72,7 @@ def _gateway_list_failure(msg: str, why: str | None = None) -> BridgeError:
     return BridgeError("no_communication", msg or "no modules returned by Gateway Installation List")
 
 
+@cloud_retry
 def gateway_list(sess: Session) -> dict:
     """2-second CAN Gateway Installation List: every installed module and OK / Malfunction status."""
     go_main(sess)
@@ -119,17 +121,24 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
     combos = sorted((c for c in sc.controls if c.kind == "combobox" and c.visible),
                     key=lambda c: c.extra.get("items", 0), reverse=True)
     chosen = None
-    if combos:
+    if combos and not chassis and "auto-detect" in combos[0].text.lower():
+        chosen = combos[0].text  # already set: no need to read hundreds of rows and pick it again
+    elif combos:
         combo = combos[0]
         items = sess.read_control(combo.ref, 0, 400)["rows"]
         labels = [r[0] for r in items]
         want = (chassis or "auto-detect").lower().replace(" ", "-")
-        idx = next((i for i, l in enumerate(labels) if want in l.lower().replace(" ", "-")), None)
+        hits = [i for i, l in enumerate(labels) if want in l.lower().replace(" ", "-")]
+        exact = [i for i in hits if labels[i].split(" - ")[0].strip().lower() == want]
+        if chassis and len(hits) > 1 and len(exact) != 1:  # review: "A4" picked the first A4 in the list
+            raise BridgeError("ambiguous_control", f"{len(hits)} chassis entries match {chassis!r}; pass one "
+                              "of 'candidates' exactly", candidates=[labels[i] for i in hits][:15])
+        idx = (exact or hits or [None])[0]
         if idx is None and chassis:
             raise BridgeError("not_found", f"chassis {chassis!r} not in list; pass one of 'closest' exactly",
                               closest=_closest_labels(chassis, labels), option_count=len(labels))
         if idx is not None:
-            sess.act("select", combo.ref, index=idx, fresh=True)
+            sess.act("select", combo.ref, index=idx, settle=0, fresh=True)  # opens no window
             chosen = labels[idx]
     started = time.time()
     sess.press("Start", screen="autoscan", settle=0, fresh=True)
@@ -158,7 +167,18 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
         if END_RE.search(txt) and start_btn and start_btn.enabled:
             return scr
         return None
-    done = sess.wait_for(finished, timeout, interval=1.0, what="Auto-Scan to finish", check_current=True)
+    try:
+        done = sess.wait_for(finished, timeout, interval=1.0, what="Auto-Scan to finish", check_current=True)
+    except BridgeError as e:
+        if e.code != "timeout":
+            raise
+        # Review 2026-12-11: left running, the scan made every later call answer scan_running.
+        try:
+            sess.press("Stop", screen="autoscan", fresh=True)
+            e.details["stopped"] = True
+        except BridgeError as why:
+            e.details["stop_failed"] = why.code
+        raise
     if done.screen_id == "message":
         text = _message_text(done)
         shot = sess.capture(done.hwnd, name="autoscan-message")

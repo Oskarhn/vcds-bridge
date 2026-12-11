@@ -243,3 +243,92 @@ def exe_path(pid: int) -> str:
         return buf.value
     finally:
         _k32.CloseHandle(h)
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+
+_k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+_k32.Process32FirstW.argtypes = _k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+_ENUM_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+_u32.EnumDesktopWindows.argtypes = [wintypes.HANDLE, _ENUM_PROC, wintypes.LPARAM]
+_u32.EnumChildWindows.argtypes = [wintypes.HWND, _ENUM_PROC, wintypes.LPARAM]
+_u32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPVOID,
+                                     wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+_u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+
+
+def _vciconfig_pids(vcds_pid: int) -> set[int]:
+    """Interface Config processes this VCDS started, or that a process now gone started (a VCDS that was closed
+    or killed): one the user opened from the Start menu has a live parent (Explorer) and is left alone."""
+    snap = _k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return set()
+    alive, found, e = set(), {}, _PROCESSENTRY32W(dwSize=ctypes.sizeof(_PROCESSENTRY32W))
+    try:
+        ok = _k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            alive.add(e.th32ProcessID)
+            if e.szExeFile.lower() == "vciconfig.exe":
+                found[e.th32ProcessID] = e.th32ParentProcessID
+            ok = _k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        _k32.CloseHandle(snap)
+    return {p for p, parent in found.items() if parent == vcds_pid or parent not in alive}
+
+
+def _text(h) -> str:
+    buf, got = ctypes.create_unicode_buffer(512), ctypes.c_size_t()
+    _u32.SendMessageTimeoutW(h, 0x000D, 512, buf, 0x2, 300, ctypes.byref(got))  # WM_GETTEXT, SMTO_ABORTIFHUNG
+    return buf.value
+
+
+def vciconfig_idle(controls: list[tuple[str, bool]]) -> bool:
+    """(text, enabled) of the visible controls of a VCDS Interface Config window: it has checked for an update,
+    found none, and offers none (Download & Update greyed out), so closing it can stop nothing."""
+    texts = " ".join(t for t, _ in controls).lower()
+    download = [en for t, en in controls if t.lower().startswith("download")]
+    return "up to date" in texts and download == [False]
+
+
+def close_idle_vciconfig(vcds_pid: int, desktop=None) -> int:
+    """Live 2026-12-10, HEX-V2 on USB: when the adapter is busy talking to VCDS-Cloud during a port test, VCDS
+    says so in a box, and answering it opens Ross-Tech's Interface Config (VCIConfig -u -f) on its Update page.
+    That window stays open and keeps the adapter busy, also after VCDS has gone. Close each such one
+    (_vciconfig_pids) once it is idle (vciconfig_idle); leave any other. Returns how many are still open."""
+    pids = _vciconfig_pids(vcds_pid)
+    if not pids:
+        return 0
+    tops: list[int] = []
+
+    def top(h, _):
+        p = wintypes.DWORD()
+        _u32.GetWindowThreadProcessId(h, ctypes.byref(p))
+        if p.value in pids and _u32.IsWindowVisible(h) and _text(h).startswith("VCDS Interface Config"):
+            tops.append(h)
+        return True
+    cb = _ENUM_PROC(top)
+    for desk in {desktop, None}:
+        _u32.EnumDesktopWindows(desk, cb, 0)
+    left = 0
+    for h in tops:
+        if vciconfig_idle(_visible_controls(h)):
+            _u32.PostMessageW(h, 0x0010, 0, 0)  # WM_CLOSE, as its own close box does
+        else:
+            left += 1
+    return left
+
+
+def _visible_controls(h) -> list[tuple[str, bool]]:
+    out: list[tuple[str, bool]] = []
+
+    def kid(c, _):
+        if _u32.IsWindowVisible(c):
+            out.append((_text(c), bool(_u32.IsWindowEnabled(c))))
+        return True
+    _u32.EnumChildWindows(h, _ENUM_PROC(kid), 0)
+    return out

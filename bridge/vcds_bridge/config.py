@@ -17,7 +17,6 @@ from pathlib import Path
 
 from .paths import state_dir  # noqa: F401  (re-exported: session, garage and toolbox import it from here)
 
-CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "vcds-bridge" / "config.json"
 DESKTOP_FILE = Path.home() / ".local/share/applications/ross-tech-vcds.desktop"
 PACKAGE_DIR = Path(__file__).resolve().parent
 
@@ -69,7 +68,7 @@ class Config:
     runs_dir: str = field(default_factory=lambda: str(state_dir() / "runs"))
     backend: str = "wine"  # wine | native | sim
     library_dir: str | None = None  # the car book; None means <Documents>/VCDS Bridge
-    visible: bool = False  # show VCDS on the user's screen; hidden runs it where it cannot get in the way
+    visible: bool = True  # VCDS on the user's screen, so they can follow every click; False runs it out of sight
     wine_audio: bool = False  # VCDS needs no sound; Wine's audio drivers can grab or reconfigure the PC's sound
     warnings: list[str] = field(default_factory=list)  # settings that were wrong and what the bridge did instead
 
@@ -266,7 +265,7 @@ def _check_vcds_exe(cfg: Config) -> None:
 
 
 def _config_file() -> Path:
-    """Return the active config.json path (%APPDATA%\\vcds-bridge\\config.json on Windows if present, else CONFIG_FILE)."""
+    """Return the active config.json path (%APPDATA%\\vcds-bridge\\config.json on Windows if present, else under XDG_CONFIG_HOME)."""
     if platform.system() == "Windows":
         appdata = os.environ.get("APPDATA")
         if appdata:

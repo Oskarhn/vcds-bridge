@@ -35,8 +35,8 @@ from .nav import (
     open_module,
 )
 from .measure import (
-    _adaptation_values,
     _is_uds_adaptation,
+    wait_adaptation_values,
     _leave_adaptation,
     _read_all_rows,
 )
@@ -65,7 +65,18 @@ def clear_codes(sess: Session, address: str, consent: bool) -> dict:
     _to_controller(sess, a)
     _, _, before = _read_faults_on_controller(sess, a)
     fc_hwnd = sess.find("fault_codes").hwnd
-    sess.press("Clear Codes - 05", screen="fault_codes", approved=True, settle=1.0, fresh=True)
+    sess.press("Clear Codes - 05", screen="fault_codes", approved=True, settle=0, fresh=True)
+    # Review 2026-12-11: VCDS always asks first. Wait for that question, so a slow one is answered, not missed.
+    try:
+        sess.wait_for(lambda s: (x := s.active()) and x.hwnd != fc_hwnd and x.modal_over and x, 10,
+                      what="VCDS's clear-codes question", check_current=True)
+    except BridgeError as e:
+        if e.code != "timeout":
+            raise
+        act = sess.snapshot().active()
+        raise BridgeError("unknown_outcome", "Clear Codes was pressed, but VCDS asked nothing within 10 s; nothing "
+                          "was confirmed: read the codes again", committed=False,
+                          dialog=act.summary() if act else None) from None
     confirmed: list[str] = []  # the answers given; once Yes is pressed the module may have cleared its codes
     try:
         for _ in range(4):  # "Are you sure?" -> Yes, then result -> OK
@@ -107,6 +118,9 @@ def clear_codes(sess: Session, address: str, consent: bool) -> dict:
         raise BridgeError("unknown_outcome", f"the clear was confirmed, then a step failed ({code}: {msg}); "
                           "the codes may or may not be cleared: read them again", committed=True,
                           original_error=code, dialogs=confirmed) from None
+    if not confirmed:
+        raise BridgeError("unknown_outcome", "VCDS asked nothing the bridge could answer, so nothing was confirmed: "
+                          "read the codes again", committed=False)
     return {"ok": True, "address": a, "before": before["parsed_count"], "after": after["parsed_count"],
             "remaining": after["faults"], "note": "codes that return immediately are still active faults"}
 
@@ -218,6 +232,16 @@ def change_outcome(result: dict | None) -> str:
 
 
 
+
+
+def same_value(shown: str, wanted: str) -> bool:
+    """VCDS may show a written 4 as "4.0" or "4 km": equal as text, or as the leading number."""
+    if norm(shown).lower() == norm(wanted).lower():
+        return True
+    # Review: only a number with at most a unit word after it; "12 34", "2024-01-05" or "10:30" never match "12".
+    a, b = (re.fullmatch(r"\s*(-?\d+(?:[.,]\d+)?)\s*([A-Za-z%°/]*)\s*", x) for x in (shown, wanted))
+    return bool(a and b and float(a[1].replace(",", ".")) == float(b[1].replace(",", "."))
+                and b[2].lower() in ("", a[2].lower()))
 
 
 def _match_row(rows: list[str], wanted: str, what: str) -> int:
@@ -342,19 +366,14 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
                 num = f"{int(ch):02d}"
                 _set_field(sess, "adaptation", num, context_hint="channel", settle=0)
                 sess.press("Read", screen="adaptation", settle=0, fresh=True)
-                last = [None]
-
-                def _read_ready(s: Session):
-                    v = _adaptation_values(s.find("adaptation"))
-                    ok = v["channel"] not in (None, "", "00") or num == "00"
-                    ready = ok and (v.get("message") or v.get("stored_value") or v.get("min")) is not None
-                    same, last[0] = ready and v == last[0], v
-                    return v if same else None
-                sess.wait_for(_read_ready, 20, what="adaptation channel values")
                 before["channel"] = num
                 numbered = True
             else:
                 before["channel"] = _select_item(sess, "adaptation", ch)
+            # Review 2026-12-11: VCDS fills the values in after the pick; read them only then, so the value the
+            # agent keeps for reverting is the stored one, not "Please select a channel".
+            before["stored_value"] = wait_adaptation_values(sess, uds, before["channel"] if numbered else None
+                                                            ).get("stored_value")
             adapt = sess.find("adaptation")
             before["values"] = [c.text for c in adapt.controls if c.kind in ("edit", "static")][:40] if adapt else []
             new_val = str(p["new_value"])
@@ -387,8 +406,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
                 try:
                     _set_field(sess, "adaptation", before["channel"], context_hint="channel", settle=0)
                     sess.press("Read", screen="adaptation", settle=0, fresh=True)
-                    last[0] = None
-                    rb = sess.wait_for(_read_ready, 20, what="adaptation read-back")
+                    rb = wait_adaptation_values(sess, False, before["channel"], "adaptation read-back")
                     result["read_back"] = rb.get("stored_value")
                     if rb.get("stored_value") is None:
                         shown = sess.find("adaptation")
@@ -397,7 +415,7 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
                             raise BridgeError("unknown_outcome", "the adaptation was saved, but the module did not "
                                               f"answer the read-back ({said.strip()[:80]}): read it again",
                                               committed=True, state_change="permanent")
-                    result["read_back_matches"] = norm(str(rb.get("stored_value") or "")) == norm(new_val)
+                    result["read_back_matches"] = same_value(str(rb.get("stored_value") or ""), new_val)
                 except BridgeError as e:
                     if e.code == "unknown_outcome":
                         raise

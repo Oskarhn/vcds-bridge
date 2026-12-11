@@ -3,6 +3,7 @@ opening a controller. Built only from the session's guarded primitives.
 """
 from __future__ import annotations
 
+import functools
 import re
 import time
 from pathlib import Path
@@ -12,7 +13,7 @@ from .config import pause
 from .errors import NEXT_STEPS, BridgeError
 from .parsers import (is_port_test_text, parse_faults, parse_port_test,
                       redact_vins)
-from .screens import BUTTON_IDS, Screen, link_error_code, norm
+from .screens import BUTTON_IDS, CLOUD_BUSY, Screen, link_error_code, norm
 from .session import Session
 
 BACK_BUTTONS = [
@@ -99,6 +100,12 @@ def go_main(sess: Session, max_steps: int = 12, *, fresh: bool = False, abort: b
             # is not handed a vcds_busy it can only retry. wait_for stretches the time from the busy budget.
             sess.wait_for(lambda s: (a := s.active()) and a.screen_id != "busy" and a, 30, what="VCDS to answer")
             path.append("busy:waited")
+            continue
+        if act.screen_id == "message" and CLOUD_BUSY.search(_message_text(act)) and (ok := _first_button(act, ["OK"])):
+            # Live pc-chaos P0850: this box only says "try again"; left open it held an Auto-Scan still for good.
+            sess.act("click", ok.ref, fresh=True)
+            sess.close_vciconfig()
+            path.append("cloud_busy:OK")
             continue
         if not abort and _autoscan_running(sess):
             raise BridgeError("scan_running", "An Auto-Scan is still running in VCDS", dialog=act.summary())
@@ -285,6 +292,38 @@ def _no_adapter_hint() -> dict:
             **({"likely_cause": cause} if cause else {})}
 
 
+CLOUD_RETRY_S = 3.0  # VCDS: "Please try again in a few seconds"
+CLOUD_BUDGET_S = 20.0  # live: longer budgets did not help; each answered box can open Interface Config again
+VCICONFIG_WAIT_S = 15.0  # Interface Config checks for an update in a few seconds
+
+
+def cloud_retry(fn):
+    """Run fn again while the HEX-V2 is busy talking to VCDS-Cloud (adapter_busy), for up to CLOUD_BUDGET_S, and
+    close the idle Interface Config windows VCDS opened meanwhile: the agent gets the answer, not the wait."""
+    @functools.wraps(fn)
+    def run(sess: Session, *a, **k):
+        end, busy = time.monotonic() + CLOUD_BUDGET_S * config.PACE, False
+        sess.close_vciconfig()  # one that came up after the last call gave up
+        while True:
+            try:
+                r = fn(sess, *a, **k)
+                if busy and r.get("interface_found") is False:
+                    # live: a port test just after the busy box found no adapter for a few seconds more
+                    raise BridgeError("adapter_busy", "the adapter is not found while it is busy")
+                return r
+            except BridgeError as e:
+                busy = busy or e.code == "adapter_busy"
+                if e.code != "adapter_busy" or time.monotonic() >= end:
+                    if e.code == "adapter_busy" and sess.close_vciconfig(VCICONFIG_WAIT_S):
+                        e.details["vciconfig_open"] = True
+                    raise
+            sess.log("adapter_busy_retry", op=fn.__name__)
+            sess.close_vciconfig(VCICONFIG_WAIT_S)  # live: a port test right after it found no adapter
+            pause(CLOUD_RETRY_S)
+    return run
+
+
+@cloud_retry
 def port_test(sess: Session) -> dict:
     go_main(sess)
     sess.press("Options", screen="main", fresh=True)
@@ -311,15 +350,24 @@ def port_test(sess: Session) -> dict:
         else:
             gone_since = None
         for x in boxes:
-            if x.screen_id == "port_test_result" or is_port_test_text(_message_text(x)):
+            if x.screen_id == "port_test_result" or is_port_test_text(t := _message_text(x)) or CLOUD_BUSY.search(t):
                 return x
         for x in boxes:
             t = redact_vins(_message_text(x)).strip()
             if t and t not in other_messages:
                 other_messages.append(t)
         return None
-    msg = sess.wait_for(result, 45, what="port test result", check_current=True)
+    try:
+        msg = sess.wait_for(result, 45, what="port test result", check_current=True)
+    except BridgeError as e:
+        if other_messages:
+            e.details["other_messages"] = other_messages
+        raise
     text = _message_text(msg)
+    if CLOUD_BUSY.search(text):  # its OK opens VCDS Interface Config; cloud_retry closes that once idle
+        _dismiss(sess, msg, fresh=True)
+        go_main(sess)
+        raise BridgeError("adapter_busy", text.strip())
     if msg.screen_id == "port_test_result":
         def read() -> str:
             nonlocal msg
@@ -372,13 +420,25 @@ def link_state(sess: Session) -> str | None:
     if not (a and time.time() - a.get("checked_at", 0) < LINK_FRESH_S):
         try:
             a = port_test(sess)
-        except BridgeError:
+        except BridgeError as e:
+            if e.code == "adapter_busy":
+                raise
             return None
     if a.get("interface_found") is False:
         return "no_adapter"
     if a.get("interface_found") and a.get("obd_power") is False:
         return "no_vehicle"
     return None
+
+
+UNPOWERED_FRESH_S = 15.0  # review: a car plugged in after an older port test must not be called no_vehicle
+
+
+def _known_unpowered(sess: Session) -> bool:
+    """A port test from the last few seconds found the adapter without OBD power: no car will answer."""
+    a = sess.adapter
+    return bool(a and time.time() - a.get("checked_at", 0) < UNPOWERED_FRESH_S and a.get("interface_found")
+                and a.get("obd_power") is False)
 
 
 NO_POWER_MSG = "the adapter is found, but the OBD port gives it no power: it is not in a car, or the car is off"
@@ -399,6 +459,7 @@ QUIET_BUS_NOTE = ("The module list also took long to appear, so the gateway hard
 SELECT_RETRY_S = 10.0  # VCDS shows the module list within ~1.5 s with a car (gateway read), ~0.5 s without
 
 
+@cloud_retry
 def open_module(sess: Session, address: str) -> dict:
     a = addr(address)
     now = time.monotonic()
@@ -414,6 +475,8 @@ def open_module(sess: Session, address: str) -> dict:
         sm = _wait_screen(sess, {"select_module"}, SELECT_RETRY_S, "Select Control Module")
     except BridgeError as e:
         act = sess.active()
+        if e.code == "timeout" and act and act.screen_id == "message":
+            _raise_for_message(sess, act, a)  # live: a second VCDS-Cloud box came up after Select
         if (e.code != "timeout" or act is None or act.screen_id != "main" or not act.enabled
                 or not _first_button(act, ["Select"])):
             raise  # a main screen that is disabled or busy is working on the first click: do not queue another
@@ -428,7 +491,7 @@ def open_module(sess: Session, address: str) -> dict:
     if len(edits) != 1:
         raise BridgeError("ambiguous_control", f"expected one Direct Entry field, found {len(edits)}",
                           candidates=[{"ref": c.ref, "context": c.context, "text": c.text} for c in edits])
-    sess.act("set_text", edits[0].ref, text=a, fresh=True)
+    sess.act("set_text", edits[0].ref, text=a, settle=0, fresh=True)  # opens no window
     sess.press("Go!", screen="select_module", settle=0, fresh=True)  # the wait below is the real condition
 
     def opened(s: Session):
@@ -463,6 +526,11 @@ def open_module(sess: Session, address: str) -> dict:
 def _raise_for_message(sess: Session, msg: Screen, a: str) -> None:
     """VCDS answered opening a module with a message: dismiss it and say what it means."""
     text = _message_text(msg)
+    if CLOUD_BUSY.search(text):  # cloud_retry tries again; no screenshot for a box that only says "wait"
+        _dismiss(sess, msg, fresh=True)
+        if _known_unpowered(sess):  # live: on the bench this box came on every module read, never in the car
+            raise BridgeError("no_vehicle", f"No answer: {NO_POWER_MSG}", address=a)
+        raise BridgeError("adapter_busy", text.strip(), address=a)
     shot = sess.capture(msg.hwnd, name=f"open-{a}-message")
     _dismiss(sess, msg, fresh=True)
     code = link_error_code(text)
@@ -548,6 +616,9 @@ def close_module(sess: Session) -> dict:
     return go_main(sess)
 
 
+FF_REFILL_S = 3.0  # most VCDS needs to start rewriting the list with freeze frames after the tick (not timed live)
+
+
 def _read_faults_on_controller(sess: Session, address: str, freeze_frame: bool = True) -> tuple[str, Path, dict]:
     """From an already-open controller screen, open Fault Codes - 02 and read them."""
     _press_function(sess, "Fault Codes - 02", address)
@@ -555,7 +626,15 @@ def _read_faults_on_controller(sess: Session, address: str, freeze_frame: bool =
     if freeze_frame:
         ff = next((c for c in fc.controls if c.kind == "checkbox" and "freeze frame" in c.label.lower()), None)
         if ff and ff.checked == 0 and ff.enabled:
+            shown = _big_text(fc)
             sess.act("click", ff.ref, settle=0, fresh=True)
+            if parse_faults(shown).get("parsed_count"):  # review: do not take the list from before the tick
+                try:
+                    sess.wait_for(lambda s: (f := s.find("fault_codes")) and _big_text(f) != shown and f,
+                                  FF_REFILL_S, what="the freeze frames")
+                except BridgeError as e:
+                    if e.code != "timeout":
+                        raise
     text = _stable_text(sess, "fault_codes", 60, complete=_faults_whole)
     raw = sess.run_dir / f"faults-{addr(address)}-{int(time.time())}.txt"
     raw.write_text(text, encoding="utf-8")

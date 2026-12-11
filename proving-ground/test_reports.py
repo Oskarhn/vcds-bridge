@@ -50,7 +50,7 @@ def test_html_report_holds_everything_and_escapes_what_vcds_wrote():
     page = report.html_report("autoscan", {}, r, {"vcds_version": "26.9.0"})
     assert "<script>alert" not in page and "&lt;script&gt;" in page
     for must in ("Steering Assist", "not reachable", "Parking brake motor current left", "5Q0 907 379 AA",
-                 "Identification", "VCDS 26.9.0"):
+                 "Module identification", "VCDS 26.9.0", "Freeze frame", "What the words mean"):
         assert must in page
 
 
@@ -80,7 +80,7 @@ def test_a_full_disk_costs_the_report_not_the_read(make_bridge, monkeypatch):
 
 def test_show_puts_vcds_on_screen_at_the_faults_and_hide_puts_it_away(make_bridge):
     b = make_bridge()
-    b.session.started_by_us = True
+    b.session.started_by_us, b.session.visible = True, False
     shown = b.handle("show", {"address": "53"})
     assert shown["ok"] and shown["visible"] and shown["screen"]["screen"] == "fault_codes"
     assert b.session.visible and b.session.focus_back is False
@@ -91,7 +91,7 @@ def test_show_puts_vcds_on_screen_at_the_faults_and_hide_puts_it_away(make_bridg
 
 def test_a_vcds_the_user_opened_is_not_closed_to_show_it(make_bridge):
     b = make_bridge()
-    b.session.started_by_us = False
+    b.session.started_by_us, b.session.visible = False, False
     r = b.handle("show", {})
     assert r["error"] == "not_actionable" and b.session is not None
 
@@ -172,3 +172,11 @@ def test_a_scan_answer_leaves_out_ids_no_diagnosis_needs_but_the_report_keeps_th
     assert not {"VCID", "Shop #", "Serial number"} & set(ident)
     page = Path(r["report_file"]).read_text(encoding="utf-8")
     assert "VCID" in page and "Serial number" in page
+
+
+def test_a_simulated_car_is_never_filed_in_the_users_real_car_book(monkeypatch, tmp_path):
+    from vcds_bridge import cars
+    from vcds_bridge.config import Config
+    monkeypatch.delenv("VCDS_BRIDGE_LIBRARY", raising=False)
+    cfg = Config(backend="sim", runs_dir=str(tmp_path / "runs"))
+    assert cars.library_root(cfg) == tmp_path / "runs" / "simulated car book"

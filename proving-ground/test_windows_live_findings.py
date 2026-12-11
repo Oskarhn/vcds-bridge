@@ -417,19 +417,19 @@ def test_visible_and_wine_audio_come_from_config_or_environment(monkeypatch, tmp
     monkeypatch.delenv("VCDS_BRIDGE_VISIBLE", raising=False)
     monkeypatch.setenv("WINEDLLOVERRIDES", "mscoree=d")
     cfg = config.load_config()
-    assert cfg.visible is False
+    assert cfg.visible is True  # the user follows every click unless they choose otherwise
     env = cfg.wine_env(":91")
     assert env["WINEDLLOVERRIDES"].startswith("mscoree=d;") and "winepulse.drv" in env["WINEDLLOVERRIDES"]
-    monkeypatch.setenv("VCDS_BRIDGE_VISIBLE", "1")
+    monkeypatch.setenv("VCDS_BRIDGE_VISIBLE", "0")
     monkeypatch.setenv("VCDS_BRIDGE_WINE_AUDIO", "yes")
     cfg = config.load_config()
-    assert cfg.visible is True and cfg.wine_env(None)["WINEDLLOVERRIDES"] == "mscoree=d"
+    assert cfg.visible is False and cfg.wine_env(None)["WINEDLLOVERRIDES"] == "mscoree=d"
 
 
 def test_start_without_visible_uses_the_users_setting_and_reports_it(make_bridge):
     b = make_bridge()
     st = b.handle("status", {})
-    assert st["visible"] is False
+    assert st["visible"] is True
     assert b.handle("start", {})["already_running"]  # same mode: nothing restarts
 
 
@@ -503,6 +503,7 @@ def test_a_vcds_window_another_program_hid_comes_back_out_of_sight_and_is_named_
     b = make_bridge()
     b.handle("start", {})
     sess = b.session
+    sess.visible = False  # on the bridge's own desktop
     for w in sess.helper.vcds.windows:
         w.shown = False
     r = b.handle("act", {"action": "click", "selector": {"text": "Options", "screen": "main"}})
@@ -635,3 +636,88 @@ def test_no_answer_with_an_adapter_that_has_no_obd_power_is_no_vehicle(monkeypat
     assert nav.link_state(sess) == "no_adapter"
     sess.adapter, sess.cfg.backend = None, "sim"
     assert nav.link_state(sess) is None and len(calls) == 1
+
+
+def test_a_busy_adapter_is_retried_and_its_interface_config_closed(monkeypatch):
+    # Live 2026-12-10, HEX-V2 on USB: "The HEX-NET interface is busy talking to VCDS-Cloud. Please try again in a
+    # few seconds." came on module reads and port tests; the bridge answered modal_blocked or waited 45 s.
+    from types import SimpleNamespace
+    from vcds_bridge import config, nav
+    from vcds_bridge.errors import BridgeError
+    from vcds_bridge.screens import CLOUD_BUSY
+    assert CLOUD_BUSY.search("The HEX-NET interface is busy talking to VCDS-Cloud.\nPlease try again in a few seconds.")
+    monkeypatch.setattr(config, "PACE", 0.001)
+    closed, tries = [], []
+    sess = SimpleNamespace(log=lambda *a, **k: None, close_vciconfig=lambda *a: closed.append(1) or 0)
+
+    @nav.cloud_retry
+    def op(s, busy_times):
+        tries.append(1)
+        if len(tries) <= busy_times:
+            raise BridgeError("adapter_busy", "busy talking to VCDS-Cloud")
+        return {"ok": True}
+    assert op(sess, 2) == {"ok": True} and len(tries) == 3 and len(closed) == 3  # before, and after each busy
+    tries.clear()
+    with pytest.raises(BridgeError) as e:
+        op(sess, 10 ** 6)  # past the budget: the agent gets adapter_busy
+    assert e.value.code == "adapter_busy" and len(tries) > 1
+    tries.clear()
+
+    @nav.cloud_retry
+    def port(s):  # right after the busy box the port test finds no adapter for a while
+        tries.append(1)
+        if len(tries) == 1:
+            raise BridgeError("adapter_busy", "busy talking to VCDS-Cloud")
+        return {"ok": True, "interface_found": len(tries) > 3}
+    assert port(sess)["interface_found"] and len(tries) == 4
+    tries.clear()
+
+    @nav.cloud_retry
+    def other(s):
+        tries.append(1)
+        raise BridgeError("no_vehicle", "x")
+    with pytest.raises(BridgeError):
+        other(sess)
+    assert len(tries) == 1  # only a busy adapter is retried
+
+
+@windows_only
+def test_interface_config_is_closed_only_when_it_offers_no_update():
+    from vcds_bridge.winproc import vciconfig_idle
+    done = [("Checking for updates...\r\nYou are up to date\r\n", True), ("Done.", True),
+            ("Recheck for Updates", True), ("Download && Update", False)]
+    assert vciconfig_idle(done)
+    assert not vciconfig_idle([("Checking for updates...", True), ("Download && Update", False)])
+    assert not vciconfig_idle([("You are up to date", True), ("Download && Update", True)])  # an update is offered
+    assert not vciconfig_idle([("You are up to date", True)])  # not the Update page
+
+
+def test_a_busy_box_on_an_adapter_without_obd_power_is_no_vehicle():
+    # Live 2026-12-11, HEX-V2 on USB, no car: the VCDS-Cloud box came on every module read; a fresh port test
+    # had already said no OBD power, so no car can answer whatever the adapter does.
+    import time as _time
+    from types import SimpleNamespace
+    from vcds_bridge import nav
+    from vcds_bridge.errors import BridgeError
+    box = _msg("The HEX-NET interface is busy talking to VCDS-Cloud.\nPlease try again in a few seconds.",
+               _btn("OK", 1))
+    clicks = []
+    sess = SimpleNamespace(act=lambda *a, **k: clicks.append(a),
+                           adapter={"interface_found": True, "obd_power": False, "checked_at": _time.time()})
+    with pytest.raises(BridgeError) as e:
+        nav._raise_for_message(sess, box, "01")
+    assert e.value.code == "no_vehicle" and clicks
+    sess.adapter = None
+    with pytest.raises(BridgeError) as e:
+        nav._raise_for_message(sess, box, "01")
+    assert e.value.code == "adapter_busy"
+
+
+def test_the_vcds_cloud_busy_box_is_answered_ok_on_the_way_back(make_bridge):
+    # Live pc-chaos P0850 (2026-12-11): keys started an Auto-Scan and this box then held it still for good,
+    # because going back never answered a box over a running scan.
+    b = make_bridge()
+    b.vcds.message("The HEX-NET interface is busy talking to VCDS-Cloud.\nPlease try again in a few seconds.",
+                   b.vcds.windows[0].hwnd)
+    r = b.handle("back", {})
+    assert r["ok"] and "cloud_busy:OK" in r.get("path", []), r

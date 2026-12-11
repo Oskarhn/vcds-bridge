@@ -50,7 +50,6 @@ SCREEN_RULES: list[tuple[re.Pattern[str], str, str]] = [
 ]
 
 CLOSE_CONTROLLER_RE = re.compile(r"close controller,? go back", re.I)
-PORT_TEST_TEXT_RE = re.compile(r"port status|interface", re.I)
 # Titled dialogs count as plain messages only with these buttons; Yes/Retry/Continue stay unknown (fail closed).
 MESSAGE_BUTTONS = {"ok", "no", "cancel", "close"}
 
@@ -123,6 +122,11 @@ NO_ADAPTER = re.compile(
     r"interface\s+nicht gefunden|kein interface|interface\s+introuvable|interface\s+no encontrado|nie znaleziono interfejsu",
     re.I,
 )
+
+
+# Live 2026-12-10, HEX-V2 on USB: "The HEX-NET interface is busy talking to VCDS-Cloud. Please try again in a
+# few seconds." VCDS shows it on a module, the gateway list or a port test while the adapter syncs online.
+CLOUD_BUSY = re.compile(r"busy talking to VCDS-Cloud", re.I)
 
 
 def link_error_code(text: str) -> str | None:
@@ -436,6 +440,8 @@ def control_risk(screen: Screen, c: Control) -> str:
         return "navigate"
     if NAV_BUTTONS.match(label) or READ_TOOLS.match(label) or c.id in SAFE_NAV_IDS.get(screen.screen_id, ()):
         return "navigate"
+    if screen.screen_id in ("output_tests", "basic_settings") and label.lower() in ("stop", "abort"):
+        return "navigate"  # ends a running test or procedure: the agent must never need a yes to stop one
     if ALWAYS_WRITE.search(label) and not (screen.screen_id == "options" and label.lower() == "test"):
         return "write"
     if screen.screen_id == "controller" and OPEN_FUNCTION_BUTTONS.match(label):

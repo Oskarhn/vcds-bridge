@@ -59,6 +59,8 @@ _YEAR_CODES = "ABCDEFGHJKLMNPRSTVWXY123456789"  # VIN position 10, a 30-year cyc
 def library_root(cfg) -> Path:
     """VCDS_BRIDGE_LIBRARY, else config library_dir, else <Documents>/VCDS Bridge."""
     chosen = os.environ.get("VCDS_BRIDGE_LIBRARY") or getattr(cfg, "library_dir", None)
+    if not chosen and getattr(cfg, "backend", "") == "sim":  # a simulated car never goes in the user's real book
+        return Path(cfg.runs_dir) / "simulated car book"
     return Path(chosen) if chosen else _documents() / "VCDS Bridge"
 
 

@@ -235,22 +235,29 @@ def adaptation_read(sess: Session, address: str, channel: str | None = None) -> 
                 raise BridgeError("not_found", f"no documented adaptation channel named {channel!r}",
                                   channels=names[:60])
             sess.act("select", combo.ref, index=rows.index(name), settle=0, fresh=True)
-        last = [None]
-
-        def shown(s: Session):
-            v = _adaptation_values(s.find("adaptation"))
-            if uds:
-                ready = bool(v.get("stored_value"))
-            else:
-                ok = v["channel"] not in (None, "", "00") or number == "00"
-                ready = ok and (v.get("message") or v.get("stored_value") or v.get("min")) is not None
-            same, last[0] = ready and v == last[0], v
-            return v if same else None
-        values = sess.wait_for(shown, 20, what="the adaptation channel's values")
+        values = wait_adaptation_values(sess, uds, number)
         return {"ok": True, "address": a, "name": name, **values, "source": "control_text",
                 "note": "values and Min./Max. Value exactly as VCDS shows them; their meaning comes from the channel name"}
     finally:
         _leave_adaptation(sess)
+
+
+def wait_adaptation_values(sess: Session, uds: bool, number: str | None = None,
+                           what: str = "the adaptation channel's values") -> dict:
+    """The values VCDS shows for the picked channel, once filled in and holding still: VCDS fills them in a moment
+    after the pick (UDS) or after Read (classic, channel `number`)."""
+    last = [None]
+
+    def shown(s: Session):
+        v = _adaptation_values(s.find("adaptation"))
+        if uds:
+            ready = bool(v.get("stored_value"))
+        else:
+            ok = v["channel"] not in (None, "", "00") or number == "00"
+            ready = ok and (v.get("message") or v.get("stored_value") or v.get("min")) is not None
+        same, last[0] = ready and v == last[0], v
+        return v if same else None
+    return sess.wait_for(shown, 20, what=what)
 
 
 def _leave_adaptation(sess: Session) -> None:
@@ -380,8 +387,17 @@ def measuring_blocks(sess: Session, address: str, groups: list) -> dict:
     res = sess.wait_for(shown, 20, what="measuring block values")
     if res.screen_id == "message":
         _raise_for_message(sess, res, a)
+    # Review 2026-12-11: "ERROR: Group N Not Available" fills a value box like a reading would.
+    groups = [{**g, "available": False} if any(MB_NOT_AVAILABLE.search(f["value"]) for f in g["fields"]) else g
+              for g in _mb_read(res, gs)]
+    if groups and all(g.get("available") is False for g in groups):
+        raise BridgeError("unsupported", f"VCDS says group(s) {', '.join(gs)} are not available on module {a}",
+                          address=a)
     return {"ok": True, "address": a, "source": "control_text", "mode_proof": "Switch To Basic Settings",
-            "groups": _mb_read(res, gs)}
+            "groups": groups}
+
+
+MB_NOT_AVAILABLE = re.compile(r"not available|nicht verfügbar", re.I)
 
 
 def _go_used(s: Session, ref: str, row_idx: int = 0, group: str = ""):

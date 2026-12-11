@@ -215,8 +215,21 @@ h1{font-size:1.4rem;margin:0}h2{font-size:1.1rem;margin:1.6rem 0 .4rem;border-bo
 .bad{background:#fdf0ee}table{border-collapse:collapse;width:100%;margin:.4rem 0}
 td,th{overflow-wrap:anywhere;border-bottom:1px solid #eee;padding:.25rem .5rem;text-align:left;vertical-align:top}th{color:#555;font-weight:600}
 code{font:13px ui-monospace,Consolas,monospace}.fault{margin:.8rem 0;padding:.5rem .8rem;border-left:3px solid #c0392b}
-.ok{color:#2d7a3e}.warn{color:#a35a00}.small{font-size:13px;color:#666}
-@media print{body{margin:0}.verdict{border:1px solid #ccc}}"""
+.ok{color:#2d7a3e}.warn{color:#a35a00}.small{font-size:13px;color:#666}.fault.came{border-left-color:#d68910}
+.cap{font-size:12px;color:#666;margin:.5rem 0 0;text-transform:uppercase;letter-spacing:.04em}
+details{margin:.4rem 0}summary{cursor:pointer;color:#555;font-size:13px}dl{margin:.4rem 0}dt{font-weight:600;float:left;
+clear:left;width:9rem}dd{margin:0 0 .3rem 9.5rem;color:#333}a{color:#1a5fb4}
+@media print{body{margin:0}.verdict{border:1px solid #ccc}details{display:none}}"""
+
+# What VCDS's status words mean, for the reader who is not a mechanic. Only the words a report uses are shown.
+STATUS_WORDS = {
+    "intermittent": "came and went; the fault is stored but was not present when VCDS last checked",
+    "sporadic": "came and went (older VCDS wording for intermittent)",
+    "static": "present right now, at the last check",
+    "malfunction": "the module reports one or more stored faults",
+    "not tested": "the module has not yet run the check that would set or clear this fault",
+    "mil on": "the engine warning light is lit for this fault",
+}
 
 
 def _e(v) -> str:
@@ -230,10 +243,26 @@ def _kv_table(d: dict) -> str:
 
 def _fault_html(f: dict) -> str:
     sym = f.get("symptom") or {}
-    sub = " · ".join(_e(x) for x in (sym.get("code"), sym.get("description"), _status(f)) if x)
+    status = _status(f)
+    if status and status.lower() in (sym.get("description") or "").lower():
+        status = ""  # KWP puts it in the symptom line already
+    sub = " · ".join(_e(x) for x in (sym.get("code"), sym.get("description"), status) if x)
     details = "".join(f"<div>{_e(d)}</div>" for d in f.get("details") or [] if d)
-    return (f"<div class=fault><div><code>{_e(f.get('code', '?'))}</code> <b>{_e(f.get('description', ''))}</b></div>"
-            f"<div class=small>{sub}</div>{details}{_kv_table(f.get('freeze_frame') or {})}</div>")
+    ff = f.get("freeze_frame") or {}
+    frame = f"<p class=cap>Freeze frame: the car when the fault was stored</p>{_kv_table(ff)}" if ff else ""
+    came = " came" if re.search(r"intermittent|sporadic", f"{sym.get('description')} {status}", re.I) else ""
+    return (f"<div class='fault{came}'><div><code>{_e(f.get('code', '?'))}</code> <b>{_e(f.get('description', ''))}</b>"
+            f"</div><div class=small>{sub}</div>{details}{frame}</div>")
+
+
+def _glossary(faults: list[dict]) -> str:
+    said = " ".join(f"{(f.get('symptom') or {}).get('description', '')} {_status(f)}" for f in faults).lower()
+    rows = "".join(f"<dt>{_e(w.capitalize())}</dt><dd>{_e(m)}</dd>" for w, m in STATUS_WORDS.items() if w in said)
+    return f"<h2>What the words mean</h2><dl>{rows}</dl>" if rows else ""
+
+
+def _file_link(path: str) -> str:
+    return f"<a href='{_e(Path(path).as_uri())}'>{_e(Path(path).name)}</a>" if Path(path).is_absolute() else _e(path)
 
 
 def _module_rows(mods: dict) -> str:
@@ -266,11 +295,15 @@ def html_report(op: str, args: dict, res: dict, meta: dict) -> str:
             if _faults_of(m):
                 body += [f"<h2>{_e(a)} {_e(m.get('name', ''))}</h2>", *(_fault_html(f) for f in _faults_of(m))]
                 if m.get("identification"):
-                    body += ["<p class=small>Identification</p>", _kv_table(m["identification"])]
+                    body.append(f"<details><summary>Module identification</summary>{_kv_table(m['identification'])}"
+                                "</details>")
+        faults = [f for m in mods.values() for f in _faults_of(m)]
     else:
-        body += [_kv_table(res.get("module") or {}), *(_fault_html(f) for f in _faults_of(res))]
+        faults = _faults_of(res)
+        body += [_kv_table(res.get("module") or {}), *(_fault_html(f) for f in faults)]
+    body.append(_glossary(faults))
     if res.get("raw_file"):
-        body.append(f"<p class=small>VCDS's own text: {_e(res['raw_file'])}</p>")
+        body.append(f"<p class=small>VCDS's own text: {_file_link(res['raw_file'])}</p>")
     return (f"<!doctype html><html><head><meta charset=utf-8><title>{_e(title)}</title><style>{_CSS}</style>"
             f"</head><body>{''.join(body)}</body></html>")
 
@@ -283,8 +316,21 @@ NOT_FOR_AGENT = re.compile(r"^(?:VCID|VINID|Shop|Betriebs|Werkstatt|Atelier|Tall
                            r"N(?:o|r|º)\.? (?:de )?s[eé]rie|Numer seryjny)", re.I)
 
 
+# Fields a successful answer repeats: the overview says it in words, or the report and raw files keep it.
+# Kept when something went wrong (no interface found, an export that differs from the screen): then they help.
+QUIET_FIELDS = {
+    "port_test": ("raw_text", "screenshot", "interpretation", "usb_option_present", "usb_checked", "selected_port",
+                  "status", "adapter"),
+    "autoscan": ("screenshot", "export_header_lines", "export_scan_lines", "screen_lines", "first_difference_line",
+                 "chassis"),
+}
+
+
 def for_agent(op: str, res: dict) -> dict:
     """The answer as the agent gets it, after the report and the car book were made from the full one."""
+    quiet = QUIET_FIELDS.get(op, ())
+    if quiet and res.get("ok") and res.get("interface_found") is not False and res.get("export_matches_screen") is not False:
+        res = {k: v for k, v in res.items() if k not in quiet}
     mods = res.get("modules") if op == "autoscan" else None
     if not isinstance(mods, dict):
         return res

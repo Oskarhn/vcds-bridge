@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--client", default=os.environ.get("VCDS_BRIDGE_CLIENT", "cli"), help="client id for the lease")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status", help="session, adapter and vehicle state")
-    s = sub.add_parser("start", help="start VCDS (out of sight unless --visible) or --attach to a running one")
+    s = sub.add_parser("start", help="start VCDS (on your screen unless --hidden) or --attach to a running one")
     s.add_argument("--visible", action="store_true", default=None, help="show VCDS so you can watch")
     s.add_argument("--hidden", dest="visible", action="store_false", default=None, help="keep VCDS out of sight")
     s.add_argument("--attach", action="store_true")

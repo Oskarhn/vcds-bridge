@@ -311,7 +311,12 @@ def serve() -> None:
     from .bridge import Bridge  # clients import this module too; only the server needs the bridge
     bridge = Bridge()
     key = authkey()
-    listener, addr = _listen()
+    old = None if IS_WINDOWS else os.umask(0o077)  # owner-only from the moment the socket exists (WSL test race)
+    try:
+        listener, addr = _listen()
+    finally:
+        if old is not None:
+            os.umask(old)
     alternative = addr != default_address() and not os.environ.get("VCDS_BRIDGE_ENDPOINT")
     if not IS_WINDOWS:
         os.chmod(addr, 0o600)

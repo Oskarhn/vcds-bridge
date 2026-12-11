@@ -593,6 +593,9 @@ class FakeVcds:
             go = B("Go!", rect=(132, y, 184, y + 24))
 
             def press(edit=edit, title=title, vals=vals, labs=labs, go=go):
+                if edit.text.strip() not in blocks:  # live 26.9.0: the text in the first box; Go! stays enabled
+                    vals[0].text = f"ERROR: Group {int(edit.text)} Not Available"
+                    return
                 t, fields = blocks.get(edit.text.strip(), ["", []])
                 title.text = t
                 for i in range(4):
@@ -685,7 +688,7 @@ class FakeVcds:
         combo = W("ComboBox", "", items=["MyAutoScan", "Auto-detect (CAN only)", "8K0 - Audi A4 (2008 > 2016)",
                                          "8V0 - Audi A3"])
         out = W("Edit", "", rect=(0, 0, 700, 400))
-        start_btn = B("Start")
+        start_btn, stop_btn = B("Start"), B("Stop", enabled=False, ctrl_id=1257)
 
         def start():
             if not self.sc["adapter"].get("found"):
@@ -693,6 +696,9 @@ class FakeVcds:
                 return
             if self.link_error():
                 self.message("No response from Gateway. Check ignition.", w.hwnd)
+                return
+            if self.sc.get("autoscan_hangs"):  # a scan that never ends: Stop stays enabled until pressed
+                stop_btn.enabled = True
                 return
             out.text = "\n".join(self.autoscan_text(live=True).splitlines()[6:])  # the list has no file header
         start_btn.on_click = start
@@ -706,7 +712,8 @@ class FakeVcds:
                 f.write("\n".join(self.autoscan_text().splitlines()[:6] + [body]) + "\n")
             self.session_log(name)
         # Live 26.9.0: Stop is enabled only while a scan runs; this scan finishes inside the Start click.
-        w.controls = [brand, combo, start_btn, B("Stop", enabled=False), B("Gateway Installation List"), B("Clear all DTCs"), out,
+        stop_btn.on_click = lambda: setattr(stop_btn, "enabled", False)
+        w.controls = [brand, combo, start_btn, stop_btn, B("Gateway Installation List"), B("Clear all DTCs"), out,
                       B("Copy"), B("Save", save), B("Close", lambda: self.replace(w, self.main()))]
         return w
 

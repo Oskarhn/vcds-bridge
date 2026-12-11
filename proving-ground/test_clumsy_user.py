@@ -63,7 +63,7 @@ def test_values_of_the_wrong_kind_are_skipped_with_a_warning(cfg_file):
     cfg_file.write_text(json.dumps({"vcds_exe": 42, "visible": "yes please", "wine_audio": "on",
                                     "my_note": "kept"}), encoding="utf-8")
     cfg = config.load_config()
-    assert cfg.wine_audio is True and cfg.visible is False
+    assert cfg.wine_audio is True and cfg.visible is True  # the default
     assert any("vcds_exe=42" in w for w in cfg.warnings) and any("visible=" in w for w in cfg.warnings)
     assert json.loads(cfg_file.read_text())["my_note"] == "kept"  # the user's file is not rewritten
 

@@ -22,7 +22,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define HELPER_VERSION "0.7.1"
+#define HELPER_VERSION "0.7.2"  /* 0.7.2: unused scroll and msaa ops removed */
 #define MSG_TIMEOUT_MS 1500
 
 static DWORD g_pid = 0;
@@ -904,19 +904,6 @@ static void op_check(const char *line) {
     emit(&s);
 }
 
-static void op_scroll(const char *line) {
-    HWND h = hwnd_arg(line);
-    if (!owned(h)) { reply_error("stale_view", "control no longer exists"); return; }
-    int index = (int)jint(line, "index", 0);
-    WCHAR cls[64] = {0};
-    GetClassNameW(h, cls, 64);
-    LRESULT r = 0;
-    if (!_wcsicmp(cls, L"SysListView32")) send_to(h, LVM_ENSUREVISIBLE, index, FALSE, &r);
-    else if (!_wcsicmp(cls, L"ListBox")) send_to(h, LB_SETTOPINDEX, index, 0, &r);
-    else send_to(h, WM_VSCROLL, MAKEWPARAM(SB_THUMBPOSITION, index), 0, &r);
-    ok_simple(NULL);
-}
-
 static void op_key(const char *line) {
     HWND h = hwnd_arg(line);
     if (!owned(h)) { reply_error("stale_view", "control no longer exists"); return; }
@@ -1071,52 +1058,6 @@ static void op_capture(const char *line) {
 
 /* ------------------------------------------------- MSAA and UI Automation */
 
-static void msaa_walk(sbuf *s, IAccessible *acc, int depth, int *count) {
-    if (depth > 6 || *count > 1500) return;
-    long n = 0;
-    IAccessible_get_accChildCount(acc, &n);
-    if (n <= 0) return;
-    VARIANT *kids = calloc((size_t)n, sizeof(VARIANT));
-    long got = 0;
-    if (SUCCEEDED(AccessibleChildren(acc, 0, n, kids, &got))) {
-        for (long i = 0; i < got; i++) {
-            IAccessible *child = NULL;
-            VARIANT self;
-            VariantInit(&self);
-            if (kids[i].vt == VT_DISPATCH && kids[i].pdispVal) {
-                IDispatch_QueryInterface(kids[i].pdispVal, &IID_IAccessible, (void **)&child);
-                self.vt = VT_I4; self.lVal = CHILDID_SELF;
-            } else if (kids[i].vt == VT_I4) {
-                child = acc; IAccessible_AddRef(acc);
-                self = kids[i];
-            }
-            if (child) {
-                BSTR name = NULL, action = NULL;
-                VARIANT role, state;
-                VariantInit(&role); VariantInit(&state);
-                IAccessible_get_accName(child, self, &name);
-                IAccessible_get_accRole(child, self, &role);
-                IAccessible_get_accState(child, self, &state);
-                IAccessible_get_accDefaultAction(child, self, &action);
-                if (*count) sb_puts(s, ",");
-                (*count)++;
-                sb_printf(s, "{\"depth\":%d,\"role\":%ld,\"state\":%ld,\"name\":", depth,
-                          role.vt == VT_I4 ? role.lVal : -1L, state.vt == VT_I4 ? state.lVal : -1L);
-                sb_wstr(s, name);
-                sb_puts(s, ",\"default_action\":");
-                sb_wstr(s, action);
-                sb_puts(s, "}");
-                SysFreeString(name);
-                SysFreeString(action);
-                if (kids[i].vt == VT_DISPATCH) msaa_walk(s, child, depth + 1, count);
-                IAccessible_Release(child);
-            }
-            VariantClear(&kids[i]);
-        }
-    }
-    free(kids);
-}
-
 typedef struct { sbuf *s; int count; } msaactx;
 
 /* Per-control MSAA: the client object of each child window, CHILDID_SELF. */
@@ -1159,21 +1100,6 @@ static void op_msaa_controls(const char *line) {
     sb_puts(&s, "{\"ok\":true,\"source\":\"MSAA-per-control\",\"nodes\":[");
     EnumChildWindows(h, msaa_ctl_cb, (LPARAM)&c);
     sb_printf(&s, "],\"count\":%d}", c.count);
-    emit(&s);
-}
-
-static void op_msaa(const char *line) {
-    HWND h = hwnd_arg(line);
-    if (!owned(h)) { reply_error("stale_view", "window no longer exists"); return; }
-    IAccessible *acc = NULL;
-    HRESULT hr = AccessibleObjectFromWindow(h, (DWORD)OBJID_CLIENT, &IID_IAccessible, (void **)&acc);
-    if (FAILED(hr) || !acc) { reply_error("msaa_unavailable", "AccessibleObjectFromWindow failed"); return; }
-    sbuf s = {0};
-    int count = 0;
-    sb_puts(&s, "{\"ok\":true,\"source\":\"MSAA\",\"nodes\":[");
-    msaa_walk(&s, acc, 1, &count);
-    sb_printf(&s, "],\"count\":%d}", count);
-    IAccessible_Release(acc);
     emit(&s);
 }
 
@@ -1267,14 +1193,12 @@ int main(void) {
         else if (!wcscmp(op, L"select")) op_select(line);
         else if (!wcscmp(op, L"check")) op_check(line);
         else if (!wcscmp(op, L"items")) op_items(line);
-        else if (!wcscmp(op, L"scroll")) op_scroll(line);
         else if (!wcscmp(op, L"key")) op_key(line);
         else if (!wcscmp(op, L"mouse")) op_mouse(line);
         else if (!wcscmp(op, L"close")) op_close(line);
         else if (!wcscmp(op, L"unhide")) op_unhide(line);
         else if (!wcscmp(op, L"menu")) op_menu(line);
         else if (!wcscmp(op, L"capture")) op_capture(line);
-        else if (!wcscmp(op, L"msaa")) op_msaa(line);
         else if (!wcscmp(op, L"msaa_controls")) op_msaa_controls(line);
         else if (!wcscmp(op, L"uia")) op_uia(line);
         else if (!wcscmp(op, L"quit")) { ok_simple(NULL); break; }

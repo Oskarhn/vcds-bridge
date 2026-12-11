@@ -70,6 +70,49 @@ Denne økten skal bevise alt dette mot bilen. Jeg (agenten) kjører alt fra CLI 
 
 Bilen står på lader hele tiden, så vi kan holde på i timevis. Rekkefølgen er laget slik at det viktigste blir gjort først, i tilfelle bilen eller PC-en stopper oss.
 
+**Slik kjører vi den:** du gir meg én melding («kjør bilplanen»), og jeg går gjennom alt under i rekkefølge uten å spørre mellom stegene. Jeg stopper bare når du må gjøre noe med hendene (stå under **Du**), når et svar ville skrive noe du ikke har sagt ja til, eller når VBat er under 11,8 V. Dukker det opp noe uventet, skriver jeg en test for det med en gang (simulator eller live), retter det hvis det stopper testingen, og fortsetter.
+
+### N. Nytt siden 10. desember: sjekk hver endring i bilen (ca. 45 min, før punkt 1)
+
+Alt her er bevist bare i simulator eller med HEX-V2 uten bil. Hvert punkt: kommando, hva som skal skje, og tid.
+
+| # | Endring | Jeg gjør | Bestått når |
+|---|---|---|---|
+| N1 | VCDS vises som standard | `vcds-bridge start` (uten flagg) | VCDS står på skjermen bak vinduet ditt, tar ikke tastaturet; `hide` og `show` bytter, og valget holder hele økten |
+| N2 | Full tilgang-spørsmålet nevner visning | `access full` | dialogen sier at du kan se VCDS jobbe (eller be om å se det), og at begge deler kan endres senere; ett klikk |
+| N3 | VCDS-Cloud opptatt (`adapter_busy`) | port-test, gateway-liste og åpne 53 rett etter start, 5 ganger hver | ingen «VCDS Interface Config»-vindu blir stående; prøver igjen selv i inntil 20 s; aldri `no_vehicle` med strøm på |
+| N4 | Stop på utgangstest og grunninnstilling trenger ikke ja | start en ufarlig utgangstest du velger, så `act Stop` uten `user_confirmed` | Stop trykkes uten spørsmål |
+| N5 | Adapsjon: «før»-verdien er den lagrede | 09 kanal 31 → 4 og tilbake til 3 | `before.stored_value` = det VCDS viser før skrivingen; tilbakelesing stemmer også når VCDS skriver «4.0» eller med enhet |
+| N6 | UDS-adapsjon (Do It) | en ufarlig UDS-kanal du velger, samme verdi | svaret sier om tilbakelesing ble gjort; noter hvordan skjermen ser ut etter Do It (ikke kjent ennå) |
+| N7 | Auto-Scan som går ut på tid blir stoppet | `autoscan --timeout 20` | `timeout` med `stopped: true`, og neste kall virker (ikke `scan_running`) |
+| N8 | Tvetydig chassis | `autoscan --chassis "3C"` og `--chassis "Passat"` | `ambiguous_control` med kandidater når flere passer; eksakt kode (f.eks. «3C0») virker |
+| N9 | Sletting av koder venter på VCDS' spørsmål | slette koder på modul du velger (bare på ja) | `ok` bare når Yes ble trykket; tid fra trykk til spørsmål notert |
+| N10 | Målegrupper «Not Available» | `measure blocks` på en KWP-modul med én gyldig og én ugyldig gruppe | den ugyldige får `available: false`; bare ugyldige gir `unsupported` |
+| N11 | Fryseramme lastes ferdig | `module faults 19` (00469) med avkrysning av | fryserammen er med første gang; tid notert (`FF_REFILL_S` = 3 s er et anslag) |
+| N12 | Raskere klikk | `module open 53` og Auto-Scan med auto-detect, 10 ganger | samme svar som før, ingen feiltrykk; tid per åpning notert mot forrige økt |
+| N13 | Kortere svar til agenten | port-test og Auto-Scan | ingen `raw_text`, skjermbilde eller linjetellinger når alt gikk bra; de er med ved feil |
+| N14 | Port-test er ikke lenger påkrevd først | en agent gjennom MCP: «sjekk bilen min» | agenten går rett på Auto-Scan; med USB ut svarer Auto-Scan selv `no_adapter` |
+| N15 | Ny rapport | åpne rapporten etter N9 | fryseramme har overskrift, identifikasjon er foldet sammen, ordforklaring bare for ord som står der, lenken til VCDS' tekst virker |
+| N16 | Hjelper 0.7.2 | `status` | `helper_version` 0.7.2 |
+
+### Stresstest av broen i bilen (ca. 1 time, etter punkt 3)
+
+Målet er 100 av 100 riktige trykk over lang tid. Punkt 1–4 og 6 kjører `garage/car-stress.py` (bare lesing): hvert svar sammenlignes med det første, hvert kall tidtas, og første feil stopper løkka. Rapport i broens state-mappe under `car-stress/`.
+
+```
+uv run python garage/car-stress.py --modules 01,03,17,19,53 --channels "<fire kanaler fra measure channels>"
+```
+
+1. **100 modulåpninger:** 01, 03, 17, 19, 53 i ring (20 runder). Alle `ok`, ingen feiltrykk, tid per åpning stabil.
+2. **50 feilkodelesinger** over fem moduler. Samme koder hver gang.
+3. **10 Auto-Scan** etter hverandre. Samme moduler og antall feil hver gang; ingen `scan_running` mellom dem.
+4. **30 minutter live-data:** fire kanaler, `snapshot` 1800 ganger. Samme kanaler hver gang, ingen feil.
+5. **Bytte midt i:** `module faults` mens en logg går, så `back`, så Auto-Scan. Broen nekter eller venter, aldri halv-svar.
+6. **Synlig og skjult om hverandre:** `show` og `hide` 20 ganger.
+7. **Kaos på PC-en med bilen tilkoblet:** `uv run python garage/pc-chaos.py --yes --count 200` (bare lesing; kaoset gjør ting med PC-en, ikke med bilen). Uten bil bestod 999 av 1000.
+8. **To klienter:** CLI og MCP samtidig, 50 kall hver. Én får `session_busy` eller venter; ingen får den andres svar.
+9. **Lang økt:** broen står på i 2 timer med et kall hvert 5. minutt. Ingen lekkasje (minne og antall vinduer notert ved start og slutt).
+
 ### 0. Oppstart (ca. 10 min)
 
 1. Batterilader på og lader faktisk (lampa på laderen). Bilen våken: lås, vent 2–3 min, lås opp, tenning på.

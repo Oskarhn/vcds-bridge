@@ -30,7 +30,7 @@ def test_port_test_separates_adapter_from_car(make_bridge):
     b = make_bridge(sc)
     r = b.handle("port_test", {})
     assert r["interface_found"] is True and r["obd_power"] is False
-    assert r["usb_checked"] is True
+    assert "raw_text" not in r and "usb_checked" not in r  # the overview says it; the run folder keeps it
     assert b.handle("inspect", {})["active_screen"]["screen"] == "main"
 
 
@@ -64,6 +64,7 @@ def test_autoscan_saves_verifies_and_parses(make_bridge):
     assert r["export_matches_screen"] is True
     assert "53" in r["modules"] and r["modules"]["53"]["fault_count"] == 1
     assert r["vin_redacted"].startswith("WAU") and "*" in r["vin_redacted"]
+    assert "screen_lines" not in r  # bookkeeping stays out of a good answer
 
 
 def test_read_faults_with_freeze_frame(make_bridge):
@@ -258,7 +259,7 @@ def test_second_autoscan_reports_only_its_own_scan(make_bridge):
     second = b.handle("autoscan", {})
     assert second["ok"] and second["export_matches_screen"] is True
     assert first["modules"]["53"]["fault_count"] == 1 and second["modules"]["53"]["fault_count"] == 0
-    assert second["fault_total"] == 0 and second["screen_lines"] == second["export_scan_lines"] - 5
+    assert second["fault_total"] == 0
     # ANSI export decoded as cp1252, not mangled to U+FFFD
     assert "\ufffd" not in Path(second["raw_file"]).read_text() and "\u00b0C" in Path(second["raw_file"]).read_text()
 
@@ -973,3 +974,46 @@ def test_live_data_waits_out_a_vcds_that_is_busy_for_a_moment(make_bridge):
     s._fetch_windows_with_controls = stalled
     snap = b.handle("measure", {"action": "snapshot"})
     assert snap["ok"] and snap["tables"][0]["rows"], snap
+
+
+def test_an_autoscan_that_times_out_is_stopped_so_the_next_call_works(make_bridge):
+    # Review 2026-12-11: a scan left running after the timeout made every later call answer scan_running.
+    import copy
+    from vcds_bridge.sim import DEFAULT_SCENARIO
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["autoscan_hangs"] = True
+    b = make_bridge(sc)
+    r = b.handle("autoscan", {"timeout": 1})
+    assert r["error"] == "timeout" and r.get("stopped") is True, r
+    assert b.handle("back", {})["ok"]
+
+
+def test_a_chassis_that_matches_several_entries_is_not_guessed(make_bridge):
+    b = make_bridge()
+    r = b.handle("autoscan", {"chassis": "Audi"})
+    assert r["error"] == "ambiguous_control" and len(r["candidates"]) == 2
+    r = b.handle("autoscan", {"chassis": "8K0"})
+    assert r["ok"], r
+
+
+def test_a_measuring_group_vcds_says_is_not_available_is_marked_not_read(make_bridge):
+    # Review 2026-12-11: "ERROR: Group N Not Available" came back as an ok value.
+    b = make_bridge()
+    r = b.handle("measure", {"action": "blocks", "address": "53", "groups": ["001", "099"]})
+    assert r["ok"] and "available" not in r["groups"][0] and r["groups"][1]["available"] is False, r
+    r = b.handle("measure", {"action": "blocks", "address": "53", "groups": ["099"]})
+    assert r["error"] == "unsupported", r
+
+
+def test_an_adaptation_read_back_in_another_number_format_still_matches():
+    from vcds_bridge.changes import same_value
+    assert same_value("4.0", "4") and same_value("4 km", "4") and same_value("12,5", "12.5")
+    assert not same_value("5", "4") and not same_value("4 h", "4 km") and not same_value("On", "Off")
+    assert same_value("Not active", "not active")
+
+
+def test_a_read_back_with_other_digits_after_the_number_never_matches():
+    # Review 2026-12-11: "12 34" or a date passed as a match for "12".
+    from vcds_bridge.changes import same_value
+    for shown, wanted in (("12 34", "12"), ("2024-01-05", "2024"), ("10:30", "10"), ("5 10", "5")):
+        assert not same_value(shown, wanted), (shown, wanted)

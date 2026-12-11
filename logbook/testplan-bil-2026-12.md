@@ -96,6 +96,14 @@ Alt her er bevist bare i simulator eller med HEX-V2 uten bil. Hvert punkt: komma
 | N16 | Hjelper 0.7.2 | `status` | `helper_version` 0.7.2 |
 | N17 | Gateway-lista kan få en «ferdig»-test | gateway-lista 5 ganger, med `inspect` hvert 0,2 s mens den fylles | noter om lista kommer på én gang eller linje for linje, og hva som skiller ferdig fra ufullstendig (da kan ventetiden på at teksten står stille, ca. 1,5 s, kuttes) |
 | N18 | Klassisk (KWP) grunninnstilling og utgangstester | åpne 04 og 03 på en KWP-modul, `inspect` | lagre skjermene som fixture; broen støtter dem ikke ennå fordi skjermene ikke er kjent |
+| N19 | UDS-adaptasjon leses ferskt etter «Do It!» | en ufarlig UDS-kanal (f.eks. 09 komfort), endre og sett tilbake | broen lukker og åpner Adaptation igjen og viser ny verdi (`outcome: verified`); noter om VCDS virkelig spør modulen på nytt (tid, «Please select a channel» før verdien) |
+| N20 | UDS-adaptasjonsvinduet slik det ser ut | `inspect` på UDS Adaptation før og etter valg av kanal | lagre som fixture; simulatorens UDS-vindu er gjettet ut fra tittel og «Do It!», ikke fra et ekte vindu |
+| N21 | Batterimåling i `prepare` | ny økt, `change prepare` coding uten Port Test først | broen kjører Port Test på vei inn (noter tid); med lader av og spenning under 11,5 V: `battery_low`, ingenting sendt |
+| N22 | Security Access og batteri | Security Access på 53, så adaptasjon samme modul | én Port Test før innloggingen, ingen etter; innloggingen holder |
+| N23 | Uavklart endring etter avbrudd | dra USB ut rett etter «Do It!» på en ufarlig adaptasjon | svaret er `unknown_outcome`; neste `start` viser den under `unfinished_changes`; samme modul nekter ny endring til `resolve` |
+| N24 | Riktig kanal | adaptasjon på klassisk modul med kanalnummer, og på UDS med navn | `channel` i svaret er den som ble bedt om; skift kanal for hånd mens broen leser: broen venter eller gir tidsavbrudd, aldri feil kanal |
+| N25 | Clear Codes sier om lista etterpå er hel | `clear_codes` på en modul med feil | `after_complete: true` og ingen `warning` når VCDS viste antallet |
+| N26 | Security Access-koden på disk | etter N22, søk etter koden i `changes.jsonl`, `events.jsonl` og `change-*.json` | koden finnes ikke; der står `***` |
 
 ### Stresstest av broen i bilen (ca. 1 time, etter punkt 3)
 

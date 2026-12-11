@@ -57,6 +57,12 @@ Every screen below was opened, inspected and closed without a commit. One commit
 | Change with the user's yes, end to end     | Adaptation (`09` ch 31 `3→4→3`), Coding (`53` `0022167`), Security Access (`01` `27971`), Output Tests (`17` `IDE00286`) | **live** (Passat B7) + simulated | confirmed `"Are you SURE?"`, `"Coding accepted"`, `"Security access 27971 accepted!"`; read-back verified |
 | Full access: one desktop yes, lasts the session | –          | simulated only                   | `test_full_access_takes_one_yes_on_the_desktop_and_lasts_the_session` |
 | Clear codes                                | `09-Cent. Elect.` (`1 → 0`) | **live** (Passat B7) + simulated | cleared intermittent 2021 DRL fault `02746`; read before (`1`) and after (`0`) |
+| Read-only mode, kept across daemon restarts; a no in either dialog keeps it | – | simulated only (live: on/off on VCDS 26.9.0 without a car) | `test_write_safety.py` |
+| Records before writes (journal, original value in the car book, crash marker); no record or no original value, no write | – | simulated only | `test_write_safety.py`, `test_change_flows.py` |
+| Battery gate (reading under an hour old, taken by `prepare`; any write press held below 11.5 V) | – | simulated only | `test_write_safety.py`; car plan N21–N22 |
+| Unsettled change listed at every start and blocks its module until `resolve` | – | simulated only | `test_write_safety.py`; car plan N23 |
+| UDS adaptation fresh read-back (close, reopen, pick again) | – | simulated only, on a UDS window that is **guessed** | car plan N19–N20 |
+| Only the asked adaptation channel is read | – | simulated only | car plan N24 |
 
 ## Windows 11 (native)
 

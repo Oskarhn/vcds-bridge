@@ -12,11 +12,13 @@ Første ekte nybegynner er en Audi A3 (8P, ca. 2010) på hans egen PC. Han gjør
 
 ### Komme i gang
 
-- [ ] **før A3**: et `vcds-bridge doctor` som sjekker alt og sier med vanlige ord hva som mangler:
+- [x] **før A3**: et `vcds-bridge doctor` som sjekker alt og sier med vanlige ord hva som mangler:
   - VCDS er installert, og versjonen er kjent;
   - VCDS kjører ikke som administrator;
   - grensesnittet er funnet og hjelperen virker;
   - Claude Desktop har MCP-oppsettet.
+
+  Gjort 11. des. Den finner også Claude Desktop fra Microsoft Store og Claude Code. Den sjekker ennå ikke grensesnittet; det gjør `port-test`.
 - [ ] **før A3**: installasjon uten å kunne Python eller uv: én installasjonsfil eller én kommando som også legger inn MCP-oppsettet i Claude Desktop. Den skal spørre før den endrer `claude_desktop_config.json`.
 - [ ] **før A3**: en kort «Kom i gang» på norsk og engelsk, adskilt fra den tekniske README-en:
   - kabel i, tenning på og motor av;
@@ -28,8 +30,8 @@ Første ekte nybegynner er en Audi A3 (8P, ca. 2010) på hans egen PC. Han gjør
 
 ### Når han står alene
 
-- [ ] **før A3**: en supportpakke, `vcds-bridge support-bundle`. Den lager én zip med økt-logg, skjermtre og versjoner der VIN og koder er maskert, som han kan sende til deg. Vi får ikke se PC-en hans, så det er det eneste sporet vi får.
-- [ ] **før A3**: hver feilkode i `errors.py` skal ha et `next_step` med vanlige ord. Lag en test som feiler når en kode mangler det.
+- [x] **før A3**: en supportpakke, `vcds-bridge support-bundle`. Den lager én zip med økt-logg, skjermtre og versjoner der VIN og koder er maskert, som han kan sende til deg. Vi får ikke se PC-en hans, så det er det eneste sporet vi får.
+- [x] **før A3**: hver feilkode i `errors.py` skal ha et `next_step` med vanlige ord. Lag en test som feiler når en kode mangler det.
 - [ ] **før A3**: en tydelig nødstopp i «Kom i gang»: skru av tenningen, eller skriv «stopp» til agenten (`vcds-bridge stop`). Si også hva som skjer med en endring som er i gang da: den blir stående som uavklart og vises ved neste start.
 - [ ] Skjermer broen ikke kjenner (ny bil, ny modul) skal gi et svar som forklarer seg selv. Eksempel: «denne skjermen kjenner ikke broen ennå; den er lagret slik at den kan læres».
 - [ ] Fremdrift på lange operasjoner (Auto-Scan tar 1–2 min): agenten bør kunne si «skanner, 7 av 20 moduler», ikke bare vente.

@@ -36,14 +36,15 @@ Første ekte nybegynner er en Audi A3 (8P, ca. 2010) på hans egen PC. Han gjør
 - [x] **før A3**: hver feilkode i `errors.py` skal ha et `next_step` med vanlige ord. Lag en test som feiler når en kode mangler det.
 - [x] **før A3**: en tydelig nødstopp i «Kom i gang»: skru av tenningen, eller skriv «stopp» til agenten (`vcds-bridge stop`). Si også hva som skjer med en endring som er i gang da: den blir stående som uavklart og vises ved neste start.
 - [ ] Skjermer broen ikke kjenner (ny bil, ny modul) skal gi et svar som forklarer seg selv. Eksempel: «denne skjermen kjenner ikke broen ennå; den er lagret slik at den kan læres».
-- [ ] Fremdrift på lange operasjoner (Auto-Scan tar 1–2 min): agenten bør kunne si «skanner, 7 av 20 moduler», ikke bare vente.
+- [x] Fremdrift på lange operasjoner (Auto-Scan tar 1–2 min): agenten bør kunne si «skanner, 7 av 20 moduler», ikke bare vente. Gjort 17. des.: mens en jobb går, viser `vcds_status(job=...)` hva den gjør (`progress`, f.eks. antall linjer i skannelista). Antall moduler vet broen ikke før scanen er ferdig, så det er linjer.
+- [ ] Auto-Scan mot en død buss brukte 6 min og 4000 hjelperkall før den ga opp (17. des.). Pausen etter `bus_quiet` stopper de neste forsøkene, men ikke den første. Vurder å avbryte tidlig når de første modulene alle er uten svar. Må måles i bilen først.
 
 ### Forstå svaret
 
 - [ ] Hvor alvorlig en feil er, med vanlige ord: kan kjøre, bør sjekkes eller stopp. Vurderingen skal bare bygge på det VCDS viser, og si tydelig at den er et anslag. Ellers blir den feil diagnostikk.
 - [ ] Rapporten på brukerens språk, eller i det minste med norsk ordforklaring. I dag er overskrifter og ordliste på engelsk.
 - [ ] Måleverdier med enhet og normalområde når VCDS viser det, så en nybegynner ser om 14,2 V er bra.
-- [ ] Når bilen ikke har noen feil, skal svaret si det rett ut først: «Ingen feil i noen moduler».
+- [x] Når bilen ikke har noen feil, skal svaret si det rett ut først: «Ingen feil i noen moduler». Er allerede slik: overskriften i `overview` sier «no faults».
 
 ### Før en endring
 
@@ -56,7 +57,7 @@ Første ekte nybegynner er en Audi A3 (8P, ca. 2010) på hans egen PC. Han gjør
 - [ ] Clear Codes: før ja, si at feilene forsvinner for verkstedet også, men at broen har tatt vare på dem og fryserammene i rapporten.
 - [ ] `battery_low` og `battery_unknown`: forklar hvorfor, og si «sett bilen på lader» i stedet for spenningsgrenser alene.
 - [ ] Uavklarte endringer: `resolve` skal forklare hva man sjekker først, for eksempel «les kanalen og se om verdien er den gamle eller den nye».
-- [ ] Et valgfritt standardvalg i config for den som vil starte i read-only hver gang (`access = "read_only"`). Standarden forblir «ask», og det spørres ikke om noe.
+- [x] Et valgfritt standardvalg i config for den som vil starte i read-only hver gang (`access = "read_only"`). Finnes: `"read_only": true` i config.json eller `VCDS_BRIDGE_READ_ONLY=1` (står i README). Standarden forblir «ask», og det spørres ikke om noe.
 - [ ] Sjekk at MCP-instruksjonene får agenten til å vise planen i chatten før den sender `user_confirmed=true`. Ask-modus beholdes slik du vil ha den.
 
 ### Personvern

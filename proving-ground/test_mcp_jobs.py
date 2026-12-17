@@ -95,3 +95,12 @@ def test_stop_drops_jobs_and_hands_over_what_was_not_collected(slow, monkeypatch
     monkeypatch.setattr(mcp_server, "_call", lambda op, **a: {"ok": True, "stopped": True} if op == "stop" else real(op, **a))
     res = mcp_server.vcds_session(action="stop")
     assert res["uncollected"] == {job: {"ok": True, "op": "autoscan"}} and mcp_server._jobs == {}
+
+
+def test_a_running_job_says_what_it_is_doing(slow, monkeypatch):
+    gate, _ = slow
+    real = mcp_server._call
+    monkeypatch.setattr(mcp_server, "_call", lambda op, **a: {"ok": False, "progress": "Auto-Scan running: 12 lines"}
+                        if op == "status" else real(op, **a))
+    first = mcp_server.vcds_autoscan()
+    assert first["still_running"] == "autoscan" and first["progress"] == "Auto-Scan running: 12 lines"

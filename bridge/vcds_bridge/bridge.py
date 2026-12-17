@@ -128,7 +128,8 @@ class Bridge:
                                     pass
                         self.book.plans.clear()
                         return {"ok": True, "stopped": True, "forced": True}
-                raise BridgeError("session_busy", "another operation is running", lease=self._lease_view())
+                raise BridgeError("session_busy", "another operation is running", lease=self._lease_view(),
+                                  progress=self.session.progress_now() if self.session else None)
             mutating = op not in READ_ONLY_OPS
             with self._lease_lock:
                 epoch0 = self._stop_epoch

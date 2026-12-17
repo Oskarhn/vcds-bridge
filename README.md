@@ -85,6 +85,7 @@ Five things to know on Windows:
 - **Do not run VCDS as Administrator.** The VCDS installer's last page starts VCDS with Administrator rights. Windows then blocks the bridge from reading, clicking or closing it, and the agent will ask you to close that VCDS window. A VCDS you opened normally is picked up as it is.
 - **After installing or updating VCDS, save the port once.** Until Options → Test → Save has run in the new version, VCDS greys out Select, Auto-Scan and the other car buttons. The agent can do this for you, and asks first.
 - **The port test passes, but no module answers?** Check the battery (above 12 V), let VCDS save the port as above if it says _Firmware update recommended_, then unplug the HEX-V2, switch the ignition fully off and on, and try again. [`logbook/windows-live.md`](logbook/windows-live.md) has the whole story.
+- **The car stops answering diagnostics?** Now and then the car's bus goes quiet while the port test still says ignition on and 14 V (live 2026-12-08 and 2026-12-17: the gateway list says _Function not supported by the gateway_, a module open says _No Response_, VCDS may hang for minutes). Retrying makes it worse, so after such an answer the bridge refuses module opens, gateway lists and Auto-Scans for a minute with `bus_quiet`. Unplug the HEX-V2 and plug it in again, switch the ignition off and on, and if that does not help, lock the car, wait 2-3 minutes and unlock it. `vcds-bridge stop` and `start` skip the wait.
 - **The bridge runs a small background process, with no network port.** CLI and MCP clients reach it over a named pipe, and MCP itself runs over stdio. Nothing listens on the network, so no other program's port can clash with it. If another program already holds the pipe name, the bridge moves to a new one by itself and tells its clients where. `VCDS_BRIDGE_ENDPOINT` sets the name by hand. The process exits on its own after 30 minutes with no VCDS session and no client (`VCDS_BRIDGE_DAEMON_IDLE_S`; `0` keeps it). `vcds-bridge daemon stop` ends it. If another agent still holds the session, add `--force`.
 
 ### Mac
@@ -101,7 +102,7 @@ Raise the tool timeout in each, because an Auto-Scan takes minutes.
 vcds-bridge setup-claude
 ```
 
-Run it with Claude Desktop closed. It asks first, keeps a copy of `claude_desktop_config.json`, adds the server and leaves your other settings as they were; then start Claude Desktop. Claude Desktop cancels a tool call after about a minute and has no setting for it, so the MCP server answers any call still running after 50 seconds with a `job`; the agent collects it with `vcds_status(job=...)`, and nothing else starts in the meantime (`VCDS_BRIDGE_MCP_REPLY_S` sets the 50; `0` waits as long as the call takes).
+Run it with Claude Desktop closed. It asks first, keeps a copy of `claude_desktop_config.json`, adds the server and leaves your other settings as they were; then start Claude Desktop. Claude Desktop cancels a tool call after about a minute and has no setting for it, so the MCP server answers any call still running after 45 seconds, with what it is doing, with a `job`; the agent collects it with `vcds_status(job=...)`, and nothing else starts in the meantime (`VCDS_BRIDGE_MCP_REPLY_S` sets the 45; `0` waits as long as the call takes).
 
 **Claude Code**
 

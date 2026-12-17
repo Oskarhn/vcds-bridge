@@ -1030,3 +1030,44 @@ def test_a_read_back_with_other_digits_after_the_number_never_matches():
     from vcds_bridge.changes import same_value
     for shown, wanted in (("12 34", "12"), ("2024-01-05", "2024"), ("10:30", "10"), ("5 10", "5")):
         assert not same_value(shown, wanted), (shown, wanted)
+
+
+def test_after_a_quiet_bus_no_other_module_is_tried_for_a_while(make_bridge, monkeypatch):
+    # Live 2026-12-17: Select took 33 s and every retry hung VCDS for minutes; retries into a quiet bus help nothing.
+    import types
+    from vcds_bridge import nav
+    from vcds_bridge import session as sess_mod
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["select_busy_calls"] = 60
+    sc["modules"]["53"]["no_response"] = True
+    b = make_bridge(scenario=sc)
+    clock = [time.time()]
+
+    def tick():
+        clock[0] += 0.5
+        return clock[0]
+    fake = types.SimpleNamespace(time=tick, monotonic=tick, sleep=lambda s: None)
+    monkeypatch.setattr(sess_mod, "time", fake)
+    monkeypatch.setattr(nav, "time", fake)
+    monkeypatch.setattr(nav.config, "PACE", 1.0)  # pauses are scaled to zero in tests
+    assert b.handle("module", {"action": "open", "address": "53"})["bus_quiet"] is True
+    calls_before = b.session.helper_calls
+    r = b.handle("module", {"action": "open", "address": "01"})
+    assert r["error"] == "bus_quiet" and r["retry_after"] > 0 and r["next_step"], r
+    assert b.session.helper_calls == calls_before  # refused before VCDS was touched
+    clock[0] += nav.BUS_QUIET_BACKOFF_S + 1
+    # the pause is over: the module is tried again
+    assert b.handle("module", {"action": "open", "address": "01"}).get("error") != "bus_quiet"
+
+
+def test_a_gateway_that_does_not_answer_pauses_every_read_not_only_module_opens(make_bridge, monkeypatch):
+    # Live 2026-12-17: the gateway list took 36 s to say "not supported", an Auto-Scan 372 s; neither helped.
+    from vcds_bridge import nav
+    monkeypatch.setattr(nav.config, "PACE", 1.0)  # pauses are scaled to zero in tests
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["gateway_silent"] = True
+    b = make_bridge(scenario=sc)
+    assert b.handle("autoscan", {})["error"] == "no_vehicle"
+    for op, args in (("autoscan", {}), ("autoscan", {"gateway_only": True}), ("module", {"action": "open", "address": "01"})):
+        r = b.handle(op, args)
+        assert r["error"] == "bus_quiet" and r["retry_after"] > 0 and r["next_step"] and r["committed"] is False, (op, r)

@@ -460,9 +460,23 @@ MODULE_COOLDOWN_S = 5.0  # pause per module address after no_communication/timeo
 # VCDS waits for the gateway; with the car awake it takes ~1.5 s. Slow list + silent module = quiet bus.
 QUIET_BUS_SELECT_S = 20.0
 QUIET_BUS_NOTE = ("The module list also took long to appear, so the gateway hardly answered either: the whole bus "
-                  "is quiet, not only this module. The port test can still say ignition on. Ask the user to lock "
-                  "the car, wait 2-3 minutes, unlock, switch the ignition on, then retry.")
+                  "is quiet, not only this module. The port test can still say ignition on. Ask the user to unplug the "
+                  "HEX-V2 and plug it in again, then switch the ignition off and on; if that does not help, lock the "
+                  "car, wait 2-3 minutes, unlock and switch the ignition on. Then retry.")
+BUS_QUIET_BACKOFF_S = 60.0  # live 2026-12-17: retries into a quiet bus cost 33-155 s each and made nothing better
 SELECT_RETRY_S = 10.0  # VCDS shows the module list within ~1.5 s with a car (gateway read), ~0.5 s without
+
+
+def refuse_while_quiet(sess: Session, **why) -> None:
+    """After a quiet-bus answer nothing is tried for a minute: each retry cost 33-370 s and made nothing better."""
+    left = sess._bus_quiet_until - time.monotonic()
+    if left > 0:
+        raise BridgeError("bus_quiet", "the bus did not answer a moment ago; nothing is tried until it has had a pause",
+                          retry_after=round(left, 1), committed=False, **why)
+
+
+def note_bus(sess: Session, quiet: bool) -> None:
+    sess._bus_quiet_until = time.monotonic() + BUS_QUIET_BACKOFF_S * config.PACE if quiet else 0.0
 
 
 @cloud_retry
@@ -474,6 +488,7 @@ def open_module(sess: Session, address: str) -> dict:
         raise BridgeError("cooldown",
                           f"module {a} recently failed to respond; wait before retrying",
                           address=a, retry_after=round(until - now, 2))
+    refuse_while_quiet(sess, address=a)
     go_main(sess)
     select_at = time.monotonic()
     sess.press("Select", screen="main", fresh=True)
@@ -521,8 +536,10 @@ def open_module(sess: Session, address: str) -> dict:
             sess._module_cooldowns[a] = time.monotonic() + MODULE_COOLDOWN_S * config.PACE
         if e.code in ("no_communication", "vcds_unresponsive") and select_s >= QUIET_BUS_SELECT_S:
             e.details.update(bus_quiet=True, select_s=round(select_s, 1), note=QUIET_BUS_NOTE)
+            note_bus(sess, True)
         raise
     sess._module_cooldowns.pop(a, None)
+    note_bus(sess, False)
     info = controller_info(res)
     sess.vehicle = {**sess.vehicle, "state": "connected", "last_module": a}
     sess.current_module = {"address": a, **info}

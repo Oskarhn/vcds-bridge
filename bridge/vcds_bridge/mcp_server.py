@@ -180,7 +180,7 @@ def _lean(res: dict[str, Any]) -> dict[str, Any]:
 # minutes. So a call that runs longer than REPLY_S answers with a job id and goes on in the background; the agent
 # collects it with vcds_status(job=...). Nothing else may start meanwhile: a call queued behind it would run
 # later, unseen by an agent whose own call was cancelled. 0 waits as long as the call takes.
-REPLY_S = float(os.environ.get("VCDS_BRIDGE_MCP_REPLY_S", "50"))
+REPLY_S = float(os.environ.get("VCDS_BRIDGE_MCP_REPLY_S", "45"))
 _jobs: dict[str, tuple[threading.Thread, dict[str, Any]]] = {}
 _job_seq = 0
 _jobs_lock = threading.Lock()  # tool calls can arrive on several threads at once
@@ -203,7 +203,9 @@ def _await(job: str) -> dict[str, Any]:
     thread, box = entry
     thread.join(REPLY_S if REPLY_S > 0 else None)
     if thread.is_alive():
-        return {"still_running": box["op"], "job": job,
+        # the daemon answers status while a call runs, with what that call says it is doing (at most 5 s)
+        said = _call("status").get("progress") if REPLY_S > 0 else None
+        return {"still_running": box["op"], "job": job, **({"progress": said} if said else {}),
                 "next_step": f"Still working. Call vcds_status(job='{job}') again; do not start it anew."}
     with _jobs_lock:
         if _jobs.pop(job, None) is None:  # another poll took it first

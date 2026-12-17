@@ -14,6 +14,8 @@ from .session import Session
 from .nav import (
     END_RE,
     POLL,
+    note_bus,
+    refuse_while_quiet,
     _big_text,
     _dismiss,
     _message_text,
@@ -75,6 +77,7 @@ def _gateway_list_failure(msg: str, why: str | None = None) -> BridgeError:
 @cloud_retry
 def gateway_list(sess: Session) -> dict:
     """2-second CAN Gateway Installation List: every installed module and OK / Malfunction status."""
+    refuse_while_quiet(sess)
     go_main(sess)
     sess.press("Applications", screen="main", settle=0.8, fresh=True)
     _wait_screen(sess, {"applications"}, 15, "Applications screen")
@@ -92,8 +95,10 @@ def gateway_list(sess: Session) -> dict:
                            "ok": st.upper().startswith("OK")})
     go_main(sess, fresh=True, abort=True)  # our own list: never refused as a scan the bridge did not start
     if not status:
+        # no pause here: "not supported" is also what a car without a CAN gateway says; an Auto-Scan with no module does set it
         raise _gateway_list_failure(" ".join(ln.strip() for ln in text.splitlines() if ln.strip())[:300],
                                     link_state(sess))
+    note_bus(sess, False)
     malfunctions = [m for m in status if not m["ok"]]
     return {"ok": True, "source": "control_text", "module_count": len(status),
             "malfunction_count": len(malfunctions), "malfunctions": malfunctions, "status_list": status}
@@ -114,6 +119,7 @@ def _closest_labels(wanted: str, labels: list[str], limit: int = 15) -> list[str
 def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, gateway_only: bool = False) -> dict:
     if gateway_only:
         return gateway_list(sess)
+    refuse_while_quiet(sess)
     go_main(sess)
     sess.press("Auto-Scan", screen="main", kind="push", fresh=True)
     sc = _wait_screen(sess, {"autoscan"}, 20, "Auto-Scan screen")
@@ -154,6 +160,7 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
         lb = _results_listbox(scr)
         if lb is not None:
             n = lb.extra.get("items", 0)
+            s.set_progress(f"Auto-Scan running: {n} lines in the result list so far")
             stop_btn = next((c for c in scr.controls if c.kind == "push" and c.label == "Stop"), None)
             save_btn = next((c for c in scr.controls if c.kind == "push" and c.label == "Save"), None)
             if n > 0 and (stop_btn is None or not stop_btn.enabled) and (save_btn is None or save_btn.enabled):
@@ -239,8 +246,10 @@ def autoscan(sess: Session, chassis: str | None = None, timeout: float = 900, ga
     if not parsed["module_count"]:
         # The scan ran but no module answered: say what VCDS said instead of reporting an empty car.
         said = [ln for ln in body if not ln.startswith(("VIN:", "Scan:", "-"))]
+        note_bus(sess, True)
         raise BridgeError("no_vehicle", " ".join(said[:3]) or "no control module answered the Auto-Scan",
                           raw_file=str(run_copy), end=parsed["end"], screenshot=shot["path"])
+    note_bus(sess, False)
     reach = [m for m in parsed["status_list"] if m["status"] and "cannot be reached" in m["status"].lower()]
     lost = {"warning": parsed["end"]["power_note"]} if parsed["end"].get("power_lost") else {}
     return {"ok": True, **lost, "source": source, "export_file": str(export) if export else None, "raw_file": str(run_copy),

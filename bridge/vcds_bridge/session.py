@@ -37,6 +37,7 @@ PRESS_ENABLE_WAIT_S = 8.0  # how long a flow waits for a greyed-out VCDS button 
 BUSY_PRESS_WAIT_S = 30.0  # as go_main waits for a busy VCDS
 HIDDEN_RECHECK_S = 0.8  # how long VCDS's windows must stay hidden before the bridge calls it another program's doing
 SETTLE_POLL_S = 0.03  # top-level window checks after a click; they send VCDS no messages, so they cost it nothing
+PROGRESS_FRESH_S = 10.0  # a progress text older than this belongs to an earlier call
 QUICK_POLL_S = 0.04  # the same check between full snapshots in wait_for
 # Live 26.9.0, Select: the main window greys out at 254 ms and the next window shows at 376 ms. While no VCDS window
 # can be used, VCDS is between two screens: wait for the next one, up to this much past the settle limit.
@@ -95,6 +96,8 @@ class Session(Lifecycle):
         self.adopted: dict[str, int] = {}  # pidfds of an orphaned VCDS + Xvfb we took over
         self._busy_budget: float = BUSY_GRACE
         self._module_cooldowns: dict[str, float] = {}
+        self._progress: tuple[str, float] | None = None  # what a long call is doing now, and when that was said
+        self._bus_quiet_until = 0.0  # after a quiet-bus answer no module is opened until then (nav.open_module)
 
     def reset_busy_budget(self) -> None:
         self._busy_budget = BUSY_GRACE
@@ -650,6 +653,14 @@ class Session(Lifecycle):
                 raise
         return self.act("click", c.ref, snapshot_id=self.generation, approved=approved, settle=settle, fresh=True)
 
+    def set_progress(self, text: str) -> None:
+        self._progress = (text, time.monotonic())
+
+    def progress_now(self) -> str | None:
+        """What the running call says it is doing, if it said so in the last few seconds (status shows it)."""
+        p = self._progress
+        return p[0] if p and time.monotonic() - p[1] < PROGRESS_FRESH_S else None
+
     def wait_for(self, pred, timeout: float, interval: float = 0.5, what: str = "screen",
                  check_current: bool = False):
         if check_current and self.screens:
@@ -666,6 +677,7 @@ class Session(Lifecycle):
         while (now := time.monotonic()) < deadline:
             if now >= due:
                 self.snapshot()
+                self.set_progress(f"waiting for {what}, {round(now - start)} s")
                 if hit := pred(self):
                     return hit
                 act = self.active()

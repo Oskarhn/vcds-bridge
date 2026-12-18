@@ -69,7 +69,8 @@ foreach ($d in @("$HOME\.claude\skills", "$HOME\.codex\skills")) {
     if ((Test-Path (Split-Path $d)) -and -not ($here -eq $dest.TrimEnd("\")) -and (Ask "Copy this skill to $dest?")) {
         New-Item -ItemType Directory -Force $dest | Out-Null
         Remove-Item "$dest\vcds_bridge-*.whl" -ErrorAction SilentlyContinue  # an older wheel must not win later
-        Copy-Item "$here\SKILL.md", "$here\install.ps1" -Destination $dest -Force
+        if (Test-Path "$here\SKILL.md") { Copy-Item "$here\SKILL.md", "$here\install.ps1" -Destination $dest -Force }
+        else { Invoke-WebRequest "https://raw.githubusercontent.com/Oskarhn/vcds-bridge/main/skill/vcds-bridge/SKILL.md" -OutFile "$dest\SKILL.md" -UseBasicParsing }  # run from a lone downloaded install.ps1
         if ($wheel) { Copy-Item $wheel.FullName -Destination $dest -Force }
     }
 }

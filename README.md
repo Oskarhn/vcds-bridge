@@ -14,6 +14,15 @@ Reading never changes the car, so the agent reads freely. Writing is your call. 
 
 ![VCDS main screen, captured by the bridge from its private display](logbook/img/01-main-screen-xvfb.png)
 
+**Quickest way in (Windows):** tell your agent (Claude Code, Claude Desktop or Codex) to install the skill from this repository, or do it yourself:
+
+```powershell
+iwr https://raw.githubusercontent.com/Oskarhn/vcds-bridge/main/skill/vcds-bridge/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+It installs `uv` if you lack it, installs the bridge, registers the MCP server with the agent apps it finds, copies the skill and runs `vcds-bridge doctor`. It asks before each step. The CLI (`vcds-bridge ...`) comes along, so you can use VCDS from a terminal without any agent.
+
 The bridge works through VCDS's own windows and the files VCDS writes. It does not modify or redistribute VCDS, and it does not touch its licensing. You need your own licensed VCDS and interface.
 
 ## The workshop
@@ -94,7 +103,7 @@ Ross-Tech supports VCDS on a Mac only with Windows installed through Boot Camp, 
 
 ## Share it with someone else
 
-`uv run python toolbox/make-release.py` builds `dist/vcds-bridge-skill-<version>.zip` (the wheel, `skill/vcds-bridge/SKILL.md`, `install.ps1`, the beginner guides and checksums; it refuses to go on if `vcdshelper.exe` is not the recorded one). Send the zip. On the other PC the person unzips it into the agent's skills folder and tells the agent to read `SKILL.md`; the agent runs `install.ps1` after the person's yes. The repo stays private; nothing is published.
+`uv run python toolbox/make-release.py` builds `dist/vcds-bridge-skill-<version>.zip` (the wheel, `skill/vcds-bridge/SKILL.md`, `install.ps1`, the beginner guides and checksums; it refuses to go on if `vcdshelper.exe` is not the recorded one). Send the zip. On the other PC the person unzips it into the agent's skills folder and tells the agent to read `SKILL.md`; the agent runs `install.ps1` after the person's yes. The same files are in the repository, so a skill copied straight from GitHub works without the zip.
 
 ## Connect your agent
 

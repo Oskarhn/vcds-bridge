@@ -1071,3 +1071,31 @@ def test_a_gateway_that_does_not_answer_pauses_every_read_not_only_module_opens(
     for op, args in (("autoscan", {}), ("autoscan", {"gateway_only": True}), ("module", {"action": "open", "address": "01"})):
         r = b.handle(op, args)
         assert r["error"] == "bus_quiet" and r["retry_after"] > 0 and r["next_step"] and r["committed"] is False, (op, r)
+
+
+def test_a_channel_list_that_is_still_empty_is_waited_for_not_called_missing(make_bridge, monkeypatch):
+    # Live 2026-12-18: right after a log the selector was open with no rows yet: "no channel 'Engine speed'".
+    from vcds_bridge import config, measure
+    monkeypatch.setattr(config, "PACE", 1.0)
+    monkeypatch.setattr(measure, "pause", lambda s: None)
+    b = make_bridge()
+    listed = b.handle("measure", {"action": "channels", "address": "53"})
+    loc = listed["channels"][0]["loc"]
+    real, calls = measure._read_channels, []
+
+    def lazy(sess):
+        calls.append(1)
+        ref, chans, page = real(sess)
+        return (ref, [], page) if len(calls) < 3 else (ref, chans, page)
+    monkeypatch.setattr(measure, "_read_channels", lazy)
+    r = b.handle("measure", {"action": "select", "channels": [loc]})
+    assert r.get("ok") and len(calls) >= 3, r
+
+
+def test_a_silent_abs_or_parking_brake_gets_the_standstill_hint(make_bridge):
+    # Live 2026-12-18: 03 and 53 refused diagnostics at 34-62 km/h, 4 of 4.
+    for addr, hinted in (("53", True), ("17", False)):
+        sc = copy.deepcopy(DEFAULT_SCENARIO)
+        sc["modules"][addr]["no_response"] = True
+        r = make_bridge(scenario=sc).handle("module", {"action": "open", "address": addr})
+        assert r["error"] == "no_communication" and ("moving" in r.get("note", "")) is hinted, r

@@ -85,6 +85,20 @@ def _read_channels(sess: Session) -> tuple[str, list[dict], dict]:
     return lst.ref, chans, page
 
 
+CHANNELS_LOAD_S = 10.0  # live 2026-12-18: right after a log the selector was open but its list still empty
+
+
+def _loaded_channels(sess: Session) -> tuple[str, list[dict], dict]:
+    """_read_channels, once VCDS has filled the list: an empty list is VCDS still reading, not a module with none."""
+    deadline = time.monotonic() + CHANNELS_LOAD_S * config.PACE
+    while True:
+        got = _read_channels(sess)
+        if got[1] or time.monotonic() >= deadline:
+            return got
+        sess.snapshot()
+        pause(0.5)
+
+
 def amv_channels(sess: Session, address: str, search: str | None = None) -> dict:
     a = addr(address)
     amv_open(sess, a)
@@ -445,7 +459,7 @@ def amv_select(sess: Session, channels: list[str]) -> dict:
     if not channels or len(channels) > AMV_MAX_CHANNELS:
         raise BridgeError("bad_request", f"give 1..{AMV_MAX_CHANNELS} channels")
     _snapshot_when_answering(sess)
-    ref, chans, _ = _read_channels(sess)
+    ref, chans, _ = _loaded_channels(sess)
     want = set()
     for key in channels:
         k = key.strip().lower()

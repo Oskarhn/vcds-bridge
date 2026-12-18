@@ -464,6 +464,11 @@ QUIET_BUS_NOTE = ("The module list also took long to appear, so the gateway hard
                   "HEX-V2 and plug it in again, then switch the ignition off and on; if that does not help, lock the "
                   "car, wait 2-3 minutes, unlock and switch the ignition on. Then retry.")
 BUS_QUIET_BACKOFF_S = 60.0  # live 2026-12-17: retries into a quiet bus cost 33-155 s each and made nothing better
+# Live 2026-12-18 (Passat B7 diesel, 34-62 km/h): 03 and 53 answered "No Response" 4 times out of 4 while the car
+# moved, with the bus fine (01 answered in 1 s) and both modules read in an Auto-Scan.
+STANDSTILL_MODULES = {"03", "53"}
+MOVING_NOTE = ("ABS/ESP (03) and the parking brake (53) often refuse a diagnostic session while the car is moving. "
+               "If the car is moving, ask the user to stop and try again; an Auto-Scan still lists their faults.")
 SELECT_RETRY_S = 10.0  # VCDS shows the module list within ~1.5 s with a car (gateway read), ~0.5 s without
 
 
@@ -566,7 +571,8 @@ def _raise_for_message(sess: Session, msg: Screen, a: str) -> None:
             raise BridgeError("no_vehicle", f"{text.strip()} ({NO_POWER_MSG})", address=a, screenshot=shot["path"])
         if why == "no_adapter":
             raise BridgeError("no_adapter", text, address=a, screenshot=shot["path"], **_no_adapter_hint())
-        raise BridgeError("no_communication", text, address=a, screenshot=shot["path"])
+        hint = {"note": MOVING_NOTE} if a in STANDSTILL_MODULES else {}
+        raise BridgeError("no_communication", text, address=a, screenshot=shot["path"], **hint)
     if FUNCTION_NA.search(text):
         raise BridgeError("unsupported", text, address=a, screenshot=shot["path"])
     raise BridgeError("modal_blocked", text, address=a, screenshot=shot["path"])

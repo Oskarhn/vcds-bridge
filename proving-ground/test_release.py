@@ -35,6 +35,7 @@ def test_the_installer_is_ps5_safe_and_asks_before_it_changes_anything():
     assert "&&" not in ps and "?." not in ps and "??" not in ps  # Windows PowerShell 5.1 has none of these
     assert "--force" in ps and "setup-claude --yes --app" in ps  # the bridge edits the settings files, not the script
     assert "Add-Content" not in ps and "add-json" not in ps  # ANSI writes and PowerShell quoting broke these
+    assert "archive/refs/heads/main.zip" in ps  # a skill copied from GitHub has no wheel: it installs from the repo
     assert ps.isascii()  # Windows PowerShell 5.1 reads a script without a BOM as ANSI
 
 

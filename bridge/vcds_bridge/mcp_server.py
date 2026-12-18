@@ -24,25 +24,18 @@ INSTRUCTIONS = """\
 Bridge to Ross-Tech VCDS on this PC. Drive VCDS yourself; never ask the user to click, copy codes or take screenshots.
 
 Reading never changes the car, so read freely:
-1. Call vcds_session(action="start") directly (idempotent; returns full status).
-   - Screen: VCDS is on the user's screen by default, so they can follow every click and scan (it opens behind their window and never moves their mouse). Their choice holds for the session: "hide" runs it out of sight, "show" brings it back. They may click in VCDS too: on user_activity, inspect before acting, and pause and ask them if it keeps happening.
-   - VIN: saved locally on PC, masked in MCP by default. Ask once at session start if they want VIN hidden (default) or visible for this session (show_vin / hide_vin). Never post/commit a VIN online unless asked.
-   - Version: start reports vcds_version and tested_vcds_version. Call check_update once per session; tell the user if a newer bridge or VCDS exists and offer to update (only on their yes). On 'version_notice' with no matching release, adapt via vcds_inspect + vcds_act.
-2. vcds_autoscan (no port test needed first; it answers no_adapter or no_vehicle itself): authoritative installed-module list and faults. Never guess module addresses (e.g. EPB is 53 on most platforms, 03 on MQB; confirm from Auto-Scan).
-3. vcds_port_test only when the link is in doubt or before long writes: adapter (interface_found) vs car power (VBat/Vign); pass on any battery_note. On vcds_exited, start again.
-4. Dig into relevant modules: vcds_module (faults/freeze frames/read), vcds_measure (use search= on large UDS channel lists; for live driving, poll snapshot and swap channels via select without reconnecting). Any other screen (Security Access, SRI, OBD-II, Applications, Long Coding): vcds_inspect + vcds_act + vcds_read.
-5. Explain findings so someone who is not a mechanic understands: what the part does, likely causes in order, what data rules out, and what needs physical inspection.
-   Write replies and reports the Humanizer way (github.com/oskarhn/humanizer): keep every code, number, unit and doubt exact; lead with what matters; plain words, no filler or hype; never invent causes or certainty.
+1. vcds_session(action="start") first (idempotent). VCDS is on the user's screen by default; action show/hide changes that for the session. If user_activity appears, inspect before acting; ask them to stop if it repeats. The VIN is masked by default: ask once whether to show it (show_vin/hide_vin), and never post or commit it. Call check_update once per session and offer an update only on their yes.
+2. vcds_autoscan (no port test first; it says no_adapter or no_vehicle itself): the real module list and faults. Never guess addresses (EPB is 53 on most cars, 03 on MQB).
+3. vcds_port_test only when the link is in doubt or before long writes. On vcds_exited, start again.
+4. vcds_module (faults, freeze frames, read), vcds_measure (search= on big channel lists; poll snapshot while driving, swap channels with select). Any other screen: vcds_inspect + vcds_act + vcds_read.
+5. Explain so someone who is not a mechanic understands: what the part does, likely causes in order, what data rules out, what needs a physical check. Keep every code, number, unit and doubt exact; plain words; never invent causes or certainty.
 
-Showing results (you steer this; the user should not need VCDS's screens):
-- Default: answer in chat, in the user's language, built on the result's `overview`: the verdict first, then each fault with its exact code, what the part does, what VCDS's status words mean, and what to do. Mention `report_file` once: the full report, tidy, to open in a browser or print. It is filed in `car_folder` (one folder per car, named by model; index.html lists everything done to it): tell the user once where it is; vcds_session(action="cars", address=<folder name>) opens it for them. Its paths show the VIN masked: read a filed page with vcds_read(path=report_id). `since_last` / the overview's last line say which codes are new or gone since the last read of this car.
-- To let them see a module's fault codes in VCDS itself: vcds_session(action="show", address=<module>).
-- Errors: say in one plain sentence what happened and what the user must do (user_action), if anything. Never only the error code.
+Showing results: answer in chat in the user's language, built on the result's `overview` (verdict first, then each fault with its exact code, what the part does and what to do). Mention `report_file` once (the full tidy report, filed in `car_folder`, one folder per car): vcds_session(action="cars", address=<folder name>) opens it; read a filed page with vcds_read(path=report_id). `since_last` says which codes are new or gone. To show a module in VCDS itself: vcds_session(action="show", address=<module>). On errors say in one plain sentence what happened and what the user must do (user_action).
 
 Writes (coding, adaptation, Basic Settings, Output Tests, clearing codes, Do It!/Go!/Start/Save):
-- Ask before each write (what, module, why). Only after the user says yes, pass user_confirmed=true. Never claim a yes the user did not give. It is their car: if they want something you think is risky (a change while driving, the VIN shown), name the risk once in one sentence, then do it on their yes.
-- Full access: if the user grants it, call vcds_session(action="full_access") (one desktop yes); call action="ask" whenever they want you to ask again.
-- Read before writing (keep prior value to revert) and read back after. Never repeat unknown_outcome; inspect first. A change's outcome is verified (read back equal) or unverified (read it yourself before saying it worked).
+- Ask before each write (what, module, why). Only after the user says yes, pass user_confirmed=true. Never claim a yes the user did not give. It is their car: name a risk once in a sentence (a change while driving), then do it on their yes.
+- Full access, if they grant it: vcds_session(action="full_access") (one desktop yes); action="ask" makes you ask again.
+- Read before writing (keep the old value) and read back after. Never repeat unknown_outcome; inspect first. A change is verified (read back equal) or unverified (read it yourself before saying it worked).
 """
 
 mcp = MCPServer("vcds-bridge", instructions=INSTRUCTIONS, version="0.2.0")

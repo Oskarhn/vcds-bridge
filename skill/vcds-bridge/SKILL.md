@@ -17,7 +17,7 @@ Run `vcds-bridge doctor` in a shell. If the command is not found, install from t
 powershell -ExecutionPolicy Bypass -File "<this folder>\install.ps1" -Yes
 ```
 
-First tell the user in chat what it does: installs `uv` if missing, installs the bridge, registers the MCP server with this agent app (and Claude Desktop/Codex if found), checks everything. Run the command above only after their yes: `-Yes` is there because your shell cannot answer its prompts. Then run `vcds-bridge doctor` again. Every line with `"ok": false` has a `fix`; do what it says, or tell the user the one thing they must do. Common ones:
+With no wheel in the folder (the skill was copied straight from GitHub) it downloads the bridge from GitHub instead (`-Source <zip url>` to change that). First tell the user in chat what it does: installs `uv` if missing, installs the bridge, registers the MCP server with this agent app (and Claude Desktop/Codex if found), checks everything. Run the command above only after their yes: `-Yes` is there because your shell cannot answer its prompts. Then run `vcds-bridge doctor` again. Every line with `"ok": false` has a `fix`; do what it says, or tell the user the one thing they must do. Common ones:
 
 - VCDS missing: the user installs it from ross-tech.com (the installer's last page offers to start VCDS: decline it, VCDS must not run as Administrator).
 - "Agent app set up" false: this agent app is not registered. Run `vcds-bridge setup-claude --app desktop|claude-code|codex` (add `--yes` after the user's yes), then restart this agent app so the `vcds_*` tools show up. Do not ignore it.

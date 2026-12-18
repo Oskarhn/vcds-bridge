@@ -24,7 +24,7 @@ The bridge works through VCDS's own windows and the files VCDS writes. It does n
 | [`hands/`](hands/)                   | `vcdshelper.exe`, a small Win32 program that runs next to VCDS and does the reading and clicking.                              |
 | [`garage/`](garage/)                 | Things to run: the one-shot car check, CLI and MCP examples, and simulated cars for trying it all without one.                 |
 | [`logbook/`](logbook/)               | How it was built, what happened in the car, and what is proven. Screenshots included.                                          |
-| [`proving-ground/`](proving-ground/) | 221 tests against a simulated VCDS, Windows live-findings regressions, native Wine/MinGW helper tests (run when Wine + MinGW are present), concurrency proofs, multilingual Control-ID tests and Unix-socket daemon tests. |
+| [`proving-ground/`](proving-ground/) | 650+ tests against a simulated VCDS, Windows live-findings regressions, native Wine/MinGW helper tests (run when Wine + MinGW are present), concurrency proofs, multilingual Control-ID tests and Unix-socket daemon tests. |
 | [`toolbox/`](toolbox/)               | Setup without root (Xvfb, MinGW, Wine fonts) and the tools behind the documentation.                                           |
 
 ## Install
@@ -79,7 +79,7 @@ vcds-bridge start; vcds-bridge port-test
 
 The bridge finds VCDS through the installer's entry in the registry, so an install on another drive works too; without one it looks in `C:\Ross-Tech\VCDS`, `Program Files` localized folders such as `VCDS-DRV` and `Ross-Tech` on your other local drives. If it still cannot find VCDS, the agent asks you where it is and passes the path once (`vcds_exe`, or `--vcds-exe` on the CLI); the bridge remembers it in `%APPDATA%\vcds-bridge\config.json`. It keeps its state in `%LOCALAPPDATA%\vcds-bridge` and opens no console windows. The full-access question is a Windows dialog that stays on top and counts as no after 180 seconds.
 
-Five things to know on Windows:
+Things to know on Windows:
 
 - **You see VCDS work, unless you ask it not to.** By default VCDS is on your screen, so you can follow every click and scan. It opens behind the window you are in and nothing takes the keyboard. Say _"hide VCDS"_ and the agent runs it on a separate Windows desktop for the rest of the session (`vcds-bridge start --hidden`, or `VCDS_BRIDGE_VISIBLE=0` as your default); say _"show me VCDS"_ to bring it back. The full-access question reminds you of this choice. The bridge clicks its buttons with window messages, so the mouse does not move and VCDS never jumps to the front. If you click in VCDS while the agent works, the agent is told (`user_activity`). It looks at the screen again before its next step, and asks you to pause if it keeps happening. VCDS runs only one copy, so if you open VCDS yourself while it runs out of sight, the bridge notices: when the agent is not busy, VCDS comes up on your screen and stays open for you; when it is busy, a notice tells you why nothing opened, and the agent is told too. A silent notice also tells you when a job of 30 seconds or more (an Auto-Scan, say) is done; `VCDS_BRIDGE_NOTIFY=0` turns notices off.
 - **Do not run VCDS as Administrator.** The VCDS installer's last page starts VCDS with Administrator rights. Windows then blocks the bridge from reading, clicking or closing it, and the agent will ask you to close that VCDS window. A VCDS you opened normally is picked up as it is.

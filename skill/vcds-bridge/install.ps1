@@ -1,5 +1,5 @@
 <#
-  Installs vcds-bridge from the wheel next to this script and registers it with the agent app(s) on this PC.
+  Installs vcds-bridge from the wheel next to this script (or from GitHub when there is none) and registers it with the agent app(s) on this PC.
   Asks before each change. Pass -Yes when the user has already said yes in chat (an agent's shell cannot answer prompts).
     -Agent auto|claude-code|codex|desktop|none   which apps to register with (auto: every one found)
   The settings files are edited by vcds-bridge itself (vcds-bridge setup-claude --app ...), not by this script, so
@@ -7,7 +7,8 @@
 #>
 param(
     [ValidateSet("auto", "claude-code", "codex", "desktop", "none")][string]$Agent = "auto",
-    [switch]$Yes
+    [switch]$Yes,
+    [string]$Source = "https://github.com/Oskarhn/vcds-bridge/archive/refs/heads/main.zip"  # used when no wheel is next to this script
 )
 $ErrorActionPreference = "Stop"
 $here = (Split-Path -Parent $MyInvocation.MyCommand.Path).TrimEnd("\")
@@ -23,7 +24,8 @@ function Check([string]$what) { if ($LASTEXITCODE -ne 0) { throw "$what failed (
 if ($env:OS -ne "Windows_NT") { throw "VCDS runs on Windows. Use the README for Linux (Wine)." }
 $wheel = Get-ChildItem -Path $here -Filter "vcds_bridge-*.whl" |
     Sort-Object { [version](($_.Name -split "-")[1] -replace "[^0-9.].*$", "") } | Select-Object -Last 1
-if (-not $wheel) { throw "No vcds_bridge-*.whl next to install.ps1." }
+$package = if ($wheel) { $wheel.FullName } else { $Source }  # a zip release has the wheel; a plain GitHub copy of the skill does not
+$packageName = if ($wheel) { $wheel.Name } else { $Source }
 
 # 1. uv, the tool that installs the bridge in its own Python
 if (-not (Have "uv")) {
@@ -35,8 +37,8 @@ if (-not (Have "uv")) {
 }
 
 # 2. the bridge
-if (-not (Ask "Install $($wheel.Name)?")) { throw "Nothing installed." }
-uv tool install --force $wheel.FullName
+if (-not (Ask "Install $packageName?")) { throw "Nothing installed." }
+uv tool install --force $package
 Check "uv tool install (it needs internet once, for Python and the mcp package)"
 $bin = (uv tool dir --bin).Trim()
 $env:Path = "$bin;$env:Path"
@@ -67,7 +69,8 @@ foreach ($d in @("$HOME\.claude\skills", "$HOME\.codex\skills")) {
     if ((Test-Path (Split-Path $d)) -and -not ($here -eq $dest.TrimEnd("\")) -and (Ask "Copy this skill to $dest?")) {
         New-Item -ItemType Directory -Force $dest | Out-Null
         Remove-Item "$dest\vcds_bridge-*.whl" -ErrorAction SilentlyContinue  # an older wheel must not win later
-        Copy-Item "$here\SKILL.md", "$here\install.ps1", $wheel.FullName -Destination $dest -Force
+        Copy-Item "$here\SKILL.md", "$here\install.ps1" -Destination $dest -Force
+        if ($wheel) { Copy-Item $wheel.FullName -Destination $dest -Force }
     }
 }
 

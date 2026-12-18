@@ -114,4 +114,4 @@ def test_a_busy_status_says_what_the_running_call_is_doing(make_bridge):
     r = b.handle("status", {}, "someone-else")
     assert r["error"] == "session_busy" and r["progress"].startswith("Auto-Scan running: 7")
     b.session._progress = ("old", b.session._progress[1] - 60)  # a call that ended long ago says nothing
-    assert b.handle("status", {}, "someone-else")["progress"] is None
+    assert "progress" not in b.handle("status", {}, "someone-else")

@@ -204,7 +204,7 @@ def _await(job: str) -> dict[str, Any]:
     thread.join(REPLY_S if REPLY_S > 0 else None)
     if thread.is_alive():
         # the daemon answers status while a call runs, with what that call says it is doing (at most 5 s)
-        said = _call("status").get("progress") if REPLY_S > 0 else None
+        said = _progress_of_running_call() if REPLY_S > 0 else None
         return {"still_running": box["op"], "job": job, **({"progress": said} if said else {}),
                 "next_step": f"Still working. Call vcds_status(job='{job}') again; do not start it anew."}
     with _jobs_lock:
@@ -249,6 +249,17 @@ def call(op: str, **args) -> dict[str, Any]:
         _jobs[job] = (thread, box)
         thread.start()
     return _gated(_await(job))
+
+
+PROGRESS_LOOKUP_S = 6.0  # a wedged daemon must not push the reply past Claude Desktop's 60 s
+
+
+def _progress_of_running_call() -> str | None:
+    out: dict[str, Any] = {}
+    t = threading.Thread(target=lambda: out.update(_call("status")), daemon=True)
+    t.start()
+    t.join(PROGRESS_LOOKUP_S)
+    return out.get("progress")
 
 
 def _call(op: str, **args) -> dict[str, Any]:

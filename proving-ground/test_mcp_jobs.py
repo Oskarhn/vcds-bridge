@@ -104,3 +104,14 @@ def test_a_running_job_says_what_it_is_doing(slow, monkeypatch):
                         if op == "status" else real(op, **a))
     first = mcp_server.vcds_autoscan()
     assert first["still_running"] == "autoscan" and first["progress"] == "Auto-Scan running: 12 lines"
+
+
+def test_a_wedged_daemon_does_not_hold_the_still_running_reply(monkeypatch):
+    # The progress lookup asks the daemon; if it never answers, the reply still goes out.
+    import time
+    from vcds_bridge import mcp_server
+    monkeypatch.setattr(mcp_server, "PROGRESS_LOOKUP_S", 0.2)
+    monkeypatch.setattr(mcp_server, "_call", lambda op, **a: time.sleep(5) or {"progress": "late"})
+    t0 = time.monotonic()
+    assert mcp_server._progress_of_running_call() is None
+    assert time.monotonic() - t0 < 2

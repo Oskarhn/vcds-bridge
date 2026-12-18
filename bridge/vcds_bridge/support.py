@@ -234,7 +234,7 @@ def doctor(cfg: Config) -> dict:
         except OSError as e:
             checks.append(_check(name, False, f"{folder}: {e.strerror or e}",
                                  "Free disk space, or set runs_dir in config.json to a folder you can write."))
-    left = unfinished_changes(cfg)
+    left = unfinished_changes()
     checks.append(_check("No unsettled changes", not left, f"{len(left)} change(s) not confirmed" if left else "none",
                          "Start a session; the agent lists them and checks each module with you."))
     for w in cfg.warnings:

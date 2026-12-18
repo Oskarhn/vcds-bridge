@@ -51,7 +51,7 @@ UNFINISHED_NEXT = ("These changes may or may not be on the car. Tell the user, r
                    "the journal; then call vcds_change(action='resolve', plan_id=...) for each.")
 
 
-def unfinished_changes(cfg=None) -> list[dict]:
+def unfinished_changes() -> list[dict]:
     """Changes whose effect on the car is not settled: cut off by a crash, a power cut or a killed process, or
     ended without a read-back. Listed at every start until resolved."""
     out = []

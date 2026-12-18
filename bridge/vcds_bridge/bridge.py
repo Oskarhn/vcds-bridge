@@ -443,7 +443,7 @@ class Bridge:
             info["vcds_exe_saved_to"] = saved_to
         if s.runs_fallback:
             info["runs_notice"] = s.runs_fallback
-        if left := flows.unfinished_changes(self.cfg):  # the bridge stopped mid-change: the car may hold it
+        if left := flows.unfinished_changes():  # the bridge stopped mid-change: the car may hold it
             info["unfinished_changes"] = {"changes": left, "next_step": flows.UNFINISHED_NEXT}
         out = {"started": not attach and not info.get("attached_existing"), "redact_vin": s.redact_vin, "vcds_version": s.vcds_version,
                "tested_vcds_version": TESTED_VCDS_VERSION, **info}

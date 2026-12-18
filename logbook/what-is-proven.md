@@ -151,6 +151,6 @@ Scope: **Windows 11 Pro 10.0.26200 (Norwegian display language), VCDS 26.9.0 (x6
 | Agent asks in chat before each write, or works freely after full access | MCP instructions | build log step 10; `test_instructions_ask_before_writes_by_default_and_explain_full_access` |
 | MCP registered in Claude Code, Codex, Antigravity                   | live config                | build log step 6                                                 |
 
-## Known and not yet done
+## Helper hardening, live without a car (2026-12-18)
 
-- **`hands/vcdshelper.c` hardening (audit F23).** Three small fixes are written down but not shipped, because the helper can only be proven against a real VCDS and the car was paused: list-box text buffers of at least 64 characters with an upper cap, `RECT` initialised and `GetWindowRect`/`GetDC`/`CreateCompatibleDC` checked in `op_capture`, and no `rmem` calls into a VCDS of the other bitness. A rebuild also needs the same MinGW as the recorded `vcdshelper.exe` (the one in `C:\Program Files\CodeBlocks` lacks `QueryFullProcessImageNameW` in its headers). Do it with a live smoke test (`vcds-bridge start`, `status`, a `module faults` read) before it ships.
+`vcdshelper.exe` 0.7.3 was rebuilt with the list-box buffer, capture and bitness fixes of audit F23 and smoke-tested against the real VCDS 26.9.0 with a HEX-V2 plugged in and no car: start, inspect (including the tab items read through the other process's memory), a `PrintWindow` screenshot, a port test that found the interface, Options and back, stop. A car was not needed and none was touched.

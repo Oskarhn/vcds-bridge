@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -File "<this folder>\install.ps1" -Yes
 First tell the user in chat what it does: installs `uv` if missing, installs the bridge, registers the MCP server with this agent app (and Claude Desktop/Codex if found), checks everything. Run the command above only after their yes: `-Yes` is there because your shell cannot answer its prompts. Then run `vcds-bridge doctor` again. Every line with `"ok": false` has a `fix`; do what it says, or tell the user the one thing they must do. Common ones:
 
 - VCDS missing: the user installs it from ross-tech.com (the installer's last page offers to start VCDS: decline it, VCDS must not run as Administrator).
-- "Agent app set up" false: restart this agent app after the installer registered the server, so the `vcds_*` tools show up.
+- "Agent app set up" false: that check only looks at Claude Desktop. If you are Claude Code or Codex, ignore it once install.ps1 registered you, and restart this agent app so the `vcds_*` tools show up.
 
 If the `vcds_*` tools are not available after a restart, you can still use the CLI the same way: `vcds-bridge start`, `vcds-bridge autoscan`, `vcds-bridge module faults 01`. Every command prints JSON.
 

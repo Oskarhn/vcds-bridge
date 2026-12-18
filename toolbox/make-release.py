@@ -63,7 +63,7 @@ def main() -> None:
     for g in GUIDES:
         shutil.copy2(ROOT / g, stage / g)
     sums = "".join(f"{sha256(f)}  {f.name}\n" for f in sorted(stage.iterdir()))
-    (stage / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    (stage / "SHA256SUMS").write_bytes(sums.encode("utf-8"))  # LF, so sha256sum -c works on any system
     target = dist / f"vcds-bridge-skill-{version}.zip"
     target.unlink(missing_ok=True)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:

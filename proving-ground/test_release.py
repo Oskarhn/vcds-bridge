@@ -50,3 +50,8 @@ def test_the_release_builder_refuses_a_helper_that_is_not_the_recorded_one(tmp_p
         assert "does not match" in str(e)
     else:
         raise AssertionError("a wrong helper went through")
+
+
+def test_the_checksum_file_has_unix_line_endings():
+    src = (ROOT / "toolbox" / "make-release.py").read_text(encoding="utf-8")
+    assert 'write_bytes(sums.encode("utf-8"))' in src and "write_text(sums" not in src

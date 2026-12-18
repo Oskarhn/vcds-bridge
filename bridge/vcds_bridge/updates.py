@@ -13,7 +13,7 @@ def bridge_version() -> str:
     try:
         return importlib.metadata.version("vcds-bridge")
     except importlib.metadata.PackageNotFoundError:
-        return "0.1.0"
+        return "0.2.0"
 
 
 RELEASES_URL = "https://api.github.com/repos/Oskarhn/vcds-bridge/releases/latest"

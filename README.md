@@ -92,6 +92,10 @@ Five things to know on Windows:
 
 Ross-Tech supports VCDS on a Mac only with Windows installed through Boot Camp, which exists on Intel Macs. Booted into Windows, follow the Windows steps above. Parallels and CrossOver are not supported by Ross-Tech and not tested here.
 
+## Share it with someone else
+
+`uv run python toolbox/make-release.py` builds `dist/vcds-bridge-skill-<version>.zip` (the wheel, `skill/vcds-bridge/SKILL.md`, `install.ps1`, the beginner guides and checksums; it refuses to go on if `vcdshelper.exe` is not the recorded one). Send the zip. On the other PC the person unzips it into the agent's skills folder and tells the agent to read `SKILL.md`; the agent runs `install.ps1` after the person's yes. The repo stays private; nothing is published.
+
 ## Connect your agent
 
 Raise the tool timeout in each, because an Auto-Scan takes minutes.

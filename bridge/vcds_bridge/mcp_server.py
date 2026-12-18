@@ -45,7 +45,7 @@ Writes (coding, adaptation, Basic Settings, Output Tests, clearing codes, Do It!
 - Read before writing (keep prior value to revert) and read back after. Never repeat unknown_outcome; inspect first. A change's outcome is verified (read back equal) or unverified (read it yourself before saying it worked).
 """
 
-mcp = MCPServer("vcds-bridge", instructions=INSTRUCTIONS, version="0.1.0")
+mcp = MCPServer("vcds-bridge", instructions=INSTRUCTIONS, version="0.2.0")
 _client: DaemonClient | None = None
 _lock = threading.Lock()
 _redact_vin = os.environ.get("VCDS_BRIDGE_REDACT_VIN", "1") != "0"

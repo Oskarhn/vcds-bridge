@@ -2,6 +2,10 @@
 
 This guide is for letting Claude read your car through VCDS, without knowing VCDS or programming. The technical description is in [README.md](README.md). [Norsk versjon](KOM-I-GANG.md).
 
+## Fastest way: the zip as a skill
+
+Got `vcds-bridge-skill-0.2.0.zip`? Unzip it into `C:\Users\<your name>\.claude\skills` (Claude Code) or `.codex\skills` (Codex), so you get a folder `vcds-bridge`. Tell your agent: **"Read SKILL.md in the vcds-bridge folder and set up the bridge."** It explains what it will do, asks first, then installs and connects everything. You only need VCDS, the interface and a car. The rest of this guide is the same path by hand.
+
 ## What you need
 
 - A Windows PC with Ross-Tech VCDS installed.

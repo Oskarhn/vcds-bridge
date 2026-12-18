@@ -2,6 +2,10 @@
 
 For deg som vil la Claude lese bilen din med VCDS, uten å kunne VCDS eller programmering. Den tekniske beskrivelsen står i [README.md](README.md). [English version](GETTING-STARTED.md).
 
+## Raskeste vei: zip-filen som en skill
+
+Har du fått `vcds-bridge-skill-0.2.0.zip`? Pakk den ut i `C:\Users\<ditt navn>\.claude\skills` (Claude Code) eller `.codex\skills` (Codex), så det blir en mappe `vcds-bridge`. Si til agenten din: **«Les SKILL.md i vcds-bridge-mappa og sett opp broen»**. Den forklarer hva den gjør, spør deg først, og installerer og kobler alt selv. Du trenger bare VCDS, grensesnittet og en bil. Resten av denne guiden er den samme veien for hånd.
+
 ## Det du trenger
 
 - En Windows-PC med VCDS fra Ross-Tech installert.

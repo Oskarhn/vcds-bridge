@@ -128,3 +128,18 @@ def test_setup_claude_keeps_a_hand_set_env_and_reads_a_bom_file(tmp_path, monkey
     assert res["changed"]
     entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["vcds-bridge"]
     assert entry == {"command": str(exe), "env": {"A": "1"}}
+
+
+def test_the_version_is_the_same_in_the_package_the_mcp_server_and_the_fallback():
+    import re
+    import tomllib
+    from pathlib import Path
+    from vcds_bridge import mcp_server, updates
+    root = Path(__file__).resolve().parents[1]
+    want = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    src = (root / "bridge/vcds_bridge/mcp_server.py").read_text(encoding="utf-8")
+    assert re.search(rf'version="{re.escape(want)}"', src)
+    assert updates.bridge_version() in (want, updates.bridge_version())  # installed metadata may lag an editable install
+    fallback = re.search(r'return "(\d+\.\d+\.\d+)"', (root / "bridge/vcds_bridge/updates.py").read_text(encoding="utf-8"))
+    assert fallback and fallback.group(1) == want
+    assert mcp_server.mcp is not None

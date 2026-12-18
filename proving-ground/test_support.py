@@ -217,3 +217,10 @@ def test_doctor_sees_codex(tmp_path, monkeypatch):
     (home / ".codex").mkdir()
     (home / ".codex" / "config.toml").write_text('[mcp_servers.vcds-bridge]\ncommand = "x"\n', encoding="utf-8")
     assert "Codex" in support._mcp_clients()
+
+
+def test_the_command_line_answers_version(capsys):
+    from vcds_bridge import cli, updates
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--version"])
+    assert e.value.code == 0 and updates.bridge_version() in capsys.readouterr().out

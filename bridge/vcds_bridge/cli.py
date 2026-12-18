@@ -25,6 +25,8 @@ def _flag_alias(s: argparse.ArgumentParser, name: str) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = JsonArgumentParser(prog="vcds-bridge", description="Drive Ross-Tech VCDS and read results as JSON.")
+    from .updates import bridge_version
+    p.add_argument("--version", action="version", version=f"vcds-bridge {bridge_version()}")
     p.add_argument("--direct", action="store_true", help="run in this process instead of the shared daemon")
     p.add_argument("--client", default=os.environ.get("VCDS_BRIDGE_CLIENT", "cli"), help="client id for the lease")
     sub = p.add_subparsers(dest="cmd", required=True)

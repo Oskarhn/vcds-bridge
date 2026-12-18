@@ -446,6 +446,8 @@ BS_DONE_RE = re.compile(
     r"\b(finished|completed|correctly|aborted|not running|"
     r"beendet|abgeschlossen|korrekt|abgebrochen|läuft nicht|"
     r"terminé|achevé|interrompu|finalizado|completado|zakończono)\b", re.I)
+IDLE_WORDS = {"not running", "läuft nicht"}  # a procedure that has not started yet looks the same as one that has ended
+IDLE_GRACE_S = 3.0
 COMMIT_ALLOWED = {"save", "do it!", "speichern", "übernehmen", "sauver", "enregistrer", "guardar", "zapisz"}
 START_ALLOWED = {"go!", "start", "on/off/next", "ein/aus/weiter", "démarrer", "iniciar"}
 REJECT_RE = re.compile(
@@ -624,8 +626,9 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
         committed[0] = True
         sess.press(start_btn, screen="basic_settings", approved=True, settle=2.0, fresh=True)
         # Wait for explicit completion text (never quit early just because a long procedure holds steady text).
-        deadline = time.monotonic() + observe * config.PACE
-        status_text, still_running = "", False
+        started = time.monotonic()
+        deadline = started + observe * config.PACE
+        status_text, still_running, seen_running = "", False, False
         while True:
             sess.snapshot()
             bs = sess.find("basic_settings")
@@ -635,7 +638,11 @@ def _run_change_inner(sess: Session, plan: ChangePlan, before: dict, committed: 
             _raise_if_link_lost(sess, status_text)
             stop_btn = _first_button(bs, ["Stop"])
             still_running = bool(stop_btn and stop_btn.enabled)
-            if status_text and BS_DONE_RE.search(status_text) and not still_running:
+            seen_running = seen_running or still_running
+            done = BS_DONE_RE.search(status_text) if status_text else None
+            if done and done.group(0).lower() in IDLE_WORDS and not (seen_running or time.monotonic() - started >= IDLE_GRACE_S * config.PACE):
+                done = None  # "Not Running" is also what VCDS shows just before the procedure starts
+            if done and not still_running:
                 break
             if time.monotonic() >= deadline:
                 break

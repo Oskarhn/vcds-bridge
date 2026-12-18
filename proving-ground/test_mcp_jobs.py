@@ -97,6 +97,17 @@ def test_stop_drops_jobs_and_hands_over_what_was_not_collected(slow, monkeypatch
     assert res["uncollected"] == {job: {"ok": True, "op": "autoscan"}} and mcp_server._jobs == {}
 
 
+def test_stop_names_a_call_it_cut_off_so_its_outcome_is_not_assumed(slow, monkeypatch):
+    # Audit F20: a running call vanished on stop; if it was a write, nobody learned its outcome was unknown.
+    gate, _ = slow
+    mcp_server.vcds_autoscan()  # still running: the gate is closed
+    real = mcp_server._call
+    monkeypatch.setattr(mcp_server, "_call", lambda op, **a: {"ok": True, "stopped": True} if op == "stop" else real(op, **a))
+    res = mcp_server.vcds_session(action="stop")
+    gate.set()
+    assert res["cut_off"] == ["autoscan"] and "unknown" in res["cut_off_note"] and mcp_server._jobs == {}
+
+
 def test_a_running_job_says_what_it_is_doing(slow, monkeypatch):
     gate, _ = slow
     real = mcp_server._call

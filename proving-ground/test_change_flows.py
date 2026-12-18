@@ -166,3 +166,17 @@ def test_a_failure_after_adaptation_test_says_the_change_is_temporary(make_bridg
     r = _adapt(b)
     assert r["error"] == "unknown_outcome" and r["state_change"] == "temporary" and r["committed"] is False
     assert b.vcds.commits == []  # nothing was saved
+
+
+def test_basic_settings_waits_through_a_not_running_status_that_shows_before_the_procedure_starts(make_bridge, monkeypatch):
+    # Audit F17: "Not Running" is also the idle text before Go! took effect; accepting it ended the watch at once.
+    import time
+    from vcds_bridge import config
+    monkeypatch.setattr(config, "PACE", 1.0)  # the suite runs at pace 0, where every wait is skipped
+    sc = copy.deepcopy(DEFAULT_SCENARIO)
+    sc["bs_idle_only"] = True
+    b = make_bridge(scenario=sc)
+    t = time.monotonic()
+    r = _prep_exec(b, "basic_settings", "53", {"procedure": "Open for pad change", "observe_seconds": 1})
+    assert r["ok"], r
+    assert time.monotonic() - t >= 1.0, "it stopped watching at the first idle status"

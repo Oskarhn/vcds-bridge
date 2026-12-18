@@ -394,7 +394,9 @@ class ModuleScreens:
                 status.text = f"{proc}: {self.link_error()}"
                 return
             self.commits.append({"op": "basic_settings", "address": a, "procedure": proc})
-            if self.sc.get("bs_never_finishes"):
+            if self.sc.get("bs_idle_only"):
+                status.text = f"{proc}: Not Running"  # what VCDS shows before a procedure has started
+            elif self.sc.get("bs_never_finishes"):
                 stop.enabled = True
                 status.text = f"{proc}: Running"
             else:

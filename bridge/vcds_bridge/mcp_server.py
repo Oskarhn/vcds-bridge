@@ -220,8 +220,12 @@ def call(op: str, **args) -> dict[str, Any]:
                 res = {**res, "jobs": _job_list()}
             elif op == "stop" and isinstance(res, dict) and res.get("stopped"):
                 done = {j: b.get("res") for j, (t, b) in _jobs.items() if not t.is_alive()}
+                cut = [b["op"] for t, b in _jobs.values() if t.is_alive()]
                 _jobs.clear()  # a call cut off by the stop ends on its own; it must not block the next session
-                res = {**res, **({"uncollected": done} if done else {})}
+                res = {**res, **({"uncollected": done} if done else {}),
+                       **({"cut_off": cut, "cut_off_note": "this call was running when the session stopped and its "
+                           "outcome is unknown: read the car's state before assuming it did or did not happen"}
+                          if cut else {})}
         return _lean(res)
     box: dict[str, Any] = {"op": op}
 

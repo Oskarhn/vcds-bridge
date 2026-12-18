@@ -430,10 +430,10 @@ class Session(Lifecycle):
             if command_id is None or not 0 <= command_id <= 0xFFFF:
                 raise BridgeError("bad_request", "command id must be 0..65535")
             risk = _worst_risk(control_risk(s, b) for b in s.controls
-                               if b.kind in CLICKABLE and (b.id & 0xFFFF) == command_id)
+                               if b.kind in CLICKABLE and (b.id & 0xFFFF) == command_id and command_id not in (0, 0xFFFF))  # 0 and IDC_STATIC name no control
         elif action == "close":
             # WM_CLOSE is Cancel when there is one; a box with a single button (MB_OK) returns that button.
-            if any(b.label.lower() == "cancel" for b in buttons):
+            if any(b.label.lower() == "cancel" and b.visible and b.enabled for b in buttons):  # a hidden Cancel closes nothing
                 risk = "navigate"
             elif len(buttons) == 1:
                 risk = control_risk(s, buttons[0])
@@ -489,6 +489,8 @@ class Session(Lifecycle):
         before serializing, so numbers (a mileage that happens to equal a code) and the JSON itself stay intact."""
         if isinstance(obj, str):
             for code in getattr(self, "secrets", ()):
+                if len(code) < 3:  # a 1-2 character "code" would mask ordinary numbers all over the log
+                    continue
                 obj = re.sub(rf"(?<![0-9A-Za-z]){re.escape(code)}(?![0-9A-Za-z])", "***", obj)
             return obj
         if isinstance(obj, dict):
@@ -516,8 +518,11 @@ class Session(Lifecycle):
         """Every press that can change the car, by a flow or by the agent through vcds_act, is on disk with what
         the screen showed before it goes out. A record that cannot be written stops the press: nothing is sent."""
         shown = [[f.label, f.text] for f in s.controls if f.kind in ("edit", "static", "combobox") and f.visible][:40]
+        typed = args.get("text")
+        if action == "set_text" and (s.screen_id in ("security_access", "unknown") or "security" in s.title.lower()):
+            typed = "<not logged: may be a Security Access code>"  # the code is only known as a secret after it is sent
         err = self.journal({"stage": "press", "action": action, "screen": s.screen_id, "title": s.title,
-                            "control": c.label, "text": args.get("text"), "screen_before": shown})
+                            "control": c.label, "text": typed, "screen_before": shown})
         if err:
             raise BridgeError("journal_failed", f"{err}; nothing was sent to the car", committed=False)
 
@@ -678,6 +683,7 @@ class Session(Lifecycle):
         while (now := time.monotonic()) < deadline:
             if now >= due:
                 self.snapshot()
+                now = time.monotonic()  # a snapshot that hung on a busy VCDS counts as busy time
                 self.set_progress(f"waiting for {what}, {round(now - start)} s")
                 if hit := pred(self):
                     return hit

@@ -224,3 +224,21 @@ def test_the_command_line_answers_version(capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(["--version"])
     assert e.value.code == 0 and updates.bridge_version() in capsys.readouterr().out
+
+
+def test_saving_a_setting_on_windows_keeps_read_only_from_the_older_config_file(tmp_path, monkeypatch):
+    # Audit F27: the next start read the new %APPDATA% file only, so read_only silently went back to off.
+    import platform
+    from vcds_bridge import config
+    xdg, appdata = tmp_path / "xdg", tmp_path / "appdata"
+    old = xdg / "vcds-bridge" / "config.json"
+    old.parent.mkdir(parents=True)
+    old.write_text('{"read_only": true}', encoding="utf-8")
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    path = config.save_setting("vcds_exe", "C:/x/VCDS.EXE")
+    assert path == appdata / "vcds-bridge" / "config.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == {"read_only": True, "vcds_exe": "C:/x/VCDS.EXE"}
+    with pytest.raises(ValueError):
+        config.save_setting("load_config", "x")  # a method of Config, not a setting

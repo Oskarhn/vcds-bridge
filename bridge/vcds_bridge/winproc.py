@@ -260,6 +260,7 @@ _u32.EnumChildWindows.argtypes = [wintypes.HWND, _ENUM_PROC, wintypes.LPARAM]
 _u32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPVOID,
                                      wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
 _u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+_u32.IsWindowVisible.argtypes = _u32.IsWindowEnabled.argtypes = [wintypes.HWND]  # a 64-bit handle must not be cut to an int
 
 
 def _vciconfig_pids(vcds_pid: int) -> set[int]:

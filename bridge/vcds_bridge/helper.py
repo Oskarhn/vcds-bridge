@@ -45,30 +45,40 @@ class HelperProcess:
     @staticmethod
     def _pump(proc: subprocess.Popen, q: queue.Queue) -> None:
         assert proc.stdout
-        for line in proc.stdout:
-            q.put(line)
-        q.put(None)
+        try:
+            for line in proc.stdout:
+                q.put(line)
+        except (ValueError, OSError):  # kill() closed the pipe under us
+            pass
+        finally:
+            q.put(None)
 
     @staticmethod
     def _drain_stderr(proc: subprocess.Popen) -> None:
         assert proc.stderr
-        for line in proc.stderr:
-            print(f"[helper] {line.rstrip()}", file=sys.stderr)
+        try:
+            for line in proc.stderr:
+                print(f"[helper] {line.rstrip()}", file=sys.stderr)
+        except (ValueError, OSError):  # kill() closed the pipe under us
+            pass
 
     @property
     def alive(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        proc = self._proc
+        return proc is not None and proc.poll() is None
 
     def call(self, op: str, timeout: float = 10.0, **args) -> dict:
         with self._lock:
             if not self.alive:
                 raise BridgeError("helper_failed", "helper process is not running")
             msg = json.dumps({"op": op, **args}, ensure_ascii=True)
-            assert self._proc and self._proc.stdin
+            proc = self._proc
+            if proc is None or proc.stdin is None:  # killed by an emergency stop between the check and here
+                raise BridgeError("helper_failed", "helper process is not running")
             try:
-                self._proc.stdin.write(msg + "\n")
-                self._proc.stdin.flush()
-            except OSError as e:
+                proc.stdin.write(msg + "\n")
+                proc.stdin.flush()
+            except (OSError, ValueError) as e:
                 raise BridgeError("helper_failed", str(e)) from e
             try:
                 line = self._lines.get(timeout=timeout)
@@ -90,7 +100,7 @@ class HelperProcess:
         self._start()
 
     def kill(self) -> None:
-        proc = self._proc
+        proc, self._proc = self._proc, None
         if proc is None:
             return
         if proc.poll() is None:
@@ -107,7 +117,9 @@ class HelperProcess:
                     pass
 
     def close(self) -> None:
-        if self.alive:
+        # A call stuck in VCDS holds the lock: an emergency stop must not wait for it, so kill the helper then.
+        if self.alive and self._lock.acquire(blocking=False):
+            self._lock.release()
             try:
                 self.call("quit", timeout=3)
             except BridgeError:

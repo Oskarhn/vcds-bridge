@@ -303,7 +303,10 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     raise e
             else:
-                res = client.call(op, **args)
+                try:
+                    res = client.call(op, **args)
+                finally:
+                    client.close()
     except BridgeError as e:
         res = e.to_dict()
     except (EOFError, OSError):

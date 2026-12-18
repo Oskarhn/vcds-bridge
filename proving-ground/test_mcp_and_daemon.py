@@ -399,11 +399,12 @@ for line in sys.stdin:
         assert e_bad.value.code == "helper_failed"
 
         # Timeout on idempotent op raises timeout and kills + closes pipes
+        stuck = hp._proc
         with pytest.raises(BridgeError) as e_to:
             hp.call("slow_read", timeout=0.15)
         assert e_to.value.code == "timeout"
-        assert not hp.alive
-        assert hp._proc.stdin.closed and hp._proc.stdout.closed and hp._proc.stderr.closed
+        assert not hp.alive and hp._proc is None  # a killed helper is forgotten, not left half-open
+        assert stuck.stdin.closed and stuck.stdout.closed and stuck.stderr.closed
 
         # Restart brings helper back; timeout on NON_IDEMPOTENT op ('click') raises unknown_outcome
         hp.restart()

@@ -237,6 +237,9 @@ def test_cli_reports_a_daemon_that_dies_mid_call_as_json(monkeypatch, capsys):
         def call(self, *a, **k):
             raise EOFError
 
+        def close(self):
+            pass
+
     monkeypatch.setattr(daemon, "DaemonClient", Dying)
     assert cli.main(["status"]) == 2
     out = json.loads(capsys.readouterr().out)
@@ -309,3 +312,35 @@ def test_an_empty_or_repeated_next_step_is_left_out(monkeypatch):
     assert "next_step" not in mcp_server._lean({"ok": False, "error": "x", "next_step": ""})
     assert "next_step" not in mcp_server._lean(dict(err))  # still the last one said
     assert "next_step" in mcp_server._lean({**err, "next_step": "Something else."})
+
+
+def test_a_client_made_without_autostart_does_not_start_a_daemon_when_it_reconnects():
+    # Audit F26: status and stop must not bring back a daemon that just left.
+    from vcds_bridge import daemon
+    c = daemon.DaemonClient.__new__(daemon.DaemonClient)
+    seen = []
+
+    class Stale:
+        def poll(self):
+            return True
+
+        def close(self):
+            pass
+
+    c.conn, c._autostart, c.client_id = Stale(), False, "t"
+    c._connect = lambda autostart: seen.append(autostart) or (_ for _ in ()).throw(OSError("gone"))
+    with pytest.raises(OSError):
+        c.call("status")
+    assert seen == [False]
+
+
+def test_a_negative_frame_size_on_the_socket_is_a_hang_up_not_a_read():
+    import socket
+    import struct
+    from vcds_bridge import wire
+    if not hasattr(wire, "SockConn"):
+        pytest.skip("Windows uses pipes")
+    a, b = socket.socketpair()
+    a.sendall(struct.pack("!i", -5))
+    with pytest.raises(EOFError):
+        wire.SockConn(b).recv_bytes(1000)

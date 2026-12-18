@@ -412,12 +412,12 @@ def serve() -> None:
         # Without this, every agent run that autostarts a daemon and never stops it leaves a process behind.
         while True:
             time.sleep(min(IDLE_CHECK_S, limit))
-            with conns_lock:
+            with conns_lock:  # decide and leave under the lock: a client that connects now is counted or not at all
                 idle = not live["conns"] and time.monotonic() - live["idle_since"] >= limit
-            if idle and bridge.session is None:
-                print(f"idle for {limit:.0f} s with no VCDS session: exiting", file=sys.stderr, flush=True)
-                _remove_pid_file()
-                os._exit(0)
+                if idle and bridge.session is None:
+                    print(f"idle for {limit:.0f} s with no VCDS session: exiting", file=sys.stderr, flush=True)
+                    _remove_pid_file()
+                    os._exit(0)
 
     def keeper():
         while True:
@@ -452,6 +452,7 @@ def serve() -> None:
 class DaemonClient:
     def __init__(self, client_id: str, autostart: bool = True):
         self.client_id = client_id
+        self._autostart = autostart
         self.conn = self._connect(autostart)
 
     def _connect(self, autostart: bool):
@@ -499,7 +500,7 @@ class DaemonClient:
             stale = True
         if stale:
             self.conn.close()
-            self.conn = self._connect(autostart=True)
+            self.conn = self._connect(self._autostart)  # status/stop must not start a daemon that just left
         self.conn.send({"op": op, "args": args, "client": self.client_id})
         return self.conn.recv()
 

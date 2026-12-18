@@ -132,3 +132,23 @@ def test_advanced_id_lines_that_name_the_owner_or_the_shop_do_not_reach_the_agen
     from vcds_bridge import report
     res = {"ok": True, "lines": ["Part No: 1K0 907 379", "VCID: 1234567890", "Shop #: 12345", "Serial number: ZZZ"]}
     assert report.for_agent("module", res)["lines"] == ["Part No: 1K0 907 379"]
+
+
+def test_safe_names_keep_the_extension_and_never_end_in_a_dot_or_space_or_a_device_name():
+    # Audit F22: a long title lost its .txt, a cut left a trailing space, and CON/NUL are illegal on Windows.
+    from vcds_bridge.cars import _safe
+    long_name = _safe("2026-12-08 14.03 Auto-Scan - " + "x" * 100 + ".txt")
+    assert long_name.endswith(".txt") and len(long_name) <= 120
+    assert not _safe("a" * 119 + " b").endswith((" ", "."))
+    assert _safe("CON") != "CON" and _safe("nul.txt") != "nul.txt" and _safe("Report. ") == "Report"
+
+
+def test_a_car_marker_that_cannot_be_read_is_never_written_over(tmp_path):
+    # Audit F22: a locked or half-written marker used to be replaced by an empty one, losing id and history.
+    from vcds_bridge import cars
+    folder = tmp_path / "Audi A6"
+    folder.mkdir()
+    (folder / cars.MARKER).write_text('{"id": "abc', encoding="utf-8")  # half written
+    with pytest.raises(OSError):
+        cars._add_entry(folder, {"t": "x", "files": []}, {}, {})
+    assert (folder / cars.MARKER).read_text(encoding="utf-8") == '{"id": "abc'

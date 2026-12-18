@@ -146,6 +146,12 @@ if IS_WINDOWS:
                 _winapi.CloseHandle(self._h)
                 self._h = None
 
+        def __del__(self) -> None:  # a client that forgot to close must not leak the pipe handle
+            try:
+                self.close()
+            except Exception:  # noqa: BLE001 - at interpreter exit the module may be gone
+                pass
+
     def connect(address: str):
         deadline = time.monotonic() + 5
         while True:
@@ -158,7 +164,11 @@ if IS_WINDOWS:
                 if e.winerror not in (_winapi.ERROR_SEM_TIMEOUT, _winapi.ERROR_PIPE_BUSY) \
                         or time.monotonic() > deadline:
                     raise
-        _winapi.SetNamedPipeHandleState(h, _winapi.PIPE_READMODE_MESSAGE, None, None)
+        try:
+            _winapi.SetNamedPipeHandleState(h, _winapi.PIPE_READMODE_MESSAGE, None, None)
+        except OSError:
+            _winapi.CloseHandle(h)
+            raise
         return PipeConn(h)
 else:
     import select
@@ -186,7 +196,11 @@ else:
             size, = struct.unpack("!i", self._read(4))
             if size == -1:
                 size, = struct.unpack("!Q", self._read(8))
+            if size < 0:  # only -1 is a 64-bit length marker: any other negative size is a broken peer
+                self.close()
+                raise EOFError("bad frame size")
             if maxlength is not None and size > maxlength:
+                self.close()
                 return None  # never read (or allocate) an oversized message; the caller drops the connection
             return self._read(size)
 

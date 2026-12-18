@@ -165,3 +165,45 @@ def test_a_write_button_that_shares_a_control_id_with_a_safe_one_stays_a_write()
     from vcds_bridge.screens import control_risk
     s = screen("controller", "read", [ctl(10, "Do It!", "push", id=1095)])  # 1095 is a navigation id on another controller
     assert control_risk(s, s.controls[0]) == "write"
+
+
+def test_a_hidden_cancel_does_not_make_close_on_a_write_screen_a_navigation():
+    # Audit F24: WM_CLOSE on a screen whose only Cancel is hidden does not cancel; the screen's risk stands.
+    s = screen("coding", "write", [ctl(10, "Do It!", "push", id=5),
+                                   ctl(11, "Cancel", "push", id=2, visible=False)])
+    assert refused(s, WINDOW, "close")
+
+
+@pytest.mark.parametrize("cid", [0, 0xFFFF])
+def test_command_ids_zero_and_static_name_no_control(cid):
+    s = screen("coding", "write", [ctl(10, "Options", "push", id=cid), ctl(11, "Do It!", "push", id=5)])
+    assert refused(s, s.controls[0], "command", command_id=cid)
+
+
+def test_text_typed_on_an_unclassified_or_security_screen_is_not_written_to_the_journal():
+    # Audit F25: the code reached changes.jsonl before the flow knew it was a secret to mask.
+    from types import SimpleNamespace
+    written = []
+    me = SimpleNamespace(journal=lambda e: written.append(e))
+    field = ctl(10, "", "edit", cls="Edit")
+    for sid in ("unknown", "security_access"):
+        s = screen(sid, "write", [field])
+        Session._journal_write(me, "set_text", s, field, {"text": "123456"})
+    coding = screen("coding", "write", [field])
+    Session._journal_write(me, "set_text", coding, field, {"text": "0022167"})
+    assert [e["text"] for e in written[:2]] == ["<not logged: may be a Security Access code>"] * 2
+    assert written[2]["text"] == "0022167"
+
+
+def test_closing_the_helper_does_not_wait_for_a_call_that_holds_it(monkeypatch):
+    # Audit F28: an emergency stop blocked on the lock of a call stuck in VCDS, so nothing was ever killed.
+    import threading
+    from vcds_bridge import helper
+    h = helper.HelperProcess.__new__(helper.HelperProcess)
+    h._lock = threading.Lock()
+    killed = []
+    monkeypatch.setattr(helper.HelperProcess, "alive", property(lambda self: True))
+    monkeypatch.setattr(helper.HelperProcess, "kill", lambda self: killed.append(True))
+    with h._lock:  # a call in flight
+        h.close()
+    assert killed == [True]

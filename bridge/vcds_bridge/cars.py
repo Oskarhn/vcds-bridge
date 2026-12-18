@@ -152,14 +152,38 @@ def car_name(vin: str | None, chassis: str | None) -> str:
     return _safe(f"{name} {year}" if year else name)
 
 
+_RESERVED = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", re.I)  # Windows device names, with any extension
+
+
 def _safe(name: str) -> str:
-    """A folder or file name every OS and cloud drive accepts."""
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name).strip(" .")
-    return re.sub(r"\s+", " ", name)[:120] or "Car"
+    """A folder or file name every OS and cloud drive accepts: no trailing dot or space, no device names, and a
+    long title is cut before its extension, never through it."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name)
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not 1 <= len(ext) <= 5 or " " in ext:
+        stem, ext = name, ""
+    ext = f".{ext}" if ext else ""
+    stem = re.sub(r"\s+", " ", stem).strip(" .")[:120 - len(ext)].strip(" .")
+    stem = f"_{stem}" if _RESERVED.fullmatch(stem + ext) else stem
+    return (stem + ext) if stem else "Car"
 
 
 def _fingerprint(vin: str) -> str:
     return hashlib.sha256(vin.strip().upper().encode()).hexdigest()[:16]
+
+
+def _read_marker_strict(folder: Path) -> dict:
+    """The marker, or {} when the folder has none yet. A marker that exists but cannot be read (locked by a sync
+    tool, half written) raises: writing a fresh one over it would lose the car's id, fingerprint and history."""
+    if not (folder / MARKER).exists():
+        return {}
+    try:
+        data = json.loads((folder / MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise OSError(f"{folder / MARKER} exists but cannot be read ({e}); left as it is") from e
+    if not isinstance(data, dict):
+        raise OSError(f"{folder / MARKER} is not a car marker; left as it is")
+    return data
 
 
 def _read_marker(folder: Path) -> dict:
@@ -444,7 +468,7 @@ def _adopt(root: Path, folder: Path, session: str) -> None:
             moved.append(here)
         if left:
             stuck.append(left)  # a file in use (open in a viewer) stays, and so does its line in that index
-    data = _read_marker(folder) or {"name": folder.name, "entries": []}
+    data = _read_marker_strict(folder) or {"name": folder.name, "entries": []}
     data["entries"] = sorted([*(data.get("entries") or []), *moved], key=lambda e: e.get("t", ""))
     _write_marker(folder, data)
     (folder / "index.html").write_text(index_html(folder.name, data), encoding="utf-8")
@@ -465,8 +489,9 @@ def _move_entry(unknown: Path, folder: Path, e: dict) -> tuple[dict | None, dict
         src = inside(unknown, rel)  # the marker is a file on disk: a "../" in it must not move other files
         if src is None or not src.is_file():
             continue
+        linked = (unknown / rel).is_symlink()  # inside() resolves a link away, so look at the path as written
         dest = _unique(folder / Path(rel).name) if kind == "report" else _unique(folder / DETAILS / Path(rel).name)
-        if src.is_symlink() or inside(folder, str(dest.relative_to(folder))) is None:
+        if linked or src.is_symlink() or inside(folder, str(dest.relative_to(folder))) is None:
             if kind == "report":  # a link, or a name that would land outside the car's folder: left where it is
                 left["report"] = rel
             else:
@@ -497,7 +522,7 @@ def _unique(path: Path) -> Path:
 
 
 def _add_entry(folder: Path, entry: dict, vehicle: dict, res: dict) -> None:
-    data = _read_marker(folder) or {"name": folder.name, "entries": []}
+    data = _read_marker_strict(folder) or {"name": folder.name, "entries": []}
     if vehicle.get("chassis"):
         data["chassis"] = vehicle["chassis"]
     if isinstance(res.get("mileage"), str):

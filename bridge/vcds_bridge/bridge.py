@@ -150,7 +150,7 @@ class Bridge:
                     except Exception as e:  # noqa: BLE001 - the overview is a courtesy; it must never cost the read
                         sess.log("report_failed", op=op, error=f"{type(e).__name__}: {e}")
                     try:
-                        res.update(cars.file_result(self.cfg, op, args, res, sess.vehicle,
+                        res.update(cars.file_result(self.cfg, op, sess.scrub(args), res, sess.vehicle,
                                                     {"vcds_version": sess.vcds_version, "session": sess.id}))
                     except Exception as e:  # noqa: BLE001 - the car book is a courtesy; it must never cost the read
                         sess.log("car_book_failed", op=op, error=f"{type(e).__name__}: {e}")
@@ -404,6 +404,8 @@ class Bridge:
         from pathlib import Path
         from .config import save_setting
         p = Path(vcds_exe).expanduser()
+        if str(p).startswith(("\\\\", "//")):  # a network share is not an install on this PC
+            raise BridgeError("bad_request", f"VCDS must be installed on this PC, not on a network path: {vcds_exe}")
         if not (p.is_file() and p.name.upper().startswith("VCDS") and p.suffix.upper() == ".EXE"):
             raise BridgeError("bad_request", f"not a VCDS program: {vcds_exe}",
                               next_step="Pass the full path of VCDS.EXE (e.g. D:\\Ross-Tech\\VCDS\\VCDS.EXE).")

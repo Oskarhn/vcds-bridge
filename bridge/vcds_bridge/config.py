@@ -203,15 +203,16 @@ def _fixed_drives() -> list[str]:
 
 def save_setting(key: str, value) -> Path:
     """Remember one setting in the user's config.json (keeping the rest), so the next start needs no help."""
-    if not hasattr(Config, key):
+    if key not in _BOOL_KEYS + _STR_KEYS:
         raise ValueError(f"unknown setting {key}")
-    path = _config_file()
+    source = _config_file()  # the file the next start reads: its other keys (read_only!) must survive the move
+    path = source
     if platform.system() == "Windows" and os.environ.get("APPDATA"):
         path = Path(os.environ["APPDATA"]) / "vcds-bridge" / "config.json"
     data = {}
-    if path.exists():
+    if source.exists():
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(source.read_text(encoding="utf-8-sig"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             data = {}
     data = {**(data if isinstance(data, dict) else {}), key: value}

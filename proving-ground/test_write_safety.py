@@ -451,3 +451,20 @@ def test_vcds_refusals_are_recognised_as_refusals_not_as_success(text):
 def test_a_thousands_separator_is_never_read_as_a_decimal_point(shown, wanted, same):
     from vcds_bridge.changes import same_value
     assert same_value(shown, wanted) is same
+
+
+def test_a_network_path_is_not_taken_as_the_vcds_program(make_bridge):
+    # Audit F25: \\host\share\VCDS_x.exe passed the name check and was then remembered and started.
+    b = make_bridge()
+    for bad in ("\\\\host\\share\\VCDS_evil.exe", "//host/share/VCDS.EXE"):
+        r = b.handle("start", {"vcds_exe": bad})
+        assert not r["ok"] and r["error"] == "bad_request", (bad, r)
+
+
+def test_a_one_or_two_character_secret_does_not_mask_ordinary_numbers(make_bridge):
+    b = make_bridge()
+    b.handle("start", {})
+    b.session.secrets.add("5")
+    assert b.session.scrub("module 5 reads 5 V") == "module 5 reads 5 V"
+    b.session.secrets.add("123456")
+    assert b.session.scrub("code 123456 sent") == "code *** sent"

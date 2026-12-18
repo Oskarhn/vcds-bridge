@@ -1,4 +1,4 @@
-$ cd ~/Projects/vcds-bridge && vcds-bridge measure snapshot | python3 -c "import json,sys;d=json.load(sys.stdin);[print(r) for r in d['tables'][0]['rows']]" && uv run python -c "from vcds_bridge.parsers import parse_measure_csv as p;import json;r=p(open('/home/user/.local/state/vcds-bridge/runs/20261205-022055/32925a9d608f/LOG-53-02B-03F.CSV',encoding='utf-8').read());print('CSV samples:',r['sample_count']);print('first:',{k:v['raw'] for k,v in r['samples'][0]['values'].items()})"
+$ cd ~/Projects/vcds-bridge && vcds-bridge measure snapshot | python3 -c "import json,sys;d=json.load(sys.stdin);[print(r) for r in d['tables'][0]['rows']]" && uv run python -c "from vcds_bridge.parsers import parse_measure_csv as p;import json;r=p(open('/home/<user>/.local/state/vcds-bridge/runs/20261205-022055/32925a9d608f/LOG-53-02B-03F.CSV',encoding='utf-8').read());print('CSV samples:',r['sample_count']);print('first:',{k:v['raw'] for k,v in r['samples'][0]['values'].items()})"
 ['Internal Battery', 'Voltage', '13.15 V']
 ['Operating Button', '', 'Not Oper.']
 ['Brake Temperature', '(Calculated)', '0°C']

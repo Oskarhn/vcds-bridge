@@ -11,7 +11,7 @@ k1: NO POWER
 can: Testing
 selected_port: USB
 interpretation: adapter found, car not powered/connected
-screenshot: /home/user/.local/state/vcds-bridge/runs/20261204-160310/5d6321f083bb/port-test.png
+screenshot: /home/<user>/.local/state/vcds-bridge/runs/20261204-160310/5d6321f083bb/port-test.png
 error: None
 message: None
 now on: VCDS:  Main Screen

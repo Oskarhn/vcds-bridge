@@ -219,6 +219,8 @@ def doc_path(cfg, doc: str) -> Path | None:
     m = DOC_RE.fullmatch(doc.strip())
     if not m:
         return None
+    if any(part.startswith(".") for part in re.split(r"[\\/]", m.group(2))):  # the marker holds the VIN fingerprint
+        raise BridgeError("not_found", f"no car-book document {doc!r}")
     root = library_root(cfg)
     folder = next((mk.parent for mk in (_markers(root) if root.is_dir() else [])
                    if _read_marker(mk.parent).get("id") == m.group(1)), None)

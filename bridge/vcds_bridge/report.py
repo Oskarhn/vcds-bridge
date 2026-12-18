@@ -343,6 +343,8 @@ def for_agent(op: str, res: dict) -> dict:
     quiet = QUIET_FIELDS.get(op, ())
     if quiet and res.get("ok") and res.get("interface_found") is not False and res.get("export_matches_screen") is not False:
         res = {k: v for k, v in res.items() if k not in quiet}
+    if op == "module" and isinstance(res.get("lines"), list):  # Advanced ID: VCID, shop and serial lines stay in the file
+        res = {**res, "lines": [x for x in res["lines"] if not (isinstance(x, str) and NOT_FOR_AGENT.match(x.strip()))]}
     mods = res.get("modules") if op == "autoscan" else None
     if not isinstance(mods, dict):
         return res

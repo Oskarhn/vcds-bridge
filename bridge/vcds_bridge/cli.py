@@ -95,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     _flag_alias(s, "address")
     s.add_argument("--user-confirmed", action="store_true")
     s = sub.add_parser("change", help="prepare | execute a guided change (coding, adaptation, ...)")
-    s.add_argument("action", choices=["prepare", "execute"])
+    s.add_argument("action", choices=["prepare", "execute", "resolve"])
     s.add_argument("--kind")
     s.add_argument("--module")
     s.add_argument("--params", default="{}")
@@ -121,6 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="folder for the zip (default: the bridge's state folder)")
     s = sub.add_parser("setup-claude", help="add vcds-bridge to Claude Desktop's MCP servers (asks first, keeps a copy)")
     s.add_argument("--yes", action="store_true", help="do not ask")
+    s.add_argument("--app", choices=["desktop", "claude-code", "codex"], default="desktop")
     s = sub.add_parser("cars", help="list the car book (one folder per car with its reports)")
     s.add_argument("--open", action="store_true", help="open the folder in the file manager")
     s.add_argument("--name", help="with --open: the car folder to open")
@@ -270,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
         from . import support
         from .config import load_config
         if a.cmd == "setup-claude":
-            res = support.setup_claude((lambda _q: "y") if a.yes else _ask_on_stderr)
+            res = support.setup_claude((lambda _q: "y") if a.yes else _ask_on_stderr, a.app)
         else:
             res = support.doctor(load_config()) if a.cmd == "doctor" else support.bundle(load_config(), a.out)
         _emit(res)

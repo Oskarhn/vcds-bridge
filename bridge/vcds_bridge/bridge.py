@@ -17,7 +17,7 @@ from .config import Config, load_config, pause
 from .errors import BridgeError
 from .parsers import redact_vins
 from .paths import page_file as _page, state_dir
-from .screens import parse_ref, resolve
+from .screens import clean_selector, parse_ref, resolve
 from .session import Session, TESTED_VCDS_VERSION
 from .updates import check_update
 
@@ -509,7 +509,7 @@ class Bridge:
         if mode not in ("full", "ask", "read_only"):
             raise BridgeError("bad_request", "mode must be full, ask or read_only")
         # Every yes comes before any state changes: a no at any step leaves the access exactly as it was.
-        if self.read_only and mode != "read_only":
+        if (self.read_only or s.access == "read_only") and mode != "read_only":  # a session born read-only too
             if not self.book.approver.ask("VCDS bridge: allow changes", READ_ONLY_OFF_TEXT,
                                           ok="Allow changes", cancel="Stay read-only"):
                 raise BridgeError("approval_denied", "the user kept the session read-only")
@@ -584,12 +584,7 @@ class Bridge:
         if ref is None:
             if not selector or not isinstance(selector, dict):
                 raise BridgeError("bad_request", "give ref (from inspect) or selector dict")
-            allowed_keys = {"text", "kind", "screen", "context", "id", "include_hidden"}
-            bad_keys = sorted(set(selector) - allowed_keys)
-            if bad_keys:
-                raise BridgeError("bad_request", f"unknown selector key(s): {', '.join(bad_keys)}")
-            if "include_hidden" in selector and not isinstance(selector["include_hidden"], bool):
-                raise BridgeError("bad_request", "selector.include_hidden must be a boolean")
+            selector = clean_selector(selector)
             s.snapshot()
             try:
                 ref = resolve(s.screens, **selector).ref

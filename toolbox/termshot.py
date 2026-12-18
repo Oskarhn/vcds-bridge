@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 FONTS = ("/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf", r"C:\Windows\Fonts\consola.ttf",
          r"C:\Windows\Fonts\cour.ttf")
-SHELL = "PowerShell, Windows 11" if sys.platform == "win32" else "bash, Fedora 45"
+SHELL = __import__("os").environ.get("TERMSHOT_SHELL") or ("PowerShell, Windows 11" if sys.platform == "win32" else "bash, Fedora 45")
 BG, FG, PROMPT, DIM = (30, 32, 36), (220, 223, 228), (120, 200, 120), (130, 135, 145)
 MAX_LINES, WIDTH_CHARS = 60, 120
 

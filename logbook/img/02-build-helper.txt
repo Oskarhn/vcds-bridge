@@ -1,3 +1,3 @@
 $ helper/build.sh && file src/vcds_bridge/bin/vcdshelper.exe
-built /home/user/Projects/vcds-bridge/src/vcds_bridge/bin/vcdshelper.exe
+built /home/<user>/Projects/vcds-bridge/src/vcds_bridge/bin/vcdshelper.exe
 src/vcds_bridge/bin/vcdshelper.exe: PE32+ executable for MS Windows 5.02 (console), x86-64, 18 sections

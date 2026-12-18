@@ -4,7 +4,7 @@ This guide is for letting Claude read your car through VCDS, without knowing VCD
 
 ## Fastest way: the zip as a skill
 
-Got `vcds-bridge-skill-0.2.0.zip`? Unzip it into `C:\Users\<your name>\.claude\skills` (Claude Code) or `.codex\skills` (Codex), so you get a folder `vcds-bridge`. Tell your agent: **"Read SKILL.md in the vcds-bridge folder and set up the bridge."** It explains what it will do, asks first, then installs and connects everything. You only need VCDS, the interface and a car. The rest of this guide is the same path by hand.
+Got `vcds-bridge-skill-<version>.zip`? Unzip it into `C:\Users\<your name>\.claude\skills` (Claude Code) or `.codex\skills` (Codex), so you get a folder `vcds-bridge`. Tell your agent: **"Read SKILL.md in the vcds-bridge folder and set up the bridge."** It explains what it will do, asks first, then installs and connects everything. You only need VCDS, the interface and a car. The rest of this guide is the same path by hand.
 
 ## What you need
 
@@ -25,10 +25,10 @@ Got `vcds-bridge-skill-0.2.0.zip`? Unzip it into `C:\Users\<your name>\.claude\s
    Close PowerShell and open a new window, so it finds `uv`:
 
    ```powershell
-   uv tool install --editable C:\vcds-bridge
+   uv tool install C:\vcds-bridge
    ```
 
-   Close PowerShell again and open a new window.
+   (If you only have the zip and not the whole folder, skip this and the next two steps: run `install.ps1` from the unzipped folder, or let your agent do it.) Close PowerShell again and open a new window.
 3. **Connect Claude:** Quit Claude Desktop completely first, from the icon by the clock as well. Then:
 
    ```powershell

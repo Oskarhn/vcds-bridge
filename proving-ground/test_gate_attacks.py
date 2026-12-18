@@ -118,3 +118,50 @@ def test_stop_on_a_running_output_test_or_basic_setting_needs_no_yes():
         scr = Screen(hwnd=1, title=sid, screen_id=sid, risk="write", owner=0, enabled=True, modal_over=None,
                      controls=[stop, start])
         assert control_risk(scr, stop) == "navigate" and control_risk(scr, start) == "write"
+
+
+# --- Antigravity audit 2026-12-18 (F02, F03, F05): the raw-click paths must not slip past the gates ---
+
+def _faults_screen():
+    return screen("fault_codes", "read", [ctl(10, "Fault Codes - 02", "static", cls="Static", id=-1),
+                                          ctl(11, "", "edit", cls="Edit", id=1000),
+                                          ctl(12, "Clear Codes - 05", "push", id=1114),
+                                          ctl(13, "Done, Go Back", "push", id=1130)])
+
+
+def test_a_raw_mouse_click_on_a_read_screen_with_a_clear_button_needs_the_clear_path():
+    s = _faults_screen()
+    assert refused(s, s.controls[1], "mouse")  # the click may land on Clear Codes
+    with pytest.raises(BridgeError) as e:
+        Session.guard(None, s, s.controls[1], "mouse", approved=True, allow_clear_codes=False)
+    assert e.value.code == "unsupported"
+
+
+def test_a_raw_mouse_click_is_refused_in_read_only_mode():
+    from types import SimpleNamespace
+    s = _faults_screen()
+    with pytest.raises(BridgeError) as e:
+        Session.guard(SimpleNamespace(access="read_only"), s, s.controls[1], "mouse", approved=True)
+    assert e.value.code == "read_only"
+
+
+@pytest.mark.parametrize("action", ["key", "mouse"])
+def test_a_key_or_click_on_a_write_screen_with_a_clear_button_keeps_the_clear_codes_rule(action):
+    s = screen("applications", "write", [ctl(10, "Erase All DTCs", "push", id=1250), ctl(11, "x", "edit", id=5)])
+    with pytest.raises(BridgeError) as e:
+        Session.guard(None, s, s.controls[1], action, approved=True, allow_clear_codes=False)
+    assert e.value.code == "unsupported"
+
+
+@pytest.mark.parametrize("label", ["Clear Fault Codes", "Clear All Fault Codes", "Mode 04 - Clear DTCs (Reset)",
+                                   "Erase Diagnostic Trouble Codes", "Clear Codes - 05"])
+def test_clear_code_buttons_are_recognised_under_every_name_vcds_uses(label):
+    from vcds_bridge.screens import control_risk
+    s = screen("fault_codes", "read", [ctl(10, label, "push", id=7)])
+    assert control_risk(s, s.controls[0]) == "clear_codes"
+
+
+def test_a_write_button_that_shares_a_control_id_with_a_safe_one_stays_a_write():
+    from vcds_bridge.screens import control_risk
+    s = screen("controller", "read", [ctl(10, "Do It!", "push", id=1095)])  # 1095 is a navigation id on another controller
+    assert control_risk(s, s.controls[0]) == "write"

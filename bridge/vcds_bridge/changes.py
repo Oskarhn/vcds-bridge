@@ -64,6 +64,12 @@ def clear_codes(sess: Session, address: str, consent: bool) -> dict:
     if not consent:
         raise BridgeError("approval_required",
                           f"Clearing fault codes in module {a} erases stored codes and freeze frames.")
+    # Audit 2026-12-18: the same two gates a module write has. Both refuse before anything is opened or pressed.
+    _module_settled(a, (sess.vehicle or {}).get("vin_hash"))  # the codes are the evidence of a half-done change
+    vb = sess.battery()
+    if vb is not None and vb < VERY_LOW_BATTERY_V:
+        raise BridgeError("battery_low", f"the battery read {vb:.1f} V; clearing now can leave the module "
+                          "half-done, so nothing was sent", vbat_v=vb, committed=False)
     _to_controller(sess, a)
     _, _, before = _read_faults_on_controller(sess, a)
     fc_hwnd = sess.find("fault_codes").hwnd
@@ -90,6 +96,8 @@ def clear_codes(sess: Session, address: str, consent: bool) -> dict:
                     if confirmed and link_error_code(text):  # "could not be cleared! No Response ..."
                         raise BridgeError("unknown_outcome", f"after the clear was confirmed, VCDS said: {text}",
                                           committed=True, dialogs=confirmed + [text])
+                    if confirmed and REJECT_RE.search(text):  # "Fault codes could not be cleared!"
+                        raise BridgeError("rejected", f"VCDS did not clear the codes: {text}", dialogs=confirmed + [text])
                     confirmed.append(text)  # before the click: VCDS may go away while it acts on it
                     sess.act("click", b.ref, approved=True, settle=1.5, fresh=True)
                     continue
@@ -112,7 +120,10 @@ def clear_codes(sess: Session, address: str, consent: bool) -> dict:
         _, _, after = _read_faults_on_controller(sess, a)
         go_main(sess, fresh=True)
     except Exception as e:
-        if not confirmed or (isinstance(e, BridgeError) and e.code == "unknown_outcome"):
+        # A refusal before the click (battery, read-only, approval) sent nothing: it is not an unknown outcome.
+        refused = isinstance(e, BridgeError) and e.code in ("battery_low", "read_only", "approval_required",
+                                                             "unsupported", "rejected")
+        if not confirmed or refused or (isinstance(e, BridgeError) and e.code == "unknown_outcome"):
             raise
         # Live risk: the cable or VCDS can go between Yes and the read-back. The codes may be gone: never say
         # that nothing happened.
@@ -390,6 +401,8 @@ def same_value(shown: str, wanted: str) -> bool:
     """VCDS may show a written 4 as "4.0" or "4 km": equal as text, or as the leading number."""
     if norm(shown).lower() == norm(wanted).lower():
         return True
+    if any(re.fullmatch(r"\s*-?\d{1,3}[.,]\d{3}\s*[A-Za-z%°/]*\s*", x) for x in (shown, wanted)):
+        return False  # "1,000" is 1 in one locale and a thousand in another: only identical text counts
     # Review: only a number with at most a unit word after it; "12 34", "2024-01-05" or "10:30" never match "12".
     a, b = (re.fullmatch(r"\s*(-?\d+(?:[.,]\d+)?)\s*([A-Za-z%°/]*)\s*", x) for x in (shown, wanted))
     return bool(a and b and float(a[1].replace(",", ".")) == float(b[1].replace(",", "."))
@@ -436,8 +449,10 @@ BS_DONE_RE = re.compile(
 COMMIT_ALLOWED = {"save", "do it!", "speichern", "übernehmen", "sauver", "enregistrer", "guardar", "zapisz"}
 START_ALLOWED = {"go!", "start", "on/off/next", "ein/aus/weiter", "démarrer", "iniciar"}
 REJECT_RE = re.compile(
-    r"\b(rejected|not accepted|out of range|invalid|failed|refused|not supported|error|"
-    r"abgelehnt|nicht akzeptiert|ungültig|fehlgeschlagen|nicht unterstützt|fehler|"
+    r"\b(rejected|not accepted|out of range|invalid|failed|refused|not supported|error|incorrect|wrong|denied|"
+    r"could not|cannot|can't|unable|conditions not|time delay|locked|"
+    r"abgelehnt|nicht akzeptiert|ungültig|fehlgeschlagen|nicht unterstützt|fehler|falsch|verweigert|gesperrt|"
+    r"nicht möglich|wartezeit|"
     r"rejeté|refusé|invalide|erreur|rechazado|inválido|odrzucony|błąd)\b", re.I)
 SAVE_CONFIRM_RE = re.compile(r"save value:.*to channel:.*are you sure\?", re.I | re.S)
 

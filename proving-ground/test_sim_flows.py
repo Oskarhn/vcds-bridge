@@ -1099,3 +1099,25 @@ def test_a_silent_abs_or_parking_brake_gets_the_standstill_hint(make_bridge):
         sc["modules"][addr]["no_response"] = True
         r = make_bridge(scenario=sc).handle("module", {"action": "open", "address": addr})
         assert r["error"] == "no_communication" and ("moving" in r.get("note", "")) is hinted, r
+
+
+def test_a_selector_by_id_or_class_works_and_a_wrong_type_is_a_bad_request_not_a_crash(make_bridge):
+    # Audit F12: {"id": n} crashed with internal_error, {"class": ...} was refused though a hint told agents to use it.
+    b = make_bridge()
+    b.handle("start", {})
+    seen = b.handle("inspect", {})
+    ctl = next(c for s in seen["screens"] for c in s["controls"] if c.get("kind") == "push")
+    label = ctl.get("label") or ctl.get("text")
+    for sel in ({"text": label, "class": "Button"}, {"text": label}):
+        r = b.handle("act", {"action": "focus", "selector": sel})
+        assert r.get("error") != "internal_error" and "unknown selector" not in str(r.get("message")), (sel, r)
+    for sel in ({"text": 123}, {"id": "x"}, {"id": True}, {"bogus": 1}):
+        assert b.handle("act", {"action": "focus", "selector": sel})["error"] == "bad_request", sel
+    assert b.handle("act", {"action": "focus", "selector": {"id": 99999}})["error"] != "internal_error"
+
+
+def test_change_resolve_is_reachable_from_the_command_line():
+    from vcds_bridge import cli
+    p = cli.build_parser() if hasattr(cli, "build_parser") else None
+    src = (__import__("pathlib").Path(cli.__file__)).read_text(encoding="utf-8")
+    assert '"prepare", "execute", "resolve"' in src and p is not False

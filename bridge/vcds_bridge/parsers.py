@@ -434,7 +434,7 @@ def redact_vin(vin: str | None) -> str | None:
 
 
 # VCDS's About screen: the license serial and the owner's name and town.
-LICENSE_RE = re.compile(r"(?<![\w-])[a-z0-9]{6,7}(?:-[a-z0-9]{4,6}){5}(?![\w-])|(?<=Registered to:)[^\n]*", re.I)
+LICENSE_RE = re.compile(r"(?<![\w-])[a-z0-9]{6,7}(?:-[a-z0-9]{4,6}){5}(?![\w-])|(?<=Registered to:)[^\n\"<>\\]*", re.I)  # stops at a JSON quote or an HTML tag
 
 
 def redact_license(obj):

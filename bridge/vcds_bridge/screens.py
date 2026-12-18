@@ -70,7 +70,7 @@ OPEN_FUNCTION_BUTTONS = re.compile(
     r"single reading|installation list|long coding helper)( - [0-9a-f]{2})?$", re.I)
 
 CLEAR_CODES = re.compile(
-    r"(clear|erase) (all )?(dtcs?|codes?)( - 05)?$|^clear codes|"
+    r"(clear|erase)\s+(all\s+)?(fault\s+|diagnostic\s+trouble\s+)?(dtcs?|codes?)|"
     r"fehler(?:speicher|codes?)?\s*löschen|alle\s*fehler.*löschen|"
     r"effacer\s*(?:tous\s*les\s*)?(?:codes?\s*)?défauts?|"
     r"borrar\s*(?:todos\s*los\s*)?(?:códigos|averías)|"
@@ -438,7 +438,9 @@ def control_risk(screen: Screen, c: Control) -> str:
                 len(push_btns) > 1 or CONFIRM_WORDS.search(screen.message_text)):
             return "write"
         return "navigate"
-    if NAV_BUTTONS.match(label) or READ_TOOLS.match(label) or c.id in SAFE_NAV_IDS.get(screen.screen_id, ()):
+    # VCDS reuses control ids across controllers, so an id only makes a button safe when its label is not a write
+    if NAV_BUTTONS.match(label) or READ_TOOLS.match(label) or (
+            c.id in SAFE_NAV_IDS.get(screen.screen_id, ()) and not ALWAYS_WRITE.search(label)):
         return "navigate"
     if screen.screen_id in ("output_tests", "basic_settings") and label.lower() in ("stop", "abort"):
         return "navigate"  # ends a running test or procedure: the agent must never need a yes to stop one
@@ -472,9 +474,25 @@ def adaptation_reads(screen: Screen, c: Control) -> bool:
     return label in ("up", "dn") and box is not None and box.rect[1] <= cy <= box.rect[3] and c.rect[0] >= box.rect[2]
 
 
+SELECTOR_KEYS = {"text", "kind", "screen", "context", "class", "id", "include_hidden"}
+
+
+def clean_selector(selector: dict) -> dict:
+    """The keyword arguments of resolve() for an agent's selector dict, or bad_request for anything else."""
+    bad = sorted(set(selector) - SELECTOR_KEYS)
+    if bad:
+        raise BridgeError("bad_request", f"unknown selector key(s): {', '.join(bad)}")
+    if "include_hidden" in selector and not isinstance(selector["include_hidden"], bool):
+        raise BridgeError("bad_request", "selector.include_hidden must be a boolean")
+    if any(not isinstance(v, str) for k, v in selector.items() if k not in ("id", "include_hidden")) or (
+            "id" in selector and (isinstance(selector["id"], bool) or not isinstance(selector["id"], int))):
+        raise BridgeError("bad_request", "selector text/kind/screen/context/class are strings and id is a number")
+    return {("cls" if k == "class" else k): v for k, v in selector.items()}
+
+
 def resolve(screens: list[Screen], *, text: str | None = None, cls: str | None = None,
             kind: str | None = None, context: str | None = None, screen: str | None = None,
-            include_hidden: bool = False) -> Control:
+            include_hidden: bool = False, id: int | None = None) -> Control:  # noqa: A002 - the selector key is "id"
     cands: list[tuple[Screen, Control]] = []
     for s in screens:
         if screen and s.screen_id != screen and norm(s.title).lower() != screen.lower():
@@ -483,6 +501,8 @@ def resolve(screens: list[Screen], *, text: str | None = None, cls: str | None =
             if not include_hidden and not c.visible:
                 continue
             if cls and c.cls.lower() != cls.lower():
+                continue
+            if id is not None and c.id != id:
                 continue
             if kind and c.kind != kind:
                 continue

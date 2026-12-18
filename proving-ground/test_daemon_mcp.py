@@ -190,10 +190,12 @@ def test_mcp_stdio_initialize_list_call(sim_env):
     assert {"vcds_status", "vcds_inspect", "vcds_act", "vcds_autoscan", "vcds_change"} <= names
     assert len(names) <= 12
     assert {"id", "double"} <= set(act_schema.get("properties", {}))
-    assert start.structured_content["ok"]
-    assert scan.structured_content["modules"]["53"]["fault_count"] == 1
-    assert blocked.structured_content["ok"] is False
-    assert bad_read.structured_content["error"] == "bad_request"
+    body = lambda r: json.loads(r.content[0].text)  # noqa: E731 - one copy of the answer: the text, no structured twin
+    assert all(r.structured_content is None for r in (start, scan, blocked, bad_read))
+    assert body(start)["ok"]
+    assert body(scan)["modules"]["53"]["fault_count"] == 1
+    assert body(blocked)["ok"] is False
+    assert body(bad_read)["error"] == "bad_request"
 
 
 def test_socket_path_stays_short_for_deep_state_dirs(monkeypatch, tmp_path):

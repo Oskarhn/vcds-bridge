@@ -115,3 +115,20 @@ def test_a_busy_status_says_what_the_running_call_is_doing(make_bridge):
     assert r["error"] == "session_busy" and r["progress"].startswith("Auto-Scan running: 7")
     b.session._progress = ("old", b.session._progress[1] - 60)  # a call that ended long ago says nothing
     assert "progress" not in b.handle("status", {}, "someone-else")
+
+
+def test_the_car_marker_with_the_vin_fingerprint_cannot_be_read_through_the_book(make_bridge):
+    # Audit F21: book:<id>/.vcds-car.json held sha256(vin)[:16], which a masked VIN lets anyone brute-force.
+    b = make_bridge()
+    b.handle("autoscan", {})
+    cars = b.handle("cars", {})
+    car_id = next(iter(cars["cars"]))["id"] if isinstance(cars.get("cars"), list) else None
+    assert car_id, cars
+    for hidden in (".vcds-car.json", "./.vcds-car.json", "sub/.hidden"):
+        assert b.handle("artifact", {"path": f"book:{car_id}/{hidden}"})["error"] == "not_found", hidden
+
+
+def test_advanced_id_lines_that_name_the_owner_or_the_shop_do_not_reach_the_agent():
+    from vcds_bridge import report
+    res = {"ok": True, "lines": ["Part No: 1K0 907 379", "VCID: 1234567890", "Shop #: 12345", "Serial number: ZZZ"]}
+    assert report.for_agent("module", res)["lines"] == ["Part No: 1K0 907 379"]

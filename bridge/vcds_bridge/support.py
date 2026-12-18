@@ -17,9 +17,11 @@ from .config import Config, _registry_vcds_installs
 from .parsers import redact_vins
 from .paths import state_dir
 
-SERIAL_RE = re.compile(r"\bH[0-9]{2}-[0-9]{6}\b")  # an interface's serial (HEX-V2, HEX-NET)
+SERIAL_RE = re.compile(r"\bH[A-Z0-9]{2}-[0-9]{6}\b|\bHC[A-Z0-9]?[0-9]{5,8}\b")  # an interface's serial (HEX-V2, HEX-NET/CAN)
 WSC_RE = re.compile(r"\bWSC\s*[0-9]{5}\b")  # the workshop code coding screens show: it names a shop
-SHOP_RE = re.compile(r"(Shop #:)[^\n\"]*", re.I)  # Auto-Scan header: workshop, importer and equipment numbers
+SHOP_RE = re.compile(r"(Shop #:|Betriebsnr\.:|Atelier:|Taller:|Warsztat:|Werkstatt:)[^\n\"<>\\]*", re.I)  # Auto-Scan header: workshop, importer and equipment numbers
+IDENT_RE = re.compile(r"\b(License Plate|Kennzeichen|Plaque|Matr[ií]cula|Registreringsnummer|Skilt|VCID|VINID|Serial(?: number)?|Seriennummer)\b(\s*[:=]\s*)[^\n\"<>\\]*", re.I)  # plate, VCID and serial lines
+CLOUD_DIR_RE = re.compile(r"(OneDrive - )[^\\/\"\n]+", re.I)  # a business OneDrive folder carries the organisation or a name
 USER_DIR_RE = re.compile(r"((?:[\\/]|\\\\)(?:Users|home)(?:[\\/]|\\\\)+)[^\\/\"\n]+", re.I)  # also 8.3 and other case
 BUNDLE_SESSIONS = 5
 BUNDLE_FILE_MAX = 2_000_000
@@ -69,14 +71,24 @@ def _mcp_exe() -> Path:
     return Path(found) if found else Path(sys.argv[0]).resolve().with_name(name)
 
 
-def setup_claude(ask=input) -> dict:
-    """Add vcds-bridge to Claude Desktop's MCP servers, after a yes. Other settings stay; the old file is kept."""
+CODE_ENTRY = {"type": "stdio", "args": [], "env": {}, "timeout": 1_200_000}  # an Auto-Scan takes minutes
+
+
+def setup_claude(ask=input, app: str = "desktop") -> dict:
+    """Add vcds-bridge to an agent app's MCP servers, after a yes. app: desktop (Claude Desktop), claude-code or
+    codex. Other settings stay; the old file is kept; files are written as UTF-8 without a BOM whatever the shell."""
     exe = _mcp_exe()
     if not exe.is_file():
         return {"ok": False, "detail": f"{exe} not found", "fix": "Install the bridge first (README, Install)."}
-    files = _desktop_configs()
-    # The Store app's own folder wins when it exists: it never reads %APPDATA%\Claude, even if an old file is there.
-    target = next((f for f in files if f.parent.is_dir()), None)
+    if app == "codex":
+        return _setup_codex(exe, ask)
+    if app == "claude-code":
+        target = Path.home() / ".claude.json"
+        if not target.is_file():
+            return {"ok": False, "detail": f"{target} not found", "fix": "Start Claude Code once, then run this again."}
+    else:
+        # The Store app's own folder wins when it exists: it never reads %APPDATA%\Claude, even if an old file is there.
+        target = next((f for f in _desktop_configs() if f.parent.is_dir()), None)
     if target is None:
         return {"ok": False, "detail": "Claude Desktop's settings folder was not found",
                 "fix": "Install Claude Desktop, start it once, then run this again."}
@@ -90,12 +102,13 @@ def setup_claude(ask=input) -> dict:
     if not isinstance(data, dict) or not isinstance(servers, (dict, type(None))):
         return {"ok": False, "detail": f"{target} is not laid out as expected", "fix": "It was left as it is."}
     old = (servers or {}).get("vcds-bridge")
-    entry = {**(old if isinstance(old, dict) else {}), "command": str(exe)}  # a hand-set env or args stays
+    base = CODE_ENTRY if app == "claude-code" else {}
+    entry = {**base, **(old if isinstance(old, dict) else {}), "command": str(exe)}  # a hand-set env or args stays
     if old == entry:
         return {"ok": True, "changed": False, "file": str(target), "detail": "already set up"}
     try:
-        yes = ask(f"Add vcds-bridge to Claude Desktop ({target})? Quit Claude Desktop first; "
-                  f"a copy of the old file is kept. [y/N] ")
+        yes = ask(f"Add vcds-bridge to {'Claude Code' if app == 'claude-code' else 'Claude Desktop'} ({target})? "
+                  f"Quit the app first; a copy of the old file is kept. [y/N] ")
     except EOFError:
         yes = ""
     if yes.strip().lower() not in ("y", "yes", "j", "ja"):
@@ -117,14 +130,52 @@ def setup_claude(ask=input) -> dict:
             "next_step": "Start Claude Desktop (quit it fully first if it was open, also from the taskbar tray)."}
 
 
+def _setup_codex(exe: Path, ask) -> dict:
+    """Codex keeps its MCP servers as tables in ~/.codex/config.toml: append ours, once, as UTF-8 without a BOM."""
+    target = Path.home() / ".codex" / "config.toml"
+    try:
+        text = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
+    except (OSError, ValueError) as e:  # a file in another encoding is left alone: appending would corrupt it
+        return {"ok": False, "detail": f"{target} could not be read as UTF-8: {e}", "fix": "It was left as it is."}
+    if re.search(r'^\s*\[mcp_servers\.(?:"vcds-bridge"|\'vcds-bridge\'|vcds-bridge)\]', text, re.M):
+        return {"ok": True, "changed": False, "file": str(target), "detail": "already set up"}
+    try:
+        yes = ask(f"Add vcds-bridge to Codex ({target})? A copy of the old file is kept. [y/N] ")
+    except EOFError:
+        yes = ""
+    if yes.strip().lower() not in ("y", "yes", "j", "ja"):
+        return {"ok": True, "changed": False, "file": str(target), "detail": "nothing changed (you said no)"}
+    table = (f'\n[mcp_servers.vcds-bridge]\ncommand = {json.dumps(str(exe), ensure_ascii=False)}\n'
+             "startup_timeout_sec = 30\ntool_timeout_sec = 1200\n")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        backup = None
+        if target.is_file():
+            backup = target.with_name(f"{target.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+            shutil.copy2(target, backup)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_bytes((text + table).encode("utf-8"))
+        os.replace(tmp, target)
+    except OSError as e:
+        return {"ok": False, "detail": f"{target} could not be written: {e}", "fix": "The old file is unchanged."}
+    return {"ok": True, "changed": True, "file": str(target), "backup": str(backup) if backup else None,
+            "next_step": "Start Codex again so it sees the vcds_* tools."}
+
+
 def _mcp_clients() -> list[str]:
     """Agent apps on this PC whose settings start vcds-bridge's MCP server."""
     places = {"Claude Desktop": _desktop_configs(), "Claude Code": [Path.home() / ".claude.json"]}
     found = []
+    try:
+        if re.search(r"^\s*\[mcp_servers\.[\"']?vcds-bridge", (Path.home() / ".codex" / "config.toml").read_text(
+                encoding="utf-8-sig"), re.M):
+            found.append("Codex")
+    except (OSError, ValueError):
+        pass
     for app, files in places.items():
         for f in files:
             try:
-                data = json.loads(f.read_text(encoding="utf-8"))
+                data = json.loads(f.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError):
                 continue
             if not isinstance(data, dict):
@@ -171,8 +222,8 @@ def doctor(cfg: Config) -> dict:
                              "Antivirus may have quarantined vcdshelper.exe: restore it, or reinstall vcds-bridge."))
     clients = _mcp_clients()
     checks.append(_check("Agent app set up", bool(clients), ", ".join(clients) or "no Claude app starts vcds-bridge",
-                         "Claude Desktop: run vcds-bridge setup-claude. Other apps: README, 'Connect your agent'. "
-                         "Ignore this if you use another app or only the command line."))
+                         "Run vcds-bridge setup-claude --app desktop|claude-code|codex for the app you use (README, "
+                         "'Connect your agent'). Ignore this only if you use another app or the command line."))
     for name, folder in (("Run folder writable", Path(cfg.runs_dir)),):
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -199,7 +250,9 @@ def mask(text: str) -> str:
     for form in {home, home.replace("\\", "\\\\"), home.replace("\\", "/")}:
         text = re.sub(re.escape(form), "~", text, flags=re.I)
     text = USER_DIR_RE.sub(r"\1<user>", text)  # any other spelling of a user folder (C:\users\LONGUS~1)
-    return SHOP_RE.sub(r"\1 <masked>", WSC_RE.sub("WSC <masked>", SERIAL_RE.sub("<serial>", redact_vins(text))))
+    text = CLOUD_DIR_RE.sub(r"\1<org>", IDENT_RE.sub(r"\1\2<masked>", text))
+    text = SHOP_RE.sub(r"\1 <masked>", redact_vins(text))  # before the others: their <masked> would end its line
+    return WSC_RE.sub("WSC <masked>", SERIAL_RE.sub("<serial>", text))
 
 
 def bundle(cfg: Config, out_dir: str | None = None, sessions: int = BUNDLE_SESSIONS) -> dict:
@@ -222,7 +275,10 @@ def bundle(cfg: Config, out_dir: str | None = None, sessions: int = BUNDLE_SESSI
         for f, name in files:
             try:
                 with f.open("rb") as fh:  # a long log keeps its end: the newest lines are the ones that help
-                    fh.seek(max(0, f.stat().st_size - BUNDLE_FILE_MAX))
+                    start = max(0, f.stat().st_size - BUNDLE_FILE_MAX)
+                    fh.seek(start)
+                    if start:
+                        fh.readline()  # the cut can fall inside a token: start at the next whole line
                     text = fh.read().decode("utf-8", errors="replace")
             except OSError:
                 continue  # a file in use: the rest still helps

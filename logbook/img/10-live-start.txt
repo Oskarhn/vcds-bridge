@@ -5,5 +5,5 @@ $ vcds-bridge start | python3 -m json.tool
     "session": "1ef7fb3cae85",
     "vcds_pid": 32,
     "display": ":90",
-    "run_dir": "/home/user/.local/state/vcds-bridge/runs/20261204-154726/1ef7fb3cae85"
+    "run_dir": "/home/<user>/.local/state/vcds-bridge/runs/20261204-154726/1ef7fb3cae85"
 }

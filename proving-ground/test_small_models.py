@@ -84,7 +84,7 @@ def test_answers_are_compact_json_and_keep_the_letters(recorder):
     res = _call("vcds_status", {})
     text = res.content[0].text
     assert "\n" not in text and ": " not in text and "Øl og bøker" in text
-    assert json.loads(text) == res.structured_content
+    assert json.loads(text)["ok"] and res.structured_content is None  # one copy: it used to be sent twice
 
 
 def test_schema_the_model_sees_is_unchanged_by_the_leniency():

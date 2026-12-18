@@ -417,12 +417,13 @@ class Session(Lifecycle):
               *, allow_clear_codes: bool = True) -> str:
         risk = control_risk(s, c)
         buttons = [b for b in s.controls if b.kind == "push"]
-        if action == "key":
-            # Enter/Space reach the dialog's default button (even a hidden one): count its riskiest button.
-            risk = "write" if s.risk in ("write", "unknown") else _worst_risk(
-                [risk, *(control_risk(s, b) for b in buttons)])
-        elif action == "mouse" and (s.risk in ("write", "unknown") or c.kind == "window"):
-            risk = "write"
+        clears = risk == "clear_codes"
+        if action in ("key", "mouse"):
+            # Enter/Space reach the dialog's default button (even a hidden one) and a click at x,y may land on any
+            # button: count the riskiest one. A write screen is a write, but Clear Codes stays Clear Codes below.
+            worst = [risk, *(control_risk(s, b) for b in buttons)]
+            clears = "clear_codes" in worst
+            risk = "write" if s.risk in ("write", "unknown") or c.kind == "window" else _worst_risk(worst)
         elif action == "command":
             # Posted with lParam=0, WM_COMMAND is a menu/accelerator command; only a clickable control
             # with the same id tells us what it does (statics share IDC_STATIC). No match fails closed.
@@ -451,7 +452,7 @@ class Session(Lifecycle):
             hint = ({"next_step": "To leave without changing anything, use vcds_session(action='back') "
                                   "(CLI: vcds-bridge back)."} if action == "close" else {})
             raise BridgeError("approval_required", msg, ref=c.ref, screen=s.screen_id, risk=risk, **hint)
-        if risk == "clear_codes" and not allow_clear_codes:
+        if (risk == "clear_codes" or clears) and not allow_clear_codes:
             raise BridgeError("unsupported",
                               "Clearing fault codes must go through vcds_clear_codes so codes and freeze frames are read before and after.",
                               ref=c.ref, screen=s.screen_id, risk=risk)

@@ -4,7 +4,7 @@ For deg som vil la Claude lese bilen din med VCDS, uten å kunne VCDS eller prog
 
 ## Raskeste vei: zip-filen som en skill
 
-Har du fått `vcds-bridge-skill-0.2.0.zip`? Pakk den ut i `C:\Users\<ditt navn>\.claude\skills` (Claude Code) eller `.codex\skills` (Codex), så det blir en mappe `vcds-bridge`. Si til agenten din: **«Les SKILL.md i vcds-bridge-mappa og sett opp broen»**. Den forklarer hva den gjør, spør deg først, og installerer og kobler alt selv. Du trenger bare VCDS, grensesnittet og en bil. Resten av denne guiden er den samme veien for hånd.
+Har du fått `vcds-bridge-skill-<versjon>.zip`? Pakk den ut i `C:\Users\<ditt navn>\.claude\skills` (Claude Code) eller `.codex\skills` (Codex), så det blir en mappe `vcds-bridge`. Si til agenten din: **«Les SKILL.md i vcds-bridge-mappa og sett opp broen»**. Den forklarer hva den gjør, spør deg først, og installerer og kobler alt selv. Du trenger bare VCDS, grensesnittet og en bil. Resten av denne guiden er den samme veien for hånd.
 
 ## Det du trenger
 
@@ -25,10 +25,10 @@ Har du fått `vcds-bridge-skill-0.2.0.zip`? Pakk den ut i `C:\Users\<ditt navn>\
    Lukk PowerShell og åpne et nytt vindu, så det finner `uv`:
 
    ```powershell
-   uv tool install --editable C:\vcds-bridge
+   uv tool install C:\vcds-bridge
    ```
 
-   Lukk PowerShell igjen og åpne et nytt vindu.
+   (Har du bare zip-filen og ikke hele mappa, hopp over dette og de to neste stegene: kjør `install.ps1` fra zip-mappa, eller la agenten din gjøre det.) Lukk PowerShell igjen og åpne et nytt vindu.
 3. **Koble til Claude:** Avslutt Claude Desktop helt først, også fra ikonet nede ved klokka. Så:
 
    ```powershell

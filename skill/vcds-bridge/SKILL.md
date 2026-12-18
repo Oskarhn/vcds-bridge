@@ -20,9 +20,9 @@ powershell -ExecutionPolicy Bypass -File "<this folder>\install.ps1" -Yes
 First tell the user in chat what it does: installs `uv` if missing, installs the bridge, registers the MCP server with this agent app (and Claude Desktop/Codex if found), checks everything. Run the command above only after their yes: `-Yes` is there because your shell cannot answer its prompts. Then run `vcds-bridge doctor` again. Every line with `"ok": false` has a `fix`; do what it says, or tell the user the one thing they must do. Common ones:
 
 - VCDS missing: the user installs it from ross-tech.com (the installer's last page offers to start VCDS: decline it, VCDS must not run as Administrator).
-- "Agent app set up" false: that check only looks at Claude Desktop. If you are Claude Code or Codex, ignore it once install.ps1 registered you, and restart this agent app so the `vcds_*` tools show up.
+- "Agent app set up" false: this agent app is not registered. Run `vcds-bridge setup-claude --app desktop|claude-code|codex` (add `--yes` after the user's yes), then restart this agent app so the `vcds_*` tools show up. Do not ignore it.
 
-If the `vcds_*` tools are not available after a restart, you can still use the CLI the same way: `vcds-bridge start`, `vcds-bridge autoscan`, `vcds-bridge module faults 01`. Every command prints JSON.
+If `vcds-bridge` is not found right after installing (the shell's PATH is older than the install), call it by full path: `& "$(uv tool dir --bin)\vcds-bridge.exe"`. If the `vcds_*` tools are not available after a restart, you can still use the CLI the same way: `vcds-bridge start`, `vcds-bridge autoscan`, `vcds-bridge module faults 01`. Every command prints JSON.
 
 ## 2. Check the car
 
@@ -36,7 +36,10 @@ The MCP server's own instructions cover the rest (live data, per-module reads, t
 ## 3. Rules that matter
 
 - **Never write to the car without a yes in chat.** Coding, adaptations, Basic Settings, Output Tests and clearing codes are writes. Say what, which module, why, and what it undoes; only then pass `user_confirmed=true`. Never claim a yes the user did not give.
-- **Do not write while the car moves**, and not with the battery under about 11.8 V.
+- **Do not write while the car moves.** The bridge refuses writes below 11.5 V and clearing codes too; it warns under 12.0 V. A charger is wise.
+- **Writes go in two steps:** `vcds_change(action="prepare", ...)` returns a plan, you show it to the user in plain words, and after their yes `vcds_change(action="execute", plan_id=..., user_confirmed=true)`. If a change ends `unknown_outcome` or `unsettled_change`: read the module, tell the user what it holds now, then `vcds_change(action="resolve", plan_id=...)`.
+- **A call still running** returns `{still_running, job}`: wait, then `vcds_status(job=...)`. Do not start another call meanwhile.
+- The CLI fallback has none of the MCP instructions and does not mask the VIN for you: mask it before you show or write it anywhere.
 - **If the car stops answering** (`bus_quiet`, `no_vehicle` right after it worked, `vcds_unresponsive`): stop. Do not retry in a loop; every retry loads the car's bus. Tell the user to switch the ignition off, unplug and replug the interface, wait 2-3 minutes with the car locked, then try once. If it stays silent, the car (gateway/bus) needs a workshop, not more tries.
 - **ABS (03) and the parking brake (53) often do not answer while the car is moving.** Ask the user to stop, or use the Auto-Scan result.
 - **Emergency stop:** switching the ignition off stops everything. Or `vcds-bridge daemon stop --force`.

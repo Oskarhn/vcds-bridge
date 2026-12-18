@@ -402,3 +402,52 @@ def test_a_bridge_only_removes_its_own_car_book_lock(tmp_path):
     with cars.book_lock(tmp_path):
         (tmp_path / ".vcds-book.lock").write_text("someone else", encoding="utf-8")  # taken over meanwhile
     assert (tmp_path / ".vcds-book.lock").read_text(encoding="utf-8") == "someone else"
+
+
+# --- Antigravity audit 2026-12-18 (F06): clearing codes meets the same gates as a module write ---
+
+def test_clear_codes_with_a_low_battery_is_refused_before_anything_is_pressed(make_bridge):
+    b = make_bridge()
+    b.handle("start", {})
+    b.session.vehicle = {**(b.session.vehicle or {}), "vbat_v": 11.0, "vbat_at": __import__("time").time()}
+    r = b.handle("clear_codes", {"address": "53", "user_confirmed": True})
+    assert r["error"] == "battery_low" and r["committed"] is False, r
+
+
+def test_clear_codes_on_a_module_with_an_unsettled_change_is_refused(make_bridge, monkeypatch):
+    from vcds_bridge import changes
+    from vcds_bridge.errors import BridgeError
+
+    def unsettled(module, vin_hash=None):
+        raise BridgeError("unsettled_change", f"an earlier change to module {module} is not settled")
+    monkeypatch.setattr(changes, "_module_settled", unsettled)
+    b = make_bridge()
+    r = b.handle("clear_codes", {"address": "53", "user_confirmed": True})
+    assert r["error"] == "unsettled_change", r
+
+
+def test_a_session_born_read_only_from_config_still_needs_the_users_yes_after_an_earlier_unlock(make_bridge):
+    # Audit F04: the user unlocked once; the next session starts read-only again, and the agent must not lift it alone.
+    b = make_bridge(answers=[True])  # one yes only
+    b.cfg.read_only = True
+    b.read_only = True
+    assert b.handle("access", {"mode": "ask"})["access"] == "ask"  # the user said yes, once
+    b.handle("stop", {})
+    assert b.handle("start", {})["ok"]
+    assert b.session.access == "read_only"
+    r = b.handle("access", {"mode": "ask"})  # no second yes in the queue
+    assert r["error"] == "approval_denied" and b.session.access == "read_only", r
+
+
+@pytest.mark.parametrize("text", ["Fault codes could not be cleared!", "Incorrect key", "Required time delay not expired",
+                                  "Conditions not correct", "Funktion nicht möglich", "Zugriff gesperrt"])
+def test_vcds_refusals_are_recognised_as_refusals_not_as_success(text):
+    from vcds_bridge.changes import REJECT_RE
+    assert REJECT_RE.search(text)
+
+
+@pytest.mark.parametrize("shown,wanted,same", [("1,000", "1", False), ("1.000", "1", False), ("1,000", "1,000", True),
+                                               ("4.0", "4", True), ("4 km", "4", True), ("12 34", "12", False)])
+def test_a_thousands_separator_is_never_read_as_a_decimal_point(shown, wanted, same):
+    from vcds_bridge.changes import same_value
+    assert same_value(shown, wanted) is same

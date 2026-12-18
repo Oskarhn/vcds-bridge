@@ -33,7 +33,9 @@ def test_the_installer_is_ps5_safe_and_asks_before_it_changes_anything():
     assert "param(" in ps and "[switch]$Yes" in ps
     assert ps.count("Ask \"") >= 4  # uv, the bridge, each agent app, the skill copy
     assert "&&" not in ps and "?." not in ps and "??" not in ps  # Windows PowerShell 5.1 has none of these
-    assert "--force" in ps and "claude mcp add-json" in ps and "[mcp_servers.vcds-bridge]" in ps
+    assert "--force" in ps and "setup-claude --yes --app" in ps  # the bridge edits the settings files, not the script
+    assert "Add-Content" not in ps and "add-json" not in ps  # ANSI writes and PowerShell quoting broke these
+    assert ps.isascii()  # Windows PowerShell 5.1 reads a script without a BOM as ANSI
 
 
 def test_the_release_builder_refuses_a_helper_that_is_not_the_recorded_one(tmp_path, monkeypatch):

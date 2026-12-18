@@ -143,3 +143,78 @@ def test_the_version_is_the_same_in_the_package_the_mcp_server_and_the_fallback(
     fallback = re.search(r'return "(\d+\.\d+\.\d+)"', (root / "bridge/vcds_bridge/updates.py").read_text(encoding="utf-8"))
     assert fallback and fallback.group(1) == want
     assert mcp_server.mcp is not None
+
+
+def test_mask_covers_plates_serials_ids_shop_headers_and_cloud_folders():
+    # Audit F07: none of these passed through unmasked any more.
+    raw = ("License Plate: AB12345\nKennzeichen: XY 99 999\nSerial: HN1-000123\nHC123456\nVCID: 1234567890ABCDEF\n"
+           "VINID: 55AA\nSerial number: S-77\nBetriebsnr.: 12345\nC:\\Users\\x\\OneDrive - Acme Corp\\Documents")
+    out = support.mask(raw)
+    for leaked in ("AB12345", "XY 99", "000123", "HC123456", "1234567890ABCDEF", "55AA", "S-77", "12345", "Acme"):
+        assert leaked not in out, leaked
+
+
+def test_the_license_holder_redaction_leaves_json_and_html_whole():
+    # Audit F08: it ate the closing quote and brace, or the end of the page.
+    import json
+    from vcds_bridge import parsers
+    assert json.loads(parsers.redact_vins('{"text":"Registered to: Jane Doe","ok":true}'))["ok"] is True
+    assert parsers.redact_vins("<body>Registered to: Jane Doe</body></html>").endswith("</body></html>")
+
+
+def _home_with_exe(tmp_path, monkeypatch, name="Bjørn Å"):
+    home = tmp_path / name  # non-ASCII and a space, as on many Norwegian PCs
+    home.mkdir()
+    exe = home / "bin" / "vcds-bridge-mcp.exe"
+    exe.parent.mkdir()
+    exe.write_text("x")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(support, "_mcp_exe", lambda: exe)
+    return home, exe
+
+
+def test_setup_codex_writes_valid_utf8_toml_once_and_keeps_the_rest(tmp_path, monkeypatch):
+    # Audit F01: Add-Content in Windows PowerShell 5.1 wrote ANSI bytes, which broke Codex's whole config.
+    import tomllib
+    home, exe = _home_with_exe(tmp_path, monkeypatch)
+    cfgf = home / ".codex" / "config.toml"
+    cfgf.parent.mkdir()
+    cfgf.write_bytes('model = "x"\n# kommentar æøå\n[mcp_servers."other"]\ncommand = "o"\n'.encode("utf-8"))
+    res = support.setup_claude(lambda q: "y", "codex")
+    assert res["changed"] and Path(res["backup"]).is_file()
+    data = tomllib.loads(cfgf.read_bytes().decode("utf-8"))  # strict: invalid bytes would raise
+    assert data["model"] == "x" and data["mcp_servers"]["other"]["command"] == "o"
+    assert data["mcp_servers"]["vcds-bridge"]["command"] == str(exe)
+    assert not cfgf.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert not support.setup_claude(lambda q: pytest.fail("asked twice"), "codex")["changed"]
+
+
+def test_setup_codex_sees_a_quoted_table_name_and_leaves_a_file_in_another_encoding_alone(tmp_path, monkeypatch):
+    home, _ = _home_with_exe(tmp_path, monkeypatch)
+    cfgf = home / ".codex" / "config.toml"
+    cfgf.parent.mkdir()
+    cfgf.write_text('[mcp_servers."vcds-bridge"]\ncommand = "x"\n', encoding="utf-8")
+    assert not support.setup_claude(lambda q: pytest.fail("asked"), "codex")["changed"]
+    cfgf.write_bytes(b"# \xe6\xf8\xe5 old ANSI file\n")
+    res = support.setup_claude(lambda q: "y", "codex")
+    assert not res["ok"] and cfgf.read_bytes() == b"# \xe6\xf8\xe5 old ANSI file\n"
+
+
+def test_setup_claude_code_adds_a_stdio_entry_with_the_long_timeout(tmp_path, monkeypatch):
+    home, exe = _home_with_exe(tmp_path, monkeypatch)
+    f = home / ".claude.json"
+    f.write_text('{"numStartups": 3, "mcpServers": {}}', encoding="utf-8")
+    res = support.setup_claude(lambda q: "y", "claude-code")
+    assert res["changed"]
+    data = json.loads(f.read_text(encoding="utf-8"))
+    assert data["numStartups"] == 3
+    assert data["mcpServers"]["vcds-bridge"] == {"type": "stdio", "args": [], "env": {}, "timeout": 1_200_000,
+                                                 "command": str(exe)}
+    assert "Claude Code" in support._mcp_clients()
+
+
+def test_doctor_sees_codex(tmp_path, monkeypatch):
+    home, _ = _home_with_exe(tmp_path, monkeypatch)
+    (home / ".codex").mkdir()
+    (home / ".codex" / "config.toml").write_text('[mcp_servers.vcds-bridge]\ncommand = "x"\n', encoding="utf-8")
+    assert "Codex" in support._mcp_clients()

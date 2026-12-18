@@ -320,6 +320,8 @@ static int rmem_open(rmem *m, SIZE_T size) {
     m->proc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE |
                               PROCESS_QUERY_INFORMATION, FALSE, g_pid);
     if (!m->proc) return 0;
+    BOOL wow = FALSE;  /* this helper is 64-bit: a 32-bit VCDS lays LVITEMW and friends out differently */
+    if (IsWow64Process(m->proc, &wow) && wow) { CloseHandle(m->proc); m->proc = NULL; return 0; }
     m->remote = VirtualAllocEx(m->proc, NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     m->size = size;
     if (!m->remote) { CloseHandle(m->proc); return 0; }
@@ -776,7 +778,9 @@ static void op_items(const char *line) {
             if (g_quiet) break;
             LRESULT len = 0;
             send_to(h, combo ? CB_GETLBTEXTLEN : LB_GETTEXTLEN, i, 0, &len);
-            WCHAR *buf = calloc((size_t)(len > 0 ? len : 0) + 2, sizeof(WCHAR));
+            if (len > 65536) len = 65536;  /* a list box that claims more is not a list of names */
+            /* room for the text, and at least 64 WCHARs: a box without LBS_HASSTRINGS stores item data, not text */
+            WCHAR *buf = calloc((size_t)(len > 0 ? len : 0) + 64, sizeof(WCHAR));
             if (buf && len >= 0) send_to(h, combo ? CB_GETLBTEXT : LB_GETTEXT, i, (LPARAM)buf, NULL);
             if (i > off) sb_puts(&s, ",");
             sb_puts(&s, "[");
@@ -990,12 +994,18 @@ static void op_capture(const char *line) {
     WCHAR path[1024] = {0};
     if (!owned(h)) { reply_error("stale_view", "window no longer exists"); return; }
     if (!jstr(line, "path", path, 1024)) { reply_error("bad_request", "path required"); return; }
-    RECT r;
-    GetWindowRect(h, &r);
+    RECT r = {0, 0, 0, 0};
+    if (!GetWindowRect(h, &r)) { reply_error("bad_window", "GetWindowRect failed"); return; }
     int w = r.right - r.left, ht = r.bottom - r.top;
     if (w <= 0 || ht <= 0 || w > 8192 || ht > 8192) { reply_error("bad_window", "empty window rect"); return; }
     HDC screen = GetDC(NULL);
-    HDC mem = CreateCompatibleDC(screen);
+    HDC mem = screen ? CreateCompatibleDC(screen) : NULL;
+    if (!screen || !mem) {
+        if (mem) DeleteDC(mem);
+        if (screen) ReleaseDC(NULL, screen);
+        reply_error("io", "no device context for the capture");
+        return;
+    }
     BITMAPINFO bi = {0};
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth = w;

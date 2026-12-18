@@ -33,3 +33,14 @@ jobs:
           python-version: "3.13"
       - run: uv sync --dev
       - run: uv run pytest -q
+      - run: uv run python toolbox/make-release.py
+      - name: The release zip installs from an unzipped folder
+        shell: pwsh
+        run: |
+          $t = Join-Path $env:RUNNER_TEMP "rel test"
+          New-Item -ItemType Directory "$t\home" | Out-Null
+          Expand-Archive (Get-ChildItem dist\vcds-bridge-skill-*.zip).FullName "$t\unz"
+          $env:USERPROFILE = "$t\home"; $env:UV_TOOL_DIR = "$t\tools"; $env:UV_TOOL_BIN_DIR = "$t\bin"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$t\unz\vcds-bridge\install.ps1" -Yes -Agent none
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
+          & "$t\bin\vcds-bridge.exe" --version

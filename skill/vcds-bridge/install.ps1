@@ -13,6 +13,8 @@ param(
 $ErrorActionPreference = "Stop"
 $here = (Split-Path -Parent $MyInvocation.MyCommand.Path).TrimEnd("\")
 
+$codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { "$HOME\.codex" }  # where Codex keeps its config and skills
+
 function Ask([string]$q) {
     if ($Yes) { return $true }
     return ((Read-Host "$q [j/N]") -match "^(j|y)")
@@ -51,7 +53,7 @@ $want = @()
 $desktop = @("$env:APPDATA\Claude") + @(Get-ChildItem "$env:LOCALAPPDATA\Packages" -Filter "Claude_*" -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
 if ($Agent -eq "auto") {
     if ((Have "claude") -and (Test-Path "$HOME\.claude.json")) { $want += "claude-code" }
-    if ((Have "codex") -or (Test-Path "$HOME\.codex")) { $want += "codex" }
+    if ((Have "codex") -or (Test-Path $codexHome)) { $want += "codex" }
     if ($desktop | Where-Object { Test-Path $_ }) { $want += "desktop" }
     if (-not $want) { Say "no agent app found; register one later with: vcds-bridge setup-claude --app desktop|claude-code|codex" }
 } elseif ($Agent -ne "none") { $want = @($Agent) }
@@ -64,7 +66,7 @@ foreach ($a in $want) {
 }
 
 # 4. this skill, where the agent apps look for skills
-foreach ($d in @("$HOME\.claude\skills", "$HOME\.codex\skills")) {
+foreach ($d in @("$HOME\.claude\skills", "$codexHome\skills")) {
     $dest = Join-Path $d "vcds-bridge"
     if ((Test-Path (Split-Path $d)) -and -not ($here -eq $dest.TrimEnd("\")) -and (Ask "Copy this skill to $dest?")) {
         New-Item -ItemType Directory -Force $dest | Out-Null
@@ -78,4 +80,4 @@ foreach ($d in @("$HOME\.claude\skills", "$HOME\.codex\skills")) {
 # 5. check
 Say "checking:"
 & $bridge doctor
-Say "done. Restart the agent app so it sees the vcds_* tools. If 'vcds-bridge' is not found in a shell, use $bridge"
+Say "done. Restart the agent app so it sees the vcds_* tools (Codex lists the skill under /skills or as `$vcds-bridge). If 'vcds-bridge' is not found in a shell, use $bridge"

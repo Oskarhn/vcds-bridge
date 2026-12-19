@@ -14,14 +14,15 @@ Reading never changes the car, so the agent reads freely. Writing is your call. 
 
 ![VCDS main screen, captured by the bridge from its private display](logbook/img/01-main-screen-xvfb.png)
 
-**Quickest way in (Windows):** tell your agent (Claude Code, Claude Desktop or Codex) to install the skill from this repository, or do it yourself:
+**Quickest way in (Windows):** one command, from the [latest release](https://github.com/Oskarhn/vcds-bridge/releases/latest):
 
 ```powershell
-iwr https://raw.githubusercontent.com/Oskarhn/vcds-bridge/main/skill/vcds-bridge/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+iwr https://github.com/Oskarhn/vcds-bridge/releases/latest/download/install.ps1 -OutFile install.ps1; powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-It installs `uv` if you lack it, installs the bridge, registers the MCP server with the agent apps it finds, copies the skill and runs `vcds-bridge doctor`. It asks before each step. The CLI (`vcds-bridge ...`) comes along, so you can use VCDS from a terminal without any agent.
+It installs `uv` if you lack it, installs the bridge, registers the MCP server with every agent app it finds (Claude Desktop, Claude Code, Codex), copies the skill and runs `vcds-bridge doctor`. It asks before each step. The CLI (`vcds-bridge ...`) comes along, so you can use VCDS from a terminal without any agent. Restart the agent app afterwards; in Codex the skill is listed under `/skills`.
+
+**For an AI agent doing the install** (Codex, Claude Code, ...): tell the user in chat what the command does, then run the same command with `-Yes` after their yes (your shell cannot answer its prompts): `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Yes`. Do not write the MCP settings by hand and do not set `read_only`: the installer registers the server, and the bridge already asks the user before every change to the car. Then run `vcds-bridge doctor` and ask the user to restart the agent app.
 
 The bridge works through VCDS's own windows and the files VCDS writes. It does not modify or redistribute VCDS, and it does not touch its licensing. You need your own licensed VCDS and interface.
 

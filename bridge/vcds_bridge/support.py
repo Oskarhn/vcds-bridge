@@ -130,9 +130,13 @@ def setup_claude(ask=input, app: str = "desktop") -> dict:
             "next_step": "Start Claude Desktop (quit it fully first if it was open, also from the taskbar tray)."}
 
 
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
 def _setup_codex(exe: Path, ask) -> dict:
     """Codex keeps its MCP servers as tables in ~/.codex/config.toml: append ours, once, as UTF-8 without a BOM."""
-    target = Path.home() / ".codex" / "config.toml"
+    target = _codex_home() / "config.toml"
     try:
         text = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
     except (OSError, ValueError) as e:  # a file in another encoding is left alone: appending would corrupt it
@@ -167,7 +171,7 @@ def _mcp_clients() -> list[str]:
     places = {"Claude Desktop": _desktop_configs(), "Claude Code": [Path.home() / ".claude.json"]}
     found = []
     try:
-        if re.search(r"^\s*\[mcp_servers\.[\"']?vcds-bridge", (Path.home() / ".codex" / "config.toml").read_text(
+        if re.search(r"^\s*\[mcp_servers\.[\"']?vcds-bridge", (_codex_home() / "config.toml").read_text(
                 encoding="utf-8-sig"), re.M):
             found.append("Codex")
     except (OSError, ValueError):

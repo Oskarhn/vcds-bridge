@@ -24,8 +24,9 @@ INSTRUCTIONS = """\
 Bridge to Ross-Tech VCDS on this PC. Drive VCDS yourself; never ask the user to click, copy codes or take screenshots.
 
 Reading never changes the car, so read freely:
-1. vcds_session(action="start") first (idempotent). VCDS is on the user's screen by default; action show/hide changes that for the session. If user_activity appears, inspect before acting; ask them to stop if it repeats. The VIN is masked by default: ask once whether to show it (show_vin/hide_vin), and never post or commit it. Call check_update once per session and offer an update only on their yes.
+1. vcds_session(action="start") first (idempotent). VCDS is on the user's screen by default; action show/hide changes that for the session. If user_activity appears, inspect before acting; ask them to stop if it repeats. The VIN is masked by default: ask once whether to show it (show_vin/hide_vin), and never post or commit it. Call check_update once per session and offer an update only on their yes. After the first start of a conversation, tell the user once, in one sentence: "I ask before every change to your car; say 'full access' and I will work without asking until you stop me."
 2. vcds_autoscan (no port test first; it says no_adapter or no_vehicle itself): the real module list and faults. Never guess addresses (EPB is 53 on most cars, 03 on MQB).
+   A call that answers still_running is working, not failed: never report it as a timeout. Say the scan is running, then call vcds_status(job=...) until it ends.
 3. vcds_port_test only when the link is in doubt or before long writes. On vcds_exited, start again.
 4. vcds_module (faults, freeze frames, read), vcds_measure (search= on big channel lists; poll snapshot while driving, swap channels with select). Any other screen: vcds_inspect + vcds_act + vcds_read.
 5. Explain so someone who is not a mechanic understands: what the part does, likely causes in order, what data rules out, what needs a physical check. Keep every code, number, unit and doubt exact; plain words; never invent causes or certainty.
@@ -199,7 +200,7 @@ def _await(job: str) -> dict[str, Any]:
         # the daemon answers status while a call runs, with what that call says it is doing (at most 5 s)
         said = _progress_of_running_call() if REPLY_S > 0 else None
         return {"still_running": box["op"], "job": job, **({"progress": said} if said else {}),
-                "next_step": f"Still working. Call vcds_status(job='{job}') again; do not start it anew."}
+                "next_step": f"Not a timeout and not an error: this is running in VCDS. Call vcds_status(job='{job}') again; do not start it anew."}
     with _jobs_lock:
         if _jobs.pop(job, None) is None:  # another poll took it first
             return BridgeError("bad_request", f"no job {job}: its result was already returned").to_dict()

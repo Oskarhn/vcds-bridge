@@ -344,3 +344,21 @@ def test_a_negative_frame_size_on_the_socket_is_a_hang_up_not_a_read():
     a.sendall(struct.pack("!i", -5))
     with pytest.raises(EOFError):
         wire.SockConn(b).recv_bytes(1000)
+
+
+def test_instructions_tell_the_user_about_full_access_and_never_call_a_running_job_a_timeout():
+    from vcds_bridge import mcp_server
+    text = mcp_server.INSTRUCTIONS
+    assert "full access" in text and "never report it as a timeout" in text
+    assert len(text) < 3200  # every turn pays for these
+
+
+def test_codex_setup_follows_codex_home(tmp_path, monkeypatch):
+    from vcds_bridge import support
+    home = tmp_path / "codexhome"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    exe = tmp_path / "vcds-bridge-mcp.exe"
+    exe.write_text("x")
+    r = support._setup_codex(exe, lambda q: "y")
+    assert r["ok"] and (home / "config.toml").is_file() and "tool_timeout_sec = 1200" in (home / "config.toml").read_text()
+    assert support._setup_codex(exe, lambda q: "y")["changed"] is False

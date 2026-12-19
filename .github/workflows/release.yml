@@ -1,0 +1,40 @@
+name: Release
+
+# Pushing a tag like v0.2.1 builds the skill zip and the wheel and publishes them as a GitHub release, together
+# with an install.ps1 that installs exactly that wheel. An agent (or a person) needs only the one-line command in
+# the README: iwr https://github.com/<owner>/<repo>/releases/latest/download/install.ps1
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - run: uv sync --dev
+      - run: uv run pytest -q
+      - run: uv run python toolbox/make-release.py
+      - name: install.ps1 that installs this release's wheel
+        shell: pwsh
+        run: |
+          $wheel = (Get-ChildItem dist\vcds_bridge-*.whl | Select-Object -First 1).Name
+          $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$wheel"
+          $text = Get-Content skill\vcds-bridge\install.ps1 -Raw
+          $old = "https://github.com/Oskarhn/vcds-bridge/archive/refs/heads/main.zip"
+          if (-not $text.Contains($old)) { throw "install.ps1 no longer names the default source" }
+          [IO.File]::WriteAllText("$PWD\dist\install.ps1", $text.Replace($old, $url), [Text.UTF8Encoding]::new($false))
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/*.zip dist/*.whl dist/install.ps1 \
+            --title "vcds-bridge ${{ github.ref_name }}" --generate-notes

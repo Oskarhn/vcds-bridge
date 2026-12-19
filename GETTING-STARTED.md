@@ -2,7 +2,15 @@
 
 This guide is for letting Claude read your car through VCDS, without knowing VCDS or programming. The technical description is in [README.md](README.md). [Norsk versjon](KOM-I-GANG.md).
 
-## Fastest way: the zip as a skill
+## Fastest way: the release
+
+Open PowerShell and paste this one line. It installs the bridge, connects it to Claude Desktop, Claude Code and Codex (whichever you have) and the skill, and asks before each step. Restart your agent app afterwards.
+
+```powershell
+iwr https://github.com/Oskarhn/vcds-bridge/releases/latest/download/install.ps1 -OutFile install.ps1; powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Or, by hand, with the zip:
 
 Got `vcds-bridge-skill-<version>.zip`? Unzip it into `C:\Users\<your name>\.claude\skills` (Claude Code) or `.codex\skills` (Codex), so you get a folder `vcds-bridge`. Tell your agent: **"Read SKILL.md in the vcds-bridge folder and set up the bridge."** It explains what it will do, asks first, then installs and connects everything. You only need VCDS, the interface and a car. The rest of this guide is the same path by hand.
 
